@@ -1,0 +1,120 @@
+import RowFrameCore
+import Testing
+
+struct PivotValidationTests {
+    private let datasetID = DatasetID("order-lines")
+    private let region = FieldID("region")
+    private let channel = FieldID("channel")
+    private let amount = FieldID("line-amount")
+    private let total = MeasureID("sum-line-amount")
+    private let count = MeasureID("row-count")
+    private let invalidSum = MeasureID("sum-region")
+    private let asOf = InputID("as-of")
+
+    private var dataset: DatasetDefinition {
+        DatasetDefinition(
+            id: datasetID,
+            label: "Order lines",
+            grain: "One row per order line",
+            fields: [
+                FieldDefinition(id: region, label: "Region", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
+                FieldDefinition(id: channel, label: "Channel", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
+                FieldDefinition(id: amount, label: "Line amount", valueType: .decimal, allowedPlacements: [.filters]),
+            ],
+            measures: [
+                MeasureDefinition(id: total, label: "Line amount", aggregation: .sum(amount)),
+                MeasureDefinition(id: count, label: "Row count", aggregation: .rowCount),
+                MeasureDefinition(id: invalidSum, label: "Invalid sum", aggregation: .sum(region)),
+            ],
+            inputs: [InputDefinition(id: asOf, label: "As of", valueType: .date, isRequired: true)]
+        )
+    }
+
+    @Test func acceptsOrderedAxesAndExactValues() throws {
+        let definition = PivotDefinition(
+            datasetID: datasetID,
+            rows: [region],
+            columns: [channel],
+            measures: [total, count],
+            filters: [
+                PivotFilter(fieldID: region, predicate: .oneOf([.member(MemberID("9007199254740993"))])),
+                PivotFilter(fieldID: amount, predicate: .equals(.decimal("12345678901234567890.30"))),
+            ],
+            inputs: [PivotInput(inputID: asOf, value: .date("2024-02-29"))]
+        )
+        try definition.validate(against: dataset)
+        #expect(definition.rows == [region])
+        #expect(definition.columns == [channel])
+        #expect(definition.measures == [total, count])
+    }
+
+    @Test func rejectsInvalidAxisPlacement() {
+        let definition = PivotDefinition(datasetID: datasetID, rows: [amount], columns: [], measures: [total])
+        #expect(throws: PivotValidationError.invalidPlacement(amount, .rows)) {
+            try definition.validate(against: dataset)
+        }
+    }
+
+    @Test func rejectsUnknownFieldAndDuplicatePlacement() {
+        let unknown = FieldID("outside-catalog")
+        let unknownField = PivotDefinition(datasetID: datasetID, rows: [unknown], columns: [], measures: [total])
+        let duplicate = PivotDefinition(datasetID: datasetID, rows: [region], columns: [region], measures: [total])
+        #expect(throws: PivotValidationError.unknownField(unknown)) {
+            try unknownField.validate(against: dataset)
+        }
+        #expect(throws: PivotValidationError.duplicateAxisField(region)) {
+            try duplicate.validate(against: dataset)
+        }
+    }
+
+    @Test func rejectsWrongFilterValueType() {
+        let definition = PivotDefinition(
+            datasetID: datasetID,
+            rows: [],
+            columns: [],
+            measures: [total],
+            filters: [PivotFilter(fieldID: amount, predicate: .oneOf([.decimal("0.30"), .text("0.30")]))]
+        )
+        #expect(throws: PivotValidationError.wrongValueType(.filter(amount), expected: .decimal, actual: .text)) {
+            try definition.validate(against: dataset)
+        }
+    }
+
+    @Test func rejectsMalformedDecimalAndEmptyFilter() {
+        let malformed = PivotDefinition(
+            datasetID: datasetID, rows: [], columns: [], measures: [total],
+            filters: [PivotFilter(fieldID: amount, predicate: .equals(.decimal("3e-1")))]
+        )
+        let emptyList = PivotDefinition(
+            datasetID: datasetID, rows: [], columns: [], measures: [total],
+            filters: [PivotFilter(fieldID: region, predicate: .oneOf([]))]
+        )
+        #expect(throws: PivotValidationError.malformedValue(.filter(amount))) {
+            try malformed.validate(against: dataset)
+        }
+        #expect(throws: PivotValidationError.emptyFilter(region)) {
+            try emptyList.validate(against: dataset)
+        }
+    }
+
+    @Test func rejectsSumOfNonnumericField() {
+        let definition = PivotDefinition(datasetID: datasetID, rows: [], columns: [], measures: [invalidSum])
+        #expect(throws: PivotValidationError.unsupportedAggregation(invalidSum, region)) {
+            try definition.validate(against: dataset)
+        }
+    }
+
+    @Test func validatesRequiredInputAndDate() {
+        let missing = PivotDefinition(datasetID: datasetID, rows: [], columns: [], measures: [count])
+        let invalidDate = PivotDefinition(
+            datasetID: datasetID, rows: [], columns: [], measures: [count],
+            inputs: [PivotInput(inputID: asOf, value: .date("2026-02-29"))]
+        )
+        #expect(throws: PivotValidationError.missingInput(asOf)) {
+            try missing.validate(against: dataset)
+        }
+        #expect(throws: PivotValidationError.malformedValue(.input(asOf))) {
+            try invalidDate.validate(against: dataset)
+        }
+    }
+}

@@ -16,7 +16,8 @@ let package = Package(
                 .product(name: "RowFrameCore", package: "RowFrameCore"),
                 .product(name: "Vapor", package: "vapor"),
                 .product(name: "NIOSSL", package: "swift-nio-ssl"),
-            ]
+            ],
+            resources: [.copy("Resources/openapi.yaml")]
         ),
     ]
 )

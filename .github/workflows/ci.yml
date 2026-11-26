@@ -17,9 +17,15 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: Web/package-lock.json
+          cache-dependency-path: |
+            API/package-lock.json
+            Web/package-lock.json
       - name: Test Swift core
         run: swift test --package-path Core
+      - name: Check v1 API examples and generated types
+        run: |
+          npm --prefix API ci
+          npm --prefix API run check
       - name: Build web client
         run: |
           npm --prefix Web ci
@@ -45,6 +51,7 @@ jobs:
           css_path=$(grep -oE '/assets/[^" ]+\.css' <<< "$html")
           "${curl_tls[@]}" -o /dev/null "$origin$js_path"
           "${curl_tls[@]}" -o /dev/null "$origin$css_path"
+          "${curl_tls[@]}" "$origin/api/v1/openapi.yaml" | cmp - Service/Sources/RowFrameService/Resources/openapi.yaml
           "${curl_tls[@]}" "$origin/api/v1/health" | node -e '
             const body = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
             if (body.status !== "ok" || body.service !== "RowFrame") process.exit(1);

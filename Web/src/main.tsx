@@ -1,26 +1,13 @@
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { checkHealth, healthPath } from "./api/client";
 import "./styles.css";
-
-const healthPath = "/api/v1/health";
 
 const statusMessages = {
   checking: "Checking API connection…",
   connected: "Connected to the API",
   unavailable: "Could not reach the API. Reload the page to retry.",
 };
-
-async function checkHealth(signal: AbortSignal): Promise<void> {
-  const response = await fetch(healthPath, { cache: "no-store", mode: "same-origin", signal });
-  if (!response.ok) {
-    throw new Error(`Health check returned HTTP ${response.status}`);
-  }
-
-  const body: unknown = await response.json();
-  if (typeof body !== "object" || body === null || !("status" in body) || body.status !== "ok") {
-    throw new Error("Unexpected health response");
-  }
-}
 
 function App() {
   const [status, setStatus] = useState<keyof typeof statusMessages>("checking");

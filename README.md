@@ -40,7 +40,28 @@ The service defaults to `Web/dist`, `.tls/localhost.pem`, and
 `ROWFRAME_WEB_ROOT`, `ROWFRAME_TLS_CERT`, and `ROWFRAME_TLS_KEY` if needed.
 
 GitHub Actions builds the client and service, runs the core tests, and checks
-the HTTPS shell, assets, and health endpoint on macOS and Linux.
+the HTTPS shell, assets, health endpoint, and published schema on macOS and Linux.
+
+## v1 API contract
+
+The [OpenAPI document](Service/Sources/RowFrameService/Resources/openapi.yaml)
+defines dataset discovery, member search, asynchronous pivots, and saved reports.
+The local service publishes it at `/api/v1/openapi.yaml`. Dataset, pivot, and
+report endpoints are specified here for the later slices. Refreshing a report
+will submit its saved pivot definition to the same query start endpoint.
+
+Run these commands from the repository root after changing the contract.
+
+```sh
+npm --prefix API ci
+npm --prefix API run generate
+npm --prefix API run check
+```
+
+CI validates the documented examples against their operation schemas and checks
+that the generated TypeScript is current. The Swift core validates catalog rules
+such as field placements, required inputs, and matching filter value types.
+Decimal values, large integers, and database member IDs are strings in JSON.
 
 ## Desktop browser targets
 

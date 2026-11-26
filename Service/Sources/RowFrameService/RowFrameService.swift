@@ -47,8 +47,17 @@ enum RowFrameService {
         app.http.server.configuration.port = 8443
         app.middleware.use(FileMiddleware(publicDirectory: webRoot.path, defaultFile: "index.html"))
 
-        app.grouped("api", "v1").get("health") { _ in
+        let v1 = app.grouped("api", "v1")
+        v1.get("health") { _ in
             HealthResponse(status: "ok", service: RowFrameCore.productName)
+        }
+        guard let spec = Bundle.module.url(forResource: "openapi", withExtension: "yaml") else {
+            throw StartupError("Missing the bundled v1 OpenAPI schema.")
+        }
+        v1.get("openapi.yaml") { request async throws -> Response in
+            let response = try await request.fileio.asyncStreamFile(at: spec.path)
+            response.headers.replaceOrAdd(name: .contentType, value: "application/yaml")
+            return response
         }
     }
 }
