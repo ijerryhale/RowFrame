@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+mysql_bin=${MYSQL_BIN:-mysql}
+verifier=${ROWFRAME_MYSQL_VERIFIER:-Service/.build/debug/RowFrameService}
+host=${ROWFRAME_MYSQL_HOST:-127.0.0.1}
+port=${ROWFRAME_MYSQL_PORT:-3306}
+ca=${ROWFRAME_MYSQL_CA:-.mysql/tls/ca.pem}
+query_password=${ROWFRAME_MYSQL_QUERY_PASSWORD_FILE:-.mysql/query-password}
+report_password=${ROWFRAME_MYSQL_REPORT_PASSWORD_FILE:-.mysql/report-password}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+write_client_config() {
+    local password
+    password=$(< "$2")
+    if [[ ! "$password" =~ ^[0-9a-f]{64}$ ]]; then
+        printf 'Expected a generated fixture password in %s\n' "$2" >&2
+        return 1
+    fi
+    printf '[client]\nuser=%s\npassword=%s\n' "$1" "$password" > "$3"
+}
+
+write_client_config rowframe_query "$query_password" "$work/query.cnf"
+write_client_config rowframe_report_store "$report_password" "$work/report.cnf"
+options=(--protocol=TCP --connect-timeout=5 --host="$host" --port="$port"
+    --ssl-mode=VERIFY_IDENTITY --ssl-ca="$ca" --batch --skip-column-names)
+mysql_query=("$mysql_bin" --defaults-file="$work/query.cnf" "${options[@]}")
+mysql_reports=("$mysql_bin" --defaults-file="$work/report.cnf" "${options[@]}")
+
+"$verifier" verify-mysql > "$work/probe.json"
+"${mysql_query[@]}" --execute="
+    SELECT region_id, channel_id, SUM(line_amount), COUNT(*)
+    FROM rowframe_fixture.approved_order_lines
+    WHERE region_id = 9007199254740993 AND channel_id = 12
+    GROUP BY region_id, channel_id;
+    SELECT line_amount FROM rowframe_fixture.approved_order_lines WHERE order_line_id = 3;
+" > "$work/mysql.tsv"
+node --input-type=module - "$work/probe.json" "$work/mysql.tsv" <<'JS'
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const probe = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const [totals, exactLineAmount] = readFileSync(process.argv[3], "utf8").trimEnd().split("\n");
+const [regionId, channelId, sumLineAmount, rowCount] = totals.split("\t");
+assert.equal(regionId, "9007199254740993");
+assert.equal(exactLineAmount, "12345678901234567890.05");
+assert.deepEqual(
+  [probe.regionId, probe.channelId, probe.sumLineAmount, probe.rowCount, probe.exactLineAmount],
+  [regionId, channelId, sumLineAmount, rowCount, exactLineAmount],
+);
+assert.match(probe.tlsVersion, /^TLSv1\.[23]$/);
+assert.ok(probe.tlsCipher);
+console.log(JSON.stringify(probe));
+JS
+
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Unrelated fixture test CA' \
+    -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign' \
+    -out "$work/untrusted.pem" -keyout "$work/untrusted-key.pem" 2> "$work/openssl.log"
+if ROWFRAME_MYSQL_CA="$work/untrusted.pem" "$verifier" verify-mysql > "$work/trust.log" 2>&1; then
+    printf 'The connector accepted an unrelated CA.\n' >&2
+    exit 1
+fi
+if ! grep -Eq 'CERTIFICATE_VERIFY_FAILED|certificate verify failed' "$work/trust.log"; then
+    cat "$work/trust.log" >&2
+    exit 1
+fi
+
+expect_denied() {
+    local statement=$1
+    shift
+    if "$@" --execute="$statement" > "$work/denied.log" 2>&1; then
+        printf 'The restricted account unexpectedly accepted: %s\n' "$statement" >&2
+        return 1
+    fi
+    if ! grep -q 'ERROR 1142' "$work/denied.log"; then
+        cat "$work/denied.log" >&2
+        return 1
+    fi
+}
+
+expect_denied 'UPDATE rowframe_fixture.approved_order_lines SET line_amount = line_amount WHERE 1 = 0' "${mysql_query[@]}"
+expect_denied 'SELECT order_line_id FROM rowframe_fixture.order_lines LIMIT 0' "${mysql_query[@]}"
+expect_denied 'SELECT order_line_id FROM rowframe_fixture.approved_order_lines LIMIT 0' "${mysql_reports[@]}"
+printf 'Verified exact JSON values, certificate rejection, and both account boundaries.\n'

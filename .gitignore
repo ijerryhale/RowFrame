@@ -1,4 +1,5 @@
 .DS_Store
+/.mysql/
 /.tls/
 /API/node_modules/
 /Core/.build/

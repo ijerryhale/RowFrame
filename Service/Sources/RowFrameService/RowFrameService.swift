@@ -9,13 +9,19 @@ enum RowFrameService {
         var environment = try Environment.detect()
         try LoggingSystem.bootstrap(from: &environment)
         let app = try await Application.make(environment)
+        let verificationCommand = "verify-mysql"
+        let verifiesMySQL = environment.commandInput.arguments.first == verificationCommand
+        app.asyncCommands.use(VerifyMySQLCommand(), as: verificationCommand)
 
         do {
-            try configure(app)
+            if !verifiesMySQL {
+                try configure(app)
+            }
             try await app.execute()
         } catch {
             app.logger.report(error: error)
             try? await app.asyncShutdown()
+            if verifiesMySQL { exit(EXIT_FAILURE) }
             throw error
         }
         try await app.asyncShutdown()

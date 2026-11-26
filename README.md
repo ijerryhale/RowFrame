@@ -68,6 +68,56 @@ GitHub Actions builds the client and service, runs the core tests, and checks
 the HTTPS shell, published schema, fixture sign-in, dataset access, and CSRF
 protection on macOS and Linux.
 
+## Local MySQL fixture
+
+Run these commands from the repository root with a local MySQL server running.
+For the macOS installer, export `MYSQL_BIN=/usr/local/mysql/bin/mysql` if the client
+is outside your PATH. Provisioning prompts for the server's root password over
+its local socket.
+
+```sh
+bash Database/provision-local.sh
+bash Database/make-local-tls.sh .mysql/tls
+```
+
+The seed creates one row per order line with region, channel, and exact line
+amount. The service query account can select only the approved view. A
+separate account and schema are reserved for the report store, with table
+grants to be added when the store is implemented. Both accounts are restricted
+to loopback and require TLS. Generated passwords are kept under the ignored
+`.mysql` directory.
+
+Place `ca.pem`, `server-cert.pem`, and `server-key.pem` in a private directory
+readable by the MySQL daemon. Use an absolute path in the MySQL admin session
+and keep `.mysql/tls/ca.pem` available to RowFrame.
+
+```sql
+SET GLOBAL ssl_ca = '/absolute/mysql-tls/ca.pem';
+SET GLOBAL ssl_cert = '/absolute/mysql-tls/server-cert.pem';
+SET GLOBAL ssl_key = '/absolute/mysql-tls/server-key.pem';
+ALTER INSTANCE RELOAD TLS;
+```
+
+After verifying the connection, use `SET PERSIST_ONLY` for the same three
+settings to keep the certificate after a MySQL restart.
+
+```sh
+swift build --package-path Service --force-resolved-versions
+swift run --package-path Service --skip-build RowFrameService verify-mysql
+bash Database/check-local.sh
+```
+
+The verification command runs independently of the web server. It checks the
+TLS session and emits exact JSON strings for the IDs, amounts, and count. On a
+fresh fixture the West/Direct group returns region ID `9007199254740993`, a
+sum of `0.30`, and a count of `2`. The checks compare the JSON to direct SQL,
+reject an unrelated CA, and confirm the accounts cannot cross their grant
+boundaries.
+
+Use `ROWFRAME_MYSQL_HOST` and `ROWFRAME_MYSQL_PORT` to override
+`127.0.0.1:3306`, `ROWFRAME_MYSQL_CA` to select a different CA file, or
+`ROWFRAME_MYSQL_QUERY_PASSWORD_FILE` to select a different query password file.
+
 ## v1 API contract
 
 The [OpenAPI document](Service/Sources/RowFrameService/Resources/openapi.yaml)
