@@ -48,15 +48,19 @@ enum FixtureWorkspace {
             return DatasetList(datasets: permitted ? [DatasetSummary(dataset)] : [])
         }
         routes.get("datasets", ":datasetId") { request in
-            let account = try workspaceAccount(request)
-            guard account.canRead(dataset.id) else {
-                throw APIProblem(.forbidden, code: "dataset_forbidden", message: "This account cannot read the dataset.")
-            }
-            guard request.parameters.get("datasetId") == dataset.id.rawValue else {
-                throw APIProblem(.notFound, code: "dataset_not_found", message: "Dataset not found.")
-            }
-            return DatasetMetadata(dataset)
+            DatasetMetadata(try authorizedDataset(request.parameters.get("datasetId"), for: request))
         }
+    }
+
+    static func authorizedDataset(_ id: String?, for request: Request) throws -> DatasetDefinition {
+        let account = try workspaceAccount(request)
+        guard account.canRead(dataset.id) else {
+            throw APIProblem(.forbidden, code: "dataset_forbidden", message: "This account cannot read the dataset.")
+        }
+        guard id == dataset.id.rawValue else {
+            throw APIProblem(.notFound, code: "dataset_not_found", message: "Dataset not found.")
+        }
+        return dataset
     }
 
     private static func workspaceAccount(_ request: Request) throws -> FixtureAccount {

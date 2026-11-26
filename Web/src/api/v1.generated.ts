@@ -104,7 +104,10 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Search authorized members by ID or label */
+        /**
+         * Search authorized members by ID or label
+         * @description Matches a literal substring and returns members in ascending member ID order.
+         */
         get: operations["searchMembers"];
         put?: never;
         post?: never;
@@ -123,7 +126,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Start a pivot query */
+        /**
+         * Start a pivot query
+         * @description A new pivot cancels any queued or running pivot in the same browser session.
+         */
         post: operations["startPivot"];
         delete?: never;
         options?: never;
@@ -325,7 +331,7 @@ export interface components {
             /** @description Ordered column fields from outermost to innermost. A field can appear on only one axis. */
             columns: components["schemas"]["Identifier"][];
             measures: components["schemas"]["Identifier"][];
-            /** @description Filters are combined with AND. Each value must match its catalog field type. */
+            /** @description Filters are combined with AND. Each value must match its catalog field type. The request supports up to 128 filter values in total. */
             filters: components["schemas"]["PivotFilter"][];
             inputs: components["schemas"]["PivotInput"][];
         };
@@ -425,6 +431,15 @@ export interface components {
         };
     };
     responses: {
+        /** @description Invalid CSRF proof or insufficient workspace or dataset access. */
+        PivotWriteDenied: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
         /** @description A valid browser session is required. */
         AuthenticationRequired: {
             headers: {
@@ -517,6 +532,8 @@ export interface components {
         };
     };
     parameters: {
+        /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
+        CSRFHeader: components["schemas"]["CSRFToken"];
         DatasetId: components["schemas"]["Identifier"];
     };
     requestBodies: {
@@ -610,7 +627,7 @@ export interface operations {
             query?: never;
             header: {
                 /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
-                "X-CSRF-Token": components["schemas"]["CSRFToken"];
+                "X-CSRF-Token": components["parameters"]["CSRFHeader"];
             };
             path?: never;
             cookie?: never;
@@ -758,7 +775,7 @@ export interface operations {
             query?: {
                 /** @example West */
                 q?: string;
-                /** @description Opaque cursor returned by the preceding page. */
+                /** @description Use the preceding page's cursor with the same field and search text. */
                 cursor?: string;
                 /** @example 25 */
                 limit?: number;
@@ -795,6 +812,9 @@ export interface operations {
                     "application/json": components["schemas"]["MemberPage"];
                 };
             };
+            400: components["responses"]["Error"];
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["DatasetAccessDenied"];
             404: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
@@ -802,7 +822,10 @@ export interface operations {
     startPivot: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
+                "X-CSRF-Token": components["parameters"]["CSRFHeader"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -827,6 +850,9 @@ export interface operations {
                     "application/json": components["schemas"]["PivotAccepted"];
                 };
             };
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["PivotWriteDenied"];
+            404: components["responses"]["Error"];
             422: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
@@ -851,6 +877,8 @@ export interface operations {
                     "application/json": components["schemas"]["PivotQuery"];
                 };
             };
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["DatasetAccessDenied"];
             404: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
@@ -858,7 +886,10 @@ export interface operations {
     cancelPivot: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
+                "X-CSRF-Token": components["parameters"]["CSRFHeader"];
+            };
             path: {
                 queryId: components["schemas"]["Identifier"];
             };
@@ -873,6 +904,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["PivotWriteDenied"];
             404: components["responses"]["Error"];
             /** @description The query already completed or failed. */
             409: {

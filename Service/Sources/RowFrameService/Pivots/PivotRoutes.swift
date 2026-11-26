@@ -1,0 +1,128 @@
+import RowFrameCore
+import Vapor
+
+struct PivotRoutes: Sendable {
+    let jobs = PivotJobs()
+    private let database = try? MySQLFixtureDatabase()
+
+    func register(on signedIn: any RoutesBuilder) {
+        signedIn.get("datasets", ":datasetId", "fields", ":fieldId", "members", use: members)
+        signedIn.get("pivots", ":queryId", use: state)
+        let writable = signedIn.grouped(RequireCSRF())
+        writable.on(.POST, "pivots", body: .collect(maxSize: "32kb"), use: start)
+        writable.delete("pivots", ":queryId", use: cancel)
+    }
+
+    private func start(_ request: Request) async throws -> Response {
+        let input: PivotRequest
+        do {
+            input = try request.content.decode(PivotRequest.self)
+        } catch {
+            throw APIProblem(.unprocessableEntity, code: "invalid_pivot", message: "Check the pivot definition and value types.")
+        }
+        let catalog = try FixtureWorkspace.authorizedDataset(input.datasetId, for: request)
+        let definition = try input.definition()
+        let plan: MySQLPivotPlan
+        do {
+            plan = try MySQLPivotPlan(definition, catalog: catalog)
+        } catch let error as PivotValidationError {
+            throw Self.validationProblem(error, definition: definition)
+        } catch MySQLReadFailure.invalidFilter(let field) {
+            let index = definition.filters.firstIndex { $0.fieldID == field }
+            let detail = APIErrorBody.Detail(
+                path: index.map { "/filters/\($0)" } ?? "/filters",
+                message: "The value cannot be represented by this fixture field."
+            )
+            throw APIProblem(.unprocessableEntity, code: "invalid_pivot", message: detail.message, details: [detail])
+        }
+        let owner = try request.auth.require(BrowserSession.self).id
+        let receipt = try await jobs.start(plan, owner: owner, database: requireDatabase(), on: request.eventLoop, logger: request.logger)
+        let response = Response(status: .accepted)
+        try response.content.encode(receipt)
+        return response
+    }
+
+    private func state(_ request: Request) async throws -> PivotJobStatus {
+        let (id, owner) = try queryIdentity(request)
+        return try await jobs.state(id, owner: owner)
+    }
+
+    private func cancel(_ request: Request) async throws -> HTTPStatus {
+        let (id, owner) = try queryIdentity(request)
+        try await jobs.cancel(id, owner: owner)
+        return .noContent
+    }
+
+    private func queryIdentity(_ request: Request) throws -> (String, String) {
+        _ = try FixtureWorkspace.authorizedDataset(FixtureWorkspace.dataset.id.rawValue, for: request)
+        let session = try request.auth.require(BrowserSession.self)
+        return (try request.parameters.require("queryId"), session.id)
+    }
+
+    private struct SearchParameters: Content {
+        let q: String?
+        let cursor: String?
+        let limit: Int?
+    }
+
+    private func members(_ request: Request) async throws -> MemberPage {
+        let catalog = try FixtureWorkspace.authorizedDataset(request.parameters.get("datasetId"), for: request)
+        let field = FieldID(try request.parameters.require("fieldId"))
+        guard catalog.fields.contains(where: { $0.id == field && $0.valueType == .member }),
+              MySQLMemberSearch.supports(field) else {
+            throw APIProblem(.notFound, code: "field_not_found", message: "Searchable field not found.")
+        }
+        let plan: MySQLMemberSearch
+        do {
+            let parameters = try request.query.decode(SearchParameters.self)
+            plan = try MySQLMemberSearch(field: field, query: parameters.q ?? "", cursor: parameters.cursor, limit: parameters.limit ?? 25)
+        } catch {
+            throw APIProblem(.badRequest, code: "invalid_member_search", message: "Check the search text, limit, and cursor.")
+        }
+        do {
+            return try await jobs.search(plan, database: requireDatabase(), on: request.eventLoop, logger: request.logger)
+        } catch let problem as APIProblem {
+            throw problem
+        } catch MySQLReadFailure.timedOut {
+            throw APIProblem(.gatewayTimeout, code: "query_timeout", message: "The member search exceeded its time limit.")
+        } catch {
+            throw APIProblem(.serviceUnavailable, code: "query_failed", message: "The database could not complete the member search.")
+        }
+    }
+
+    private func requireDatabase() throws -> MySQLFixtureDatabase {
+        guard let database else {
+            throw APIProblem(.serviceUnavailable, code: "database_unavailable", message: "The fixture database is not configured.")
+        }
+        return database
+    }
+
+    private static func validationProblem(_ error: PivotValidationError, definition: PivotDefinition) -> APIProblem {
+        let path: String
+        let message: String
+        switch error {
+        case .unknownField(let id), .duplicateAxisField(let id), .invalidPlacement(let id, _):
+            if let index = definition.rows.firstIndex(of: id) {
+                path = "/rows/\(index)"
+            } else if let index = definition.columns.firstIndex(of: id) {
+                path = "/columns/\(index)"
+            } else {
+                path = "/filters"
+            }
+            message = "Check the field and its placement against the dataset catalog."
+        case .noMeasures, .unknownMeasure, .duplicateMeasure, .unsupportedAggregation:
+            path = "/measures"
+            message = "Choose supported measures from the dataset catalog."
+        case .emptyFilter, .wrongValueType(.filter, _, _), .malformedValue(.filter):
+            path = "/filters"
+            message = "Check the filter values and their field types."
+        case .unknownInput, .duplicateInput, .missingInput, .wrongValueType(.input, _, _), .malformedValue(.input):
+            path = "/inputs"
+            message = "Check the inputs against the dataset catalog."
+        case .wrongDataset:
+            path = "/datasetId"
+            message = "Choose an approved dataset."
+        }
+        return APIProblem(.unprocessableEntity, code: "invalid_pivot", message: message, details: [.init(path: path, message: message)])
+    }
+}

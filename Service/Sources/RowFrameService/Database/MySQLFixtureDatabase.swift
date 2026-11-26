@@ -1,5 +1,6 @@
 import Foundation
 import MySQLKit
+import NIOCore
 import NIOSSL
 import Vapor
 
@@ -13,8 +14,8 @@ struct MySQLFixtureReading: Encodable, Sendable {
     let tlsCipher: String
 }
 
-struct MySQLFixtureDatabase {
-    private let source: MySQLConnectionSource
+struct MySQLFixtureDatabase: Sendable {
+    private let configuration: MySQLConfiguration
 
     init() throws {
         let host = Environment.get("ROWFRAME_MYSQL_HOST") ?? "127.0.0.1"
@@ -33,18 +34,18 @@ struct MySQLFixtureDatabase {
         tls.minimumTLSVersion = .tlsv12
         tls.certificateVerification = .fullVerification
         tls.trustRoots = .certificates(anchors)
-        source = MySQLConnectionSource(configuration: MySQLConfiguration(
+        configuration = MySQLConfiguration(
             hostname: host,
             port: Int(port),
             username: "rowframe_query",
             password: password,
             database: "rowframe_fixture",
             tlsConfiguration: tls
-        ))
+        )
     }
 
     func verify(on eventLoop: any EventLoop, logger: Logger) async throws -> MySQLFixtureReading {
-        let connection = try await source.makeConnection(logger: logger, on: eventLoop).get()
+        let connection = try await open(on: eventLoop, logger: logger)
         do {
             let reading = try await readFixture(using: connection)
             try await connection.close().get()
@@ -83,11 +84,11 @@ struct MySQLFixtureDatabase {
         }
 
         return try MySQLFixtureReading(
-            regionId: unsignedString("region_id", in: total),
-            channelId: unsignedString("channel_id", in: total),
-            sumLineAmount: decimalString("sum_line_amount", in: total),
-            rowCount: unsignedString("row_count", in: total),
-            exactLineAmount: decimalString("line_amount", in: line),
+            regionId: total.exactUnsigned("region_id"),
+            channelId: total.exactUnsigned("channel_id"),
+            sumLineAmount: total.exactDecimal("sum_line_amount"),
+            rowCount: total.exactUnsigned("row_count"),
+            exactLineAmount: line.exactDecimal("line_amount"),
             tlsVersion: version,
             tlsCipher: cipher
         )
@@ -98,20 +99,128 @@ struct MySQLFixtureDatabase {
         return value == "" ? nil : value
     }
 
-    private func unsignedString(_ name: String, in row: MySQLRow) throws -> String {
-        guard let number = row.column(name)?.uint64 else {
+    func read(_ plan: MySQLPivotPlan, on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl) async throws -> PivotResult {
+        let rows = try await query(plan.sql, binds: plan.binds, on: eventLoop, logger: logger, control: control)
+        return try plan.result(from: rows)
+    }
+
+    func search(_ plan: MySQLMemberSearch, on eventLoop: any EventLoop, logger: Logger) async throws -> MemberPage {
+        let rows = try await query(plan.sql, binds: plan.binds, on: eventLoop, logger: logger, control: MySQLReadControl())
+        return try plan.page(from: rows)
+    }
+
+    private func query(
+        _ sql: String, binds: [MySQLData], on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl
+    ) async throws -> [MySQLRow] {
+        try await control.check()
+        let connection = try await open(on: eventLoop, logger: logger)
+        do {
+            let ids = try await connection.simpleQuery("SELECT CONNECTION_ID() AS connection_id").get()
+            guard let id = ids.first?.column("connection_id")?.uint64 else { throw MySQLReadFailure.invalidPlan }
+            try await control.install { await interrupt(connection, id: id, logger: logger) }
+            _ = try await connection.simpleQuery("SET SESSION max_execution_time = 2000, SESSION lock_wait_timeout = 2").get()
+            try await control.check()
+            let rows = try await connection.query(sql, binds).get()
+            await control.finish()
+            try await connection.close().get()
+            return rows
+        } catch {
+            await control.finish()
+            _ = try? await connection.close().get()
+            if case MySQLError.server(let packet) = error,
+               packet.errorCode == .QUERY_TIMEOUT || packet.errorCode == .LOCK_WAIT_TIMEOUT {
+                throw MySQLReadFailure.timedOut
+            }
+            throw error
+        }
+    }
+
+    private func open(on loop: any EventLoop, logger: Logger) async throws -> MySQLConnection {
+        try await loop.flatSubmit {
+            let completed = NIOLoopBoundBox(false, eventLoop: loop)
+            let result = loop.makePromise(of: MySQLConnection.self)
+            let timeout = loop.scheduleTask(in: .seconds(2)) {
+                completed.value = true
+                result.fail(MySQLReadFailure.timedOut)
+            }
+            MySQLConnectionSource(configuration: configuration).makeConnection(logger: logger, on: loop).whenComplete { outcome in
+                if completed.value {
+                    if case .success(let lateConnection) = outcome {
+                        lateConnection.close().whenComplete { _ in }
+                    }
+                    return
+                }
+                completed.value = true
+                timeout.cancel()
+                result.completeWith(outcome)
+            }
+            return result.futureResult
+        }.get()
+    }
+
+    private func interrupt(_ work: MySQLConnection, id: UInt64, logger: Logger) async {
+        // Keep the connection open until MySQLNIO handles the interruption and closes its prepared statement.
+        // The ID comes only from CONNECTION_ID() on the live work connection.
+        do {
+            let control = try await open(on: work.eventLoop, logger: logger)
+            let timeout = control.eventLoop.scheduleTask(in: .seconds(1)) { control.close().whenComplete { _ in } }
+            if !work.isClosed {
+                do {
+                    _ = try await control.simpleQuery("KILL QUERY \(id)").get()
+                } catch {
+                    logger.notice("MySQL interruption could not be confirmed. The statement timeout remains active.")
+                }
+            }
+            timeout.cancel()
+            _ = try? await control.close().get()
+        } catch {
+            logger.notice("MySQL interruption could not connect. The statement timeout remains active.")
+        }
+    }
+}
+
+extension MySQLRow {
+    func exactUnsigned(_ name: String) throws -> String {
+        guard let number = column(name)?.uint64 else {
             throw StartupError("Invalid unsigned MySQL value in \(name).")
         }
         return String(number)
     }
 
-    private func decimalString(_ name: String, in row: MySQLRow) throws -> String {
+    func exactDecimal(_ name: String) throws -> String {
         // MySQL encodes DECIMAL as length-prefixed text even in prepared result rows.
-        guard let column = row.column(name), column.type == .newdecimal || column.type == .decimal,
+        guard let column = column(name), column.type == .newdecimal || column.type == .decimal,
               let bytes = column.buffer, bytes.readableBytes > 0,
               let amount = bytes.getString(at: bytes.readerIndex, length: bytes.readableBytes) else {
             throw StartupError("Invalid exact MySQL decimal in \(name).")
         }
         return amount
+    }
+}
+
+actor MySQLReadControl {
+    private var cancelled = false
+    private var interrupt: (@Sendable () async -> Void)?
+    private var interruption: Task<Void, Never>?
+
+    func check() throws {
+        if cancelled { throw CancellationError() }
+    }
+
+    func install(_ interrupt: @escaping @Sendable () async -> Void) throws {
+        try check()
+        self.interrupt = interrupt
+    }
+
+    func cancel() {
+        cancelled = true
+        if let interrupt, interruption == nil {
+            interruption = Task { await interrupt() }
+        }
+    }
+
+    func finish() async {
+        interrupt = nil
+        await interruption?.value
     }
 }

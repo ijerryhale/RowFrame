@@ -1,0 +1,224 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as pause } from "node:timers/promises";
+import { app, FixtureBrowser, signIn } from "../Identity/fixture-browser.mjs";
+
+const queryPath = "/api/v1/pivots";
+const memberPath = "/api/v1/datasets/order-lines/fields/region/members";
+const definition = {
+  datasetId: "order-lines",
+  rows: ["region"],
+  columns: ["channel"],
+  measures: ["sum-line-amount", "row-count"],
+  filters: [],
+  inputs: [],
+};
+const mysql = process.env.MYSQL_BIN ?? "mysql";
+const scratch = mkdtempSync(join(tmpdir(), "rowframe-pivots-"));
+const queryConfig = join(scratch, "query.cnf");
+const connectionFlags = [
+  `--defaults-file=${queryConfig}`, "--protocol=TCP", "--ssl-mode=VERIFY_IDENTITY", "--connect-timeout=3",
+  `--host=${process.env.ROWFRAME_MYSQL_HOST ?? "127.0.0.1"}`,
+  `--port=${process.env.ROWFRAME_MYSQL_PORT ?? "3306"}`,
+  `--ssl-ca=${process.env.ROWFRAME_MYSQL_CA ?? ".mysql/tls/ca.pem"}`,
+  "--batch", "--skip-column-names",
+];
+
+function sql(statement) {
+  return execFileSync(mysql, [...connectionFlags, "--execute", statement], { encoding: "utf8", timeout: 5_000 })
+    .trimEnd().split("\n").filter(Boolean).map((row) => row.split("\t"));
+}
+
+async function until(check, timeout, description) {
+  const end = performance.now() + timeout;
+  while (performance.now() < end) {
+    const instance = await check();
+    if (instance) return instance;
+    await pause(30);
+  }
+  assert.fail(description);
+}
+
+async function client(account) {
+  const browser = new FixtureBrowser();
+  await signIn(browser, account);
+  const session = await (await browser.request("/api/v1/session")).json();
+  const headers = { Origin: app, "X-CSRF-Token": session.csrfToken };
+  return {
+    browser,
+    start: (body = definition) => browser.request(queryPath, {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body),
+    }),
+    state: (id) => browser.request(`${queryPath}/${id}`),
+    cancel: (id) => browser.request(`${queryPath}/${id}`, { method: "DELETE", headers }),
+  };
+}
+
+async function start(owner, body = definition) {
+  const receipt = await owner.start(body);
+  assert.equal(receipt.status, 202);
+  const queued = await receipt.json();
+  assert.equal(queued.status, "queued");
+  assert.ok(queued.queryId);
+  return queued.queryId;
+}
+
+async function state(owner, id) {
+  const response = await owner.state(id);
+  assert.equal(response.status, 200);
+  return response.json();
+}
+
+function finalState(owner, id) {
+  return until(async () => {
+    const query = await state(owner, id);
+    return ["completed", "cancelled", "failed"].includes(query.status) ? query : undefined;
+  }, 8_000, "Query did not reach a terminal state");
+}
+
+function assertResult(query, expected) {
+  assert.equal(query.status, "completed", JSON.stringify(query.error));
+  const { rows, columns, measures, cells } = query.result;
+  assert.deepEqual(measures.map(({ id, valueType }) => [id, valueType]), [
+    ["sum-line-amount", "decimal"], ["row-count", "integer"],
+  ]);
+  const actual = cells.map(({ row, column, values }) => [
+    rows[row].members[0].memberId, rows[row].members[0].label,
+    columns[column].members[0].memberId, columns[column].members[0].label,
+    ...values.map(({ value }) => value),
+  ]);
+  assert.deepEqual(actual, expected);
+}
+
+const baselineSQL = `
+  SELECT region_id, region_label, channel_id, channel_label, SUM(line_amount), COUNT(*)
+  FROM rowframe_fixture.approved_order_lines
+  GROUP BY region_id, region_label, channel_id, channel_label
+  ORDER BY region_id, channel_id
+`;
+
+function runningMySQL() {
+  return sql("SHOW FULL PROCESSLIST").find((row) => row[7]?.includes("FROM rowframe_fixture.approved_order_lines"));
+}
+
+async function withFixtureLock(adminConfig, run) {
+  const locking = spawn(mysql, [
+    `--defaults-file=${adminConfig}`, "--protocol=SOCKET", "--batch", "--skip-column-names", "--unbuffered",
+  ], { stdio: ["pipe", "pipe", "inherit"] });
+  const closed = once(locking, "close");
+  const output = createInterface({ input: locking.stdout });
+  try {
+    const marker = Promise.race([
+      once(output, "line").then(([line]) => line),
+      closed.then(() => { throw new Error("MySQL administrator connection closed before locking the fixture"); }),
+      pause(5_000, "lock timeout", { ref: false }),
+    ]);
+    locking.stdin.write("SET SESSION lock_wait_timeout = 3; LOCK TABLES rowframe_fixture.order_lines WRITE; SELECT 'locked';\n");
+    assert.equal(await marker, "locked");
+    return await run();
+  } finally {
+    locking.stdin.end("UNLOCK TABLES;\n");
+    await closed;
+    output.close();
+  }
+}
+
+async function verifyInterruption(owner, adminConfig, expected) {
+  const { cancelled, elapsed } = await withFixtureLock(adminConfig, async () => {
+    const began = performance.now();
+    const id = await start(owner);
+    const [thread] = await until(runningMySQL, 1_000, "Pivot work did not appear in the MySQL process list");
+    assert.equal((await state(owner, id)).status, "running");
+    assert.equal((await owner.cancel(id)).status, 204);
+    await until(() => !sql("SHOW FULL PROCESSLIST").some(([id]) => id === thread), 1_200,
+      "Cancelled work remained active in MySQL");
+    const elapsed = Math.round(performance.now() - began);
+    assert.ok(elapsed < 1_800, "MySQL work stopped too late to distinguish cancellation from the two-second timeout");
+    assert.deepEqual(await state(owner, id), { queryId: id, status: "cancelled" });
+    assert.equal((await owner.cancel(id)).status, 204);
+    return { cancelled: id, elapsed };
+  });
+  assertResult(await finalState(owner, await start(owner)), expected);
+  assert.deepEqual(await state(owner, cancelled), { queryId: cancelled, status: "cancelled" });
+  console.log(`Cancelled a blocked pivot. MySQL work stopped within ${elapsed} ms of submission while the lock was still held.`);
+
+  await withFixtureLock(adminConfig, async () => {
+    const id = await start(owner);
+    await until(runningMySQL, 1_000, "Timeout probe did not appear in MySQL");
+    const expired = await finalState(owner, id);
+    assert.equal(expired.status, "failed");
+    assert.equal(expired.error.code, "query_timeout");
+    assert.ok(!Object.hasOwn(expired, "result"));
+  });
+  assertResult(await finalState(owner, await start(owner)), expected);
+  console.log("Verified the server-side metadata-lock timeout and successful recovery.");
+
+  const { previous, next } = await withFixtureLock(adminConfig, async () => {
+    const previous = await start(owner);
+    await until(runningMySQL, 1_000, "Superseded query did not appear in MySQL");
+    const next = await start(owner);
+    assert.deepEqual(await state(owner, previous), { queryId: previous, status: "cancelled" });
+    return { previous, next };
+  });
+  assertResult(await finalState(owner, next), expected);
+  assert.deepEqual(await state(owner, previous), { queryId: previous, status: "cancelled" });
+  console.log("Verified a superseded pivot never publishes a result and its replacement completes.");
+}
+
+try {
+  const password = readFileSync(process.env.ROWFRAME_MYSQL_QUERY_PASSWORD_FILE ?? ".mysql/query-password", "utf8").trim();
+  assert.ok(/^[a-f0-9]{64}$/.test(password), "Expected a generated local fixture password");
+  writeFileSync(queryConfig, `[client]\nuser=rowframe_query\npassword=${password}\n`, { mode: 0o600 });
+  const expected = sql(baselineSQL);
+  assert.ok(expected.length);
+
+  const signedOut = new FixtureBrowser();
+  assert.equal((await signedOut.request(memberPath)).status, 401);
+  const owner = await client("fixture-analyst");
+  const other = await client("fixture-analyst");
+  const viewer = await client("fixture-viewer");
+  assert.equal((await viewer.start()).status, 403);
+  assert.equal((await viewer.browser.request(memberPath)).status, 403);
+  assert.equal((await owner.browser.request(queryPath, { method: "POST", headers: { Origin: app } })).status, 403);
+  assert.equal((await owner.start({ ...definition, datasetId: "outside-catalog" })).status, 404);
+  assert.equal((await owner.start({ ...definition, rows: ["outside-catalog"] })).status, 422);
+  assert.equal((await owner.start({ ...definition, rows: ["line-amount"] })).status, 422);
+  assert.equal((await owner.start({ ...definition, filters: [
+    { fieldId: "region", operator: "equals", value: { type: "member", value: "123 OR 1=1" } },
+  ] })).status, 422);
+
+  const id = await start(owner);
+  assert.equal((await other.state(id)).status, 404);
+  assert.equal((await other.cancel(id)).status, 404);
+  assert.equal((await owner.browser.request(`${queryPath}/${id}`, { method: "DELETE", headers: { Origin: app } })).status, 403);
+  assertResult(await finalState(owner, id), expected);
+  assert.equal((await owner.cancel(id)).status, 409);
+
+  const filtered = await start(owner, { ...definition, filters: [
+    { fieldId: "region", operator: "oneOf", values: [{ type: "member", value: "9007199254740993" }] },
+    { fieldId: "line-amount", operator: "equals", value: { type: "decimal", value: "12345678901234567890.0500" } },
+  ] });
+  assertResult(await finalState(owner, filtered), [[
+    "9007199254740993", "West", "13", "Partner", "12345678901234567890.05", "1",
+  ]]);
+
+  const page = await (await owner.browser.request(memberPath + "?q=west&limit=1")).json();
+  assert.deepEqual(page.members, [{ id: "9007199254740993", label: "West" }]);
+  const cursor = encodeURIComponent(page.nextCursor);
+  const second = await (await owner.browser.request(memberPath + `?q=west&limit=1&cursor=${cursor}`)).json();
+  assert.deepEqual(second, { members: [{ id: "9007199254740994", label: "West" }] });
+  assert.equal((await owner.browser.request(memberPath + `?q=east&cursor=${cursor}`)).status, 400);
+  assert.equal((await owner.browser.request(memberPath + "?limit=101")).status, 400);
+  assert.deepEqual(await (await owner.browser.request(memberPath + "?q=0994")).json(), second);
+  console.log(`Matched ${expected.length} GROUP BY cells and verified authorization, binding, CSRF, and member paging.`);
+
+  const adminConfig = process.env.ROWFRAME_MYSQL_TEST_ADMIN_CNF;
+  if (adminConfig) await verifyInterruption(owner, adminConfig, expected);
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}

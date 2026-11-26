@@ -123,27 +123,35 @@ struct APIProblem: Error {
     let status: HTTPResponseStatus
     let code: String
     let message: String
+    let details: [APIErrorBody.Detail]?
 
-    init(_ status: HTTPResponseStatus, code: String, message: String) {
+    init(_ status: HTTPResponseStatus, code: String, message: String, details: [APIErrorBody.Detail]? = nil) {
         self.status = status
         self.code = code
         self.message = message
+        self.details = details
     }
 }
 
-struct PrivateAPIResponses: AsyncMiddleware {
-    private struct ErrorBody: Content {
-        let code: String
+struct APIErrorBody: Content {
+    struct Detail: Content {
+        let path: String
         let message: String
     }
 
+    let code: String
+    let message: String
+    var details: [Detail]? = nil
+}
+
+struct PrivateAPIResponses: AsyncMiddleware {
     func respond(to request: Request, chainingTo next: any AsyncResponder) async throws -> Response {
         let response: Response
         do {
             response = try await next.respond(to: request)
         } catch let problem as APIProblem {
             response = Response(status: problem.status)
-            try response.content.encode(ErrorBody(code: problem.code, message: problem.message))
+            try response.content.encode(APIErrorBody(code: problem.code, message: problem.message, details: problem.details))
         }
         response.headers.replaceOrAdd(name: .cacheControl, value: "no-store")
         return response

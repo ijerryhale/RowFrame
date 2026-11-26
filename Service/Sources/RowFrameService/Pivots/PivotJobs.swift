@@ -1,0 +1,139 @@
+import Vapor
+
+struct PivotJobStatus: Content {
+    enum State: String, Codable, Sendable { case queued, running, cancelled, failed, completed }
+
+    let queryId: String
+    let status: State
+    var result: PivotResult? = nil
+    var error: APIErrorBody? = nil
+}
+
+actor PivotJobs {
+    private struct Entry {
+        let owner: String
+        let work: MySQLReadControl
+        var response: PivotJobStatus
+        var finishedAt: ContinuousClock.Instant?
+    }
+
+    private var entries: [String: Entry] = [:]
+    private var activeReads = 0
+
+    func start(
+        _ plan: MySQLPivotPlan, owner: String, database: MySQLFixtureDatabase, on loop: any EventLoop, logger: Logger
+    ) throws -> PivotJobStatus {
+        prune()
+        try admit()
+        cancelAll(owner: owner)
+        if entries.count == 64 {
+            let oldest = entries.compactMap { id, entry in entry.finishedAt.map { (id, $0) } }
+                .min { $0.1 < $1.1 }
+            if let (id, _) = oldest { entries.removeValue(forKey: id) }
+        }
+
+        let id = UUID().uuidString.lowercased()
+        let work = MySQLReadControl()
+        let response = PivotJobStatus(queryId: id, status: .queued)
+        entries[id] = Entry(owner: owner, work: work, response: response)
+        Task { await run(id, work: work, plan: plan, database: database, on: loop, logger: logger) }
+        return response
+    }
+
+    func search(
+        _ plan: MySQLMemberSearch, database: MySQLFixtureDatabase, on loop: any EventLoop, logger: Logger
+    ) async throws -> MemberPage {
+        try admit()
+        defer { activeReads -= 1 }
+        return try await database.search(plan, on: loop, logger: logger)
+    }
+
+    func state(_ id: String, owner: String) throws -> PivotJobStatus {
+        prune()
+        return try entry(id, owner: owner).response
+    }
+
+    func cancel(_ id: String, owner: String) throws {
+        prune()
+        switch try entry(id, owner: owner).response.status {
+        case .queued, .running:
+            terminate(id, status: .cancelled)
+        case .cancelled:
+            break
+        case .completed, .failed:
+            throw APIProblem(.conflict, code: "query_finished", message: "The query already finished.")
+        }
+    }
+
+    func cancelAll(owner: String) {
+        for (id, entry) in entries where entry.owner == owner && entry.finishedAt == nil {
+            terminate(id, status: .cancelled)
+        }
+    }
+
+    private func run(
+        _ id: String, work: MySQLReadControl, plan: MySQLPivotPlan,
+        database: MySQLFixtureDatabase, on loop: any EventLoop, logger: Logger
+    ) async {
+        defer { activeReads -= 1 }
+        guard entries[id]?.response.status == .queued else { return }
+        entries[id]?.response = .init(queryId: id, status: .running)
+
+        let deadline = Task {
+            do {
+                try await Task.sleep(for: .seconds(6))
+                terminate(id, status: .failed, error: Self.timeout)
+            } catch is CancellationError {
+                return
+            }
+        }
+        defer { deadline.cancel() }
+
+        let response: PivotJobStatus
+        do {
+            let result = try await database.read(plan, on: loop, logger: logger, control: work)
+            response = .init(queryId: id, status: .completed, result: result)
+        } catch MySQLReadFailure.timedOut {
+            response = .init(queryId: id, status: .failed, error: Self.timeout)
+        } catch MySQLReadFailure.tooManyGroups {
+            response = .init(queryId: id, status: .failed, error: .init(
+                code: "result_too_large", message: "The pivot exceeds 500 groups. Add filters or remove an axis field."
+            ))
+        } catch {
+            response = .init(queryId: id, status: .failed, error: .init(
+                code: "query_failed", message: "The database could not complete the pivot."
+            ))
+        }
+        guard entries[id]?.response.status == .running else { return }
+        entries[id]?.response = response
+        entries[id]?.finishedAt = .now
+    }
+
+    private func terminate(_ id: String, status: PivotJobStatus.State, error: APIErrorBody? = nil) {
+        guard let entry = entries[id], entry.finishedAt == nil else { return }
+        entries[id]?.response = .init(queryId: id, status: status, error: error)
+        entries[id]?.finishedAt = .now
+        Task { await entry.work.cancel() }
+    }
+
+    private func admit() throws {
+        guard activeReads < 8 else {
+            throw APIProblem(.serviceUnavailable, code: "query_busy", message: "The database is busy. Try again.")
+        }
+        activeReads += 1
+    }
+
+    private func entry(_ id: String, owner: String) throws -> Entry {
+        guard let entry = entries[id], entry.owner == owner else {
+            throw APIProblem(.notFound, code: "query_not_found", message: "Query not found.")
+        }
+        return entry
+    }
+
+    private func prune() {
+        let cutoff = ContinuousClock.now.advanced(by: .seconds(-300))
+        entries = entries.filter { _, entry in entry.finishedAt.map { $0 >= cutoff } ?? true }
+    }
+
+    private static let timeout = APIErrorBody(code: "query_timeout", message: "The query exceeded its time limit.")
+}

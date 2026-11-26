@@ -3,6 +3,7 @@ import Vapor
 struct BrowserAuthRoutes: Sendable {
     let oidc: DevelopmentOIDC?
     private let sessions = BrowserSessions()
+    private let pivots = PivotRoutes()
 
     init(oidc: DevelopmentOIDC?) {
         self.oidc = oidc
@@ -20,9 +21,11 @@ struct BrowserAuthRoutes: Sendable {
         }
         let signedIn = api.grouped(RequireBrowserSession(sessions: sessions))
         FixtureWorkspace.register(on: signedIn)
+        pivots.register(on: signedIn)
         signedIn.grouped(RequireCSRF()).post("session", "sign-out") { request -> Response in
             let session = try request.auth.require(BrowserSession.self)
             await sessions.signOut(id: session.id)
+            await pivots.jobs.cancelAll(owner: session.id)
             let response = Response(status: .noContent)
             response.cookies[AuthCookie.session] = AuthCookie.value("", maxAge: 0)
             return response
@@ -61,7 +64,9 @@ struct BrowserAuthRoutes: Sendable {
         }
         do {
             let account = try await oidc.authenticate(using: request.client, code: code, attempt: attempt)
-            let session = await sessions.startSession(account: account, replacing: request.cookies[AuthCookie.session]?.string)
+            let previous = request.cookies[AuthCookie.session]?.string
+            let session = await sessions.startSession(account: account, replacing: previous)
+            if let previous { await pivots.jobs.cancelAll(owner: previous) }
             let response = complete(request, to: "/")
             response.cookies[AuthCookie.session] = AuthCookie.value(session.id, maxAge: BrowserSessions.sessionLifetime)
             return response

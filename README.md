@@ -122,10 +122,9 @@ Use `ROWFRAME_MYSQL_HOST` and `ROWFRAME_MYSQL_PORT` to override
 
 The [OpenAPI document](Service/Sources/RowFrameService/Resources/openapi.yaml)
 defines dataset discovery, member search, asynchronous pivots, and saved reports.
-The local service publishes it at `/api/v1/openapi.yaml`. Session and dataset
-metadata endpoints are available. The public examples use a separate sample
-catalog. Member search, pivot, and report operations are specified here for
-later slices.
+The local service publishes it at `/api/v1/openapi.yaml`. Session, dataset,
+member search, and pivot endpoints are available. The public examples use a
+separate sample catalog. Saved report operations are specified for later slices.
 
 Run these commands from the repository root after changing the contract.
 
@@ -139,6 +138,41 @@ CI validates the documented examples against their operation schemas and checks
 that the generated TypeScript is current. The Swift core validates catalog rules
 such as field placements, required inputs, and matching filter value types.
 Decimal values, large integers, and database member IDs are strings in JSON.
+
+## Run and cancel fixture pivots
+
+Start the local identity provider and RowFrame with the MySQL fixture configured.
+After sign-in, use the current session's CSRF token to start a pivot with
+`POST /api/v1/pivots`. Poll its ID with `GET /api/v1/pivots/{queryId}` or send
+`DELETE` with the session's CSRF token to cancel. A new pivot supersedes any
+queued or running pivot in that session. Lookup and cancellation are scoped to
+the session that started the query.
+
+The service accepts up to eight concurrent database reads, 500 result groups
+per pivot, and 100 members per page. It rejects an oversized result. The
+database applies a two-second statement limit and a two-second metadata-lock
+wait limit. Result cells contain exact strings for amounts and counts. Member
+search matches literal substrings of IDs and labels, with cursor paging by ID.
+
+Cancellation marks the API result cancelled immediately. A second connection
+using the same query account sends `KILL QUERY` for the dedicated work
+connection. The driver closes its prepared statement before RowFrame closes the
+connection. The MySQL limits cover reads that receive no cancellation and
+remain active if interruption fails or arrives before the statement starts.
+The service also applies a six-second pivot deadline and discards any later
+completion.
+
+Run the live API checks from the repository root.
+
+```sh
+NODE_EXTRA_CA_CERTS=.tls/localhost.pem node Database/check-pivots.mjs
+```
+
+For a mkcert-signed certificate, point `NODE_EXTRA_CA_CERTS` to the mkcert CA.
+The script compares API cells to direct MySQL `GROUP BY` output. Set
+`ROWFRAME_MYSQL_TEST_ADMIN_CNF` to a private MySQL administrator option file to
+also verify cancellation, supersession, and timeout with a temporary lock on
+the local fixture table. The lock is released when that test connection closes.
 
 ## Desktop browser targets
 
