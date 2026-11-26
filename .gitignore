@@ -1,0 +1,8 @@
+.DS_Store
+/.tls/
+/Core/.build/
+/Core/.swiftpm/
+/Service/.build/
+/Service/.swiftpm/
+/Web/dist/
+/Web/node_modules/

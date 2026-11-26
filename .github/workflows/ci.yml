@@ -1,0 +1,51 @@
+name: RowFrame CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: Web/package-lock.json
+      - name: Test Swift core
+        run: swift test --package-path Core
+      - name: Build web client
+        run: |
+          npm --prefix Web ci
+          npm --prefix Web run build
+      - name: Build Vapor service
+        run: swift build --package-path Service --force-resolved-versions
+      - name: Check local HTTPS shell and API
+        shell: bash
+        run: |
+          tls_dir=$(mktemp -d)
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+            -addext 'subjectAltName=IP:127.0.0.1' \
+            -out "$tls_dir/cert.pem" -keyout "$tls_dir/key.pem"
+          service_bin=$(swift build --package-path Service --show-bin-path)/RowFrameService
+          ROWFRAME_TLS_CERT="$tls_dir/cert.pem" ROWFRAME_TLS_KEY="$tls_dir/key.pem" "$service_bin" serve &
+          service_pid=$!
+          trap 'kill "$service_pid" 2>/dev/null || true' EXIT
+
+          origin=https://127.0.0.1:8443
+          curl_tls=(curl -fsS --cacert "$tls_dir/cert.pem" --connect-timeout 2 --max-time 5)
+          html=$("${curl_tls[@]}" --retry 10 --retry-connrefused --retry-delay 1 "$origin/")
+          js_path=$(grep -oE '/assets/[^" ]+\.js' <<< "$html")
+          css_path=$(grep -oE '/assets/[^" ]+\.css' <<< "$html")
+          "${curl_tls[@]}" -o /dev/null "$origin$js_path"
+          "${curl_tls[@]}" -o /dev/null "$origin$css_path"
+          "${curl_tls[@]}" "$origin/api/v1/health" | node -e '
+            const body = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            if (body.status !== "ok" || body.service !== "RowFrame") process.exit(1);
+          '

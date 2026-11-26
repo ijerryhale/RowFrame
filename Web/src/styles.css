@@ -1,0 +1,87 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #172635;
+  background: #f2f6f8;
+  line-height: 1.5;
+}
+
+body {
+  margin: 0;
+}
+
+.site-header {
+  padding: 1rem clamp(1.25rem, 5vw, 4rem);
+  background: #112a3d;
+  color: #fff;
+}
+
+.wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  font-weight: 700;
+}
+
+.mark {
+  width: 1.25rem;
+  height: 1.25rem;
+  border: 2px solid #7adac5;
+  border-radius: 0.25rem;
+  background:
+    linear-gradient(#7adac5, #7adac5) center 35% / 100% 2px no-repeat,
+    linear-gradient(#7adac5, #7adac5) 35% center / 2px 100% no-repeat;
+}
+
+main {
+  max-width: 50rem;
+  margin-inline: auto;
+  padding: clamp(2rem, 7vw, 5rem) 1.25rem;
+}
+
+h1 {
+  margin: 0 0 1.5rem;
+  font-size: clamp(2rem, 5vw, 3.125rem);
+  line-height: 1.1;
+  letter-spacing: -0.045em;
+}
+
+.service-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.5rem;
+  border: 1px solid #ccd9e0;
+  border-radius: 0.75rem;
+  background: #fff;
+}
+
+h2 {
+  margin: 0;
+  font-size: 1.125rem;
+}
+
+.status {
+  margin: 0.25rem 0 0;
+  color: #475b6e;
+}
+
+.status[data-state="connected"] {
+  color: #096553;
+}
+
+.status[data-state="unavailable"] {
+  color: #a12833;
+}
+
+a {
+  color: #065b79;
+  font-weight: 600;
+  text-underline-offset: 0.18em;
+}
+
+a:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 0.25em;
+}
