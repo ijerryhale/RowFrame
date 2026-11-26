@@ -19,6 +19,7 @@ jobs:
           cache: npm
           cache-dependency-path: |
             API/package-lock.json
+            Identity/package-lock.json
             Web/package-lock.json
       - name: Test Swift core
         run: swift test --package-path Core
@@ -32,20 +33,38 @@ jobs:
           npm --prefix Web run build
       - name: Build Vapor service
         run: swift build --package-path Service --force-resolved-versions
-      - name: Check local HTTPS shell and API
+      - name: Install development identity provider
+        run: npm --prefix Identity ci
+      - name: Check HTTPS shell, API, and fixture sign-in
         shell: bash
         run: |
+          umask 077
           tls_dir=$(mktemp -d)
-          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
-            -addext 'subjectAltName=IP:127.0.0.1' \
-            -out "$tls_dir/cert.pem" -keyout "$tls_dir/key.pem"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=RowFrame CI CA' \
+            -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+            -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+            -out "$tls_dir/ca.pem" -keyout "$tls_dir/ca-key.pem"
+          openssl req -new -newkey rsa:2048 -nodes -subj /CN=127.0.0.1 \
+            -out "$tls_dir/server.csr" -keyout "$tls_dir/key.pem"
+          printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'subjectAltName=IP:127.0.0.1' \
+            'keyUsage=critical,digitalSignature,keyEncipherment' 'extendedKeyUsage=serverAuth' > "$tls_dir/leaf.ext"
+          openssl x509 -req -days 1 -sha256 -in "$tls_dir/server.csr" -extfile "$tls_dir/leaf.ext" \
+            -CA "$tls_dir/ca.pem" -CAkey "$tls_dir/ca-key.pem" -CAcreateserial -out "$tls_dir/cert.pem"
+          openssl rand -hex 32 > "$tls_dir/oidc-client-secret"
+          export ROWFRAME_TLS_CERT="$tls_dir/cert.pem"
+          export ROWFRAME_TLS_KEY="$tls_dir/key.pem"
+          export ROWFRAME_OIDC_SECRET_FILE="$tls_dir/oidc-client-secret"
+          export ROWFRAME_OIDC_TRUST_FILE="$tls_dir/ca.pem"
+
           service_bin=$(swift build --package-path Service --show-bin-path)/RowFrameService
-          ROWFRAME_TLS_CERT="$tls_dir/cert.pem" ROWFRAME_TLS_KEY="$tls_dir/key.pem" "$service_bin" serve &
+          "$service_bin" serve &
           service_pid=$!
-          trap 'kill "$service_pid" 2>/dev/null || true' EXIT
+          node Identity/provider.mjs &
+          provider_pid=$!
+          trap 'kill "$service_pid" "$provider_pid" 2>/dev/null || true' EXIT
 
           origin=https://127.0.0.1:8443
-          curl_tls=(curl -fsS --cacert "$tls_dir/cert.pem" --connect-timeout 2 --max-time 5)
+          curl_tls=(curl -fsS --cacert "$tls_dir/ca.pem" --connect-timeout 2 --max-time 5)
           html=$("${curl_tls[@]}" --retry 10 --retry-connrefused --retry-delay 1 "$origin/")
           js_path=$(grep -oE '/assets/[^" ]+\.js' <<< "$html")
           css_path=$(grep -oE '/assets/[^" ]+\.css' <<< "$html")
@@ -56,3 +75,6 @@ jobs:
             const body = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
             if (body.status !== "ok" || body.service !== "RowFrame") process.exit(1);
           '
+          "${curl_tls[@]}" --retry 10 --retry-connrefused --retry-delay 1 -o /dev/null \
+            https://127.0.0.1:8444/.well-known/openid-configuration
+          NODE_EXTRA_CA_CERTS="$tls_dir/ca.pem" node Identity/check-sign-in.mjs

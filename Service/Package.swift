@@ -8,6 +8,8 @@ let package = Package(
         .package(name: "RowFrameCore", path: "../Core"),
         .package(url: "https://github.com/vapor/vapor.git", from: "4.122.4"),
         .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.34.0"),
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "5.2.0"),
+        .package(url: "https://github.com/vapor/jwt-kit.git", from: "5.9.1"),
     ],
     targets: [
         .executableTarget(
@@ -16,6 +18,8 @@ let package = Package(
                 .product(name: "RowFrameCore", package: "RowFrameCore"),
                 .product(name: "Vapor", package: "vapor"),
                 .product(name: "NIOSSL", package: "swift-nio-ssl"),
+                .product(name: "Crypto", package: "swift-crypto"),
+                .product(name: "JWTKit", package: "jwt-kit"),
             ],
             resources: [.copy("Resources/openapi.yaml")]
         ),

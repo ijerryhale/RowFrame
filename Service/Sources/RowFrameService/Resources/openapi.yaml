@@ -18,10 +18,59 @@ paths:
               schema: { $ref: '#/components/schemas/HealthResponse' }
               example: { status: ok, service: RowFrame }
 
+  /api/v1/session:
+    get:
+      operationId: getSession
+      summary: Read the current browser session and workspace membership
+      responses:
+        '200':
+          description: Current session. An authenticated response includes the session's CSRF token.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionStatus' }
+              examples:
+                signedOut:
+                  value: { status: signedOut }
+                signedIn:
+                  value:
+                    status: signedIn
+                    user: { id: example-analyst, displayName: Example analyst }
+                    workspace: { id: example, label: Example workspace }
+                    csrfToken: abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG
+                outsideWorkspace:
+                  value:
+                    status: signedIn
+                    user: { id: example-outsider, displayName: Example outsider }
+                    csrfToken: abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG
+
+  /api/v1/session/sign-out:
+    post:
+      operationId: signOut
+      summary: Invalidate the current browser session
+      description: The browser must submit the session CSRF token from the RowFrame origin.
+      security: [{ SessionCookie: [] }]
+      parameters:
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          schema: { $ref: '#/components/schemas/CSRFToken' }
+          example: abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG
+      responses:
+        '204':
+          description: The session is invalidated and its cookie is cleared.
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403':
+          description: The CSRF token or request origin is invalid.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+              example: { code: csrf_invalid, message: The request could not be verified. }
+
   /api/v1/datasets:
     get:
       operationId: listDatasets
       summary: List datasets available to the caller
+      security: [{ SessionCookie: [] }]
       responses:
         '200':
           description: Available datasets.
@@ -29,7 +78,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/DatasetList' }
               example:
-                datasets: [{ id: order-lines, label: Order lines, grain: One row per order line }]
+                datasets: [{ id: inventory, label: Inventory, grain: One row per inventory location }]
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/DatasetAccessDenied' }
         default: { $ref: '#/components/responses/Error' }
 
   /api/v1/datasets/{datasetId}:
@@ -38,6 +89,7 @@ paths:
     get:
       operationId: getDataset
       summary: Get dataset fields, measures, and inputs
+      security: [{ SessionCookie: [] }]
       responses:
         '200':
           description: Dataset metadata.
@@ -45,18 +97,19 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Dataset' }
               example:
-                id: order-lines
-                label: Order lines
-                grain: One row per order line
+                id: inventory
+                label: Inventory
+                grain: One row per inventory location
                 fields:
-                  - { id: region, label: Region, valueType: member, allowedPlacements: [rows, columns, filters] }
-                  - { id: channel, label: Channel, valueType: member, allowedPlacements: [rows, columns, filters] }
-                  - { id: line-amount, label: Line amount, valueType: decimal, allowedPlacements: [filters] }
+                  - { id: warehouse, label: Warehouse, valueType: member, allowedPlacements: [rows, columns, filters] }
+                  - { id: stock-state, label: Stock state, valueType: member, allowedPlacements: [rows, columns, filters] }
+                  - { id: quantity-on-hand, label: Quantity on hand, valueType: decimal, allowedPlacements: [filters] }
                 measures:
-                  - { id: sum-line-amount, label: Line amount, aggregation: sum, fieldId: line-amount }
+                  - { id: sum-quantity-on-hand, label: Quantity on hand, aggregation: sum, fieldId: quantity-on-hand }
                   - { id: row-count, label: Row count, aggregation: rowCount }
-                inputs:
-                  - { id: as-of, label: As of, valueType: date, required: false }
+                inputs: []
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/DatasetAccessDenied' }
         '404': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
 
@@ -106,15 +159,15 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/PivotDefinition' }
             examples:
-              orderLines: { $ref: '#/components/examples/OrderLinePivot' }
+              inventory: { $ref: '#/components/examples/InventoryPivot' }
               exactAmount:
                 value:
-                  datasetId: order-lines
+                  datasetId: inventory
                   rows: []
                   columns: []
                   measures: [row-count]
                   filters:
-                    - fieldId: line-amount
+                    - fieldId: quantity-on-hand
                       operator: equals
                       value: { type: decimal, value: '12345678901234567890.30' }
                   inputs: []
@@ -161,13 +214,13 @@ paths:
                     status: completed
                     result:
                       rows:
-                        - members: [{ fieldId: region, memberId: '9007199254740993', label: West }]
-                        - members: [{ fieldId: region, memberId: '9007199254740994', label: West }]
+                        - members: [{ fieldId: warehouse, memberId: '9007199254740993', label: West }]
+                        - members: [{ fieldId: warehouse, memberId: '9007199254740994', label: West }]
                       columns:
-                        - members: [{ fieldId: channel, memberId: '12', label: Direct }]
-                        - members: [{ fieldId: channel, memberId: '13', label: Partner }]
+                        - members: [{ fieldId: stock-state, memberId: '12', label: Available }]
+                        - members: [{ fieldId: stock-state, memberId: '13', label: Reserved }]
                       measures:
-                        - { id: sum-line-amount, label: Line amount, valueType: decimal }
+                        - { id: sum-quantity-on-hand, label: Quantity on hand, valueType: decimal }
                         - { id: row-count, label: Row count, valueType: integer }
                       cells:
                         - row: 0
@@ -205,7 +258,7 @@ paths:
               schema: { $ref: '#/components/schemas/ReportList' }
               example:
                 reports:
-                  - { id: report-1, name: Order lines by channel, datasetId: order-lines, updatedAt: '2026-11-26T17:00:00Z' }
+                  - { id: report-1, name: Inventory by stock state, datasetId: inventory, updatedAt: '2026-11-26T17:00:00Z' }
         default: { $ref: '#/components/responses/Error' }
     post:
       operationId: createReport
@@ -240,6 +293,11 @@ paths:
         default: { $ref: '#/components/responses/Error' }
 
 components:
+  securitySchemes:
+    SessionCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-rowframe-session
   parameters:
     DatasetId:
       name: datasetId
@@ -253,18 +311,30 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/SaveReportRequest' }
           example:
-            name: Order lines by channel
+            name: Inventory by stock state
             definition:
               formatVersion: 1
               pivot:
-                datasetId: order-lines
-                rows: [region]
-                columns: [channel]
-                measures: [sum-line-amount, row-count]
+                datasetId: inventory
+                rows: [warehouse]
+                columns: [stock-state]
+                measures: [sum-quantity-on-hand, row-count]
                 filters: []
                 inputs: []
               display: { memberLabels: label, measureAxis: columns, excludeZeros: false }
   responses:
+    AuthenticationRequired:
+      description: A valid browser session is required.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+          example: { code: authentication_required, message: Sign in to continue. }
+    DatasetAccessDenied:
+      description: The account is outside the workspace or lacks dataset access.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+          example: { code: workspace_forbidden, message: This account has no workspace access. }
     Error:
       description: The request could not be completed.
       content:
@@ -274,7 +344,7 @@ components:
             code: invalid_pivot
             message: The pivot definition is invalid.
             details:
-              - { path: /rows/0, message: Line amount cannot be placed on rows. }
+              - { path: /rows/0, message: Quantity on hand cannot be placed on rows. }
     SavedReport:
       description: The saved report and its versioned definition.
       content:
@@ -282,36 +352,67 @@ components:
           schema: { $ref: '#/components/schemas/SavedReport' }
           example:
             id: report-1
-            name: Order lines by channel
+            name: Inventory by stock state
             updatedAt: '2026-11-26T17:00:00Z'
             definition:
               formatVersion: 1
               pivot:
-                datasetId: order-lines
-                rows: [region]
-                columns: [channel]
-                measures: [sum-line-amount, row-count]
+                datasetId: inventory
+                rows: [warehouse]
+                columns: [stock-state]
+                measures: [sum-quantity-on-hand, row-count]
                 filters: []
                 inputs: []
               display: { memberLabels: label, measureAxis: columns, excludeZeros: false }
   examples:
-    OrderLinePivot:
+    InventoryPivot:
       summary: A filtered pivot with one field on each axis and two measures
       value:
-        datasetId: order-lines
-        rows: [region]
-        columns: [channel]
-        measures: [sum-line-amount, row-count]
+        datasetId: inventory
+        rows: [warehouse]
+        columns: [stock-state]
+        measures: [sum-quantity-on-hand, row-count]
         filters:
-          - fieldId: region
+          - fieldId: warehouse
             operator: oneOf
             values:
               - { type: member, value: '9007199254740993' }
               - { type: member, value: '9007199254740994' }
-        inputs:
-          - { inputId: as-of, value: { type: date, value: '2026-11-26' } }
+        inputs: []
 
   schemas:
+    CSRFToken:
+      description: Opaque CSRF token bound to the browser session.
+      type: string
+      pattern: '^[A-Za-z0-9_-]{43}$'
+    SessionStatus:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [status]
+          properties:
+            status: { type: string, const: signedOut }
+        - type: object
+          additionalProperties: false
+          required: [status, user, csrfToken]
+          properties:
+            status: { type: string, const: signedIn }
+            user:
+              type: object
+              additionalProperties: false
+              required: [id, displayName]
+              properties:
+                id: { $ref: '#/components/schemas/Identifier' }
+                displayName: { type: string }
+            workspace:
+              description: Omitted when the signed-in account has no workspace membership.
+              type: object
+              additionalProperties: false
+              required: [id, label]
+              properties:
+                id: { $ref: '#/components/schemas/Identifier' }
+                label: { type: string }
+            csrfToken: { $ref: '#/components/schemas/CSRFToken' }
     Identifier:
       description: Opaque, case-sensitive identifier.
       type: string

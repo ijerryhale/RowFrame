@@ -48,6 +48,8 @@ enum RowFrameService {
         app.middleware.use(FileMiddleware(publicDirectory: webRoot.path, defaultFile: "index.html"))
 
         let v1 = app.grouped("api", "v1")
+        let oidc = try DevelopmentOIDC.configure(app, certificatePath: certificatePath)
+        BrowserAuthRoutes(oidc: oidc).register(on: app, v1: v1)
         v1.get("health") { _ in
             HealthResponse(status: "ok", service: RowFrameCore.productName)
         }
@@ -67,7 +69,7 @@ private struct HealthResponse: Content {
     let service: String
 }
 
-private struct StartupError: Error, CustomStringConvertible {
+struct StartupError: Error, CustomStringConvertible {
     let description: String
 
     init(_ description: String) {

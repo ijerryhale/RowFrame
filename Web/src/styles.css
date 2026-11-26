@@ -57,6 +57,72 @@ h1 {
   background: #fff;
 }
 
+.workspace-panel {
+  margin-bottom: 1rem;
+  padding: 1.5rem;
+  border: 1px solid #ccd9e0;
+  border-radius: 0.75rem;
+  background: #fff;
+}
+
+.workspace-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.sign-in,
+.workspace-header button {
+  display: inline-block;
+  padding: 0.55rem 1rem;
+  border: 1px solid #065b79;
+  border-radius: 0.4rem;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sign-in {
+  margin-top: 0.75rem;
+  background: #065b79;
+  color: #fff;
+  text-decoration: none;
+}
+
+.workspace-header button {
+  background: #fff;
+  color: #065b79;
+}
+
+.workspace-header button:disabled {
+  cursor: wait;
+}
+
+.dataset {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid #ccd9e0;
+}
+
+.dataset h3,
+.dataset h4 {
+  margin: 0;
+}
+
+.dataset-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem 3rem;
+  margin-top: 1rem;
+}
+
+.dataset-details ul {
+  margin: 0.25rem 0 0;
+  padding-left: 1.25rem;
+}
+
 h2 {
   margin: 0;
   font-size: 1.125rem;

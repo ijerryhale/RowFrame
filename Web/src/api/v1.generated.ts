@@ -21,6 +21,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the current browser session and workspace membership */
+        get: operations["getSession"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/session/sign-out": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Invalidate the current browser session
+         * @description The browser must submit the session CSRF token from the RowFrame origin.
+         */
+        post: operations["signOut"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/datasets": {
         parameters: {
             query?: never;
@@ -156,6 +193,25 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description Opaque CSRF token bound to the browser session. */
+        CSRFToken: string;
+        SessionStatus: {
+            /** @constant */
+            status: "signedOut";
+        } | {
+            /** @constant */
+            status: "signedIn";
+            user: {
+                id: components["schemas"]["Identifier"];
+                displayName: string;
+            };
+            /** @description Omitted when the signed-in account has no workspace membership. */
+            workspace?: {
+                id: components["schemas"]["Identifier"];
+                label: string;
+            };
+            csrfToken: components["schemas"]["CSRFToken"];
+        };
         /** @description Opaque, case-sensitive identifier. */
         Identifier: string;
         /** @description Stable database member key. Numeric keys are encoded as strings. */
@@ -369,6 +425,36 @@ export interface components {
         };
     };
     responses: {
+        /** @description A valid browser session is required. */
+        AuthenticationRequired: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "code": "authentication_required",
+                 *       "message": "Sign in to continue."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
+        /** @description The account is outside the workspace or lacks dataset access. */
+        DatasetAccessDenied: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "code": "workspace_forbidden",
+                 *       "message": "This account has no workspace access."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
         /** @description The request could not be completed. */
         Error: {
             headers: {
@@ -382,7 +468,7 @@ export interface components {
                  *       "details": [
                  *         {
                  *           "path": "/rows/0",
-                 *           "message": "Line amount cannot be placed on rows."
+                 *           "message": "Quantity on hand cannot be placed on rows."
                  *         }
                  *       ]
                  *     }
@@ -399,20 +485,20 @@ export interface components {
                 /**
                  * @example {
                  *       "id": "report-1",
-                 *       "name": "Order lines by channel",
+                 *       "name": "Inventory by stock state",
                  *       "updatedAt": "2026-11-26T17:00:00Z",
                  *       "definition": {
                  *         "formatVersion": 1,
                  *         "pivot": {
-                 *           "datasetId": "order-lines",
+                 *           "datasetId": "inventory",
                  *           "rows": [
-                 *             "region"
+                 *             "warehouse"
                  *           ],
                  *           "columns": [
-                 *             "channel"
+                 *             "stock-state"
                  *           ],
                  *           "measures": [
-                 *             "sum-line-amount",
+                 *             "sum-quantity-on-hand",
                  *             "row-count"
                  *           ],
                  *           "filters": [],
@@ -438,19 +524,19 @@ export interface components {
             content: {
                 /**
                  * @example {
-                 *       "name": "Order lines by channel",
+                 *       "name": "Inventory by stock state",
                  *       "definition": {
                  *         "formatVersion": 1,
                  *         "pivot": {
-                 *           "datasetId": "order-lines",
+                 *           "datasetId": "inventory",
                  *           "rows": [
-                 *             "region"
+                 *             "warehouse"
                  *           ],
                  *           "columns": [
-                 *             "channel"
+                 *             "stock-state"
                  *           ],
                  *           "measures": [
-                 *             "sum-line-amount",
+                 *             "sum-quantity-on-hand",
                  *             "row-count"
                  *           ],
                  *           "filters": [],
@@ -499,6 +585,63 @@ export interface operations {
             };
         };
     };
+    getSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current session. An authenticated response includes the session's CSRF token. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionStatus"];
+                };
+            };
+        };
+    };
+    signOut: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
+                "X-CSRF-Token": components["schemas"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The session is invalidated and its cookie is cleared. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["AuthenticationRequired"];
+            /** @description The CSRF token or request origin is invalid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "code": "csrf_invalid",
+                     *       "message": "The request could not be verified."
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     listDatasets: {
         parameters: {
             query?: never;
@@ -518,9 +661,9 @@ export interface operations {
                      * @example {
                      *       "datasets": [
                      *         {
-                     *           "id": "order-lines",
-                     *           "label": "Order lines",
-                     *           "grain": "One row per order line"
+                     *           "id": "inventory",
+                     *           "label": "Inventory",
+                     *           "grain": "One row per inventory location"
                      *         }
                      *       ]
                      *     }
@@ -528,6 +671,8 @@ export interface operations {
                     "application/json": components["schemas"]["DatasetList"];
                 };
             };
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["DatasetAccessDenied"];
             default: components["responses"]["Error"];
         };
     };
@@ -550,13 +695,13 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "id": "order-lines",
-                     *       "label": "Order lines",
-                     *       "grain": "One row per order line",
+                     *       "id": "inventory",
+                     *       "label": "Inventory",
+                     *       "grain": "One row per inventory location",
                      *       "fields": [
                      *         {
-                     *           "id": "region",
-                     *           "label": "Region",
+                     *           "id": "warehouse",
+                     *           "label": "Warehouse",
                      *           "valueType": "member",
                      *           "allowedPlacements": [
                      *             "rows",
@@ -565,8 +710,8 @@ export interface operations {
                      *           ]
                      *         },
                      *         {
-                     *           "id": "channel",
-                     *           "label": "Channel",
+                     *           "id": "stock-state",
+                     *           "label": "Stock state",
                      *           "valueType": "member",
                      *           "allowedPlacements": [
                      *             "rows",
@@ -575,8 +720,8 @@ export interface operations {
                      *           ]
                      *         },
                      *         {
-                     *           "id": "line-amount",
-                     *           "label": "Line amount",
+                     *           "id": "quantity-on-hand",
+                     *           "label": "Quantity on hand",
                      *           "valueType": "decimal",
                      *           "allowedPlacements": [
                      *             "filters"
@@ -585,10 +730,10 @@ export interface operations {
                      *       ],
                      *       "measures": [
                      *         {
-                     *           "id": "sum-line-amount",
-                     *           "label": "Line amount",
+                     *           "id": "sum-quantity-on-hand",
+                     *           "label": "Quantity on hand",
                      *           "aggregation": "sum",
-                     *           "fieldId": "line-amount"
+                     *           "fieldId": "quantity-on-hand"
                      *         },
                      *         {
                      *           "id": "row-count",
@@ -596,19 +741,14 @@ export interface operations {
                      *           "aggregation": "rowCount"
                      *         }
                      *       ],
-                     *       "inputs": [
-                     *         {
-                     *           "id": "as-of",
-                     *           "label": "As of",
-                     *           "valueType": "date",
-                     *           "required": false
-                     *         }
-                     *       ]
+                     *       "inputs": []
                      *     }
                      */
                     "application/json": components["schemas"]["Dataset"];
                 };
             };
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["DatasetAccessDenied"];
             404: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
@@ -772,8 +912,8 @@ export interface operations {
                      *       "reports": [
                      *         {
                      *           "id": "report-1",
-                     *           "name": "Order lines by channel",
-                     *           "datasetId": "order-lines",
+                     *           "name": "Inventory by stock state",
+                     *           "datasetId": "inventory",
                      *           "updatedAt": "2026-11-26T17:00:00Z"
                      *         }
                      *       ]

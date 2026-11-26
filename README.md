@@ -19,36 +19,63 @@ swift build --package-path Service --force-resolved-versions
 The web build checks strict TypeScript and writes the browser assets to
 `Web/dist`. Rebuild the web client after changing its source.
 
-## Launch over HTTPS
+## Launch over HTTPS and sign in
 
-Install [mkcert](https://github.com/FiloSottile/mkcert) and create a certificate
-trusted by your development machine. Run these commands from the repository root.
+Use an existing trusted development certificate for `127.0.0.1`, or install
+[mkcert](https://github.com/FiloSottile/mkcert) and create one. Run the commands
+from the repository root.
 
 ```sh
 mkdir -p .tls
 mkcert -install
 mkcert -cert-file .tls/localhost.pem -key-file .tls/localhost-key.pem localhost 127.0.0.1
+```
+
+In one terminal, create the shared development client secret once and start the
+fixture identity provider.
+
+```sh
+(umask 077; test -s .tls/oidc-client-secret || openssl rand -hex 32 > .tls/oidc-client-secret)
+npm --prefix Identity ci
+npm --prefix Identity start
+```
+
+In a second terminal, start RowFrame.
+
+```sh
+# Only for a certificate signed by mkcert:
+export ROWFRAME_OIDC_TRUST_FILE="$(mkcert -CAROOT)/rootCA.pem"
 swift run --package-path Service --skip-build RowFrameService serve
 ```
 
-Open [https://127.0.0.1:8443](https://127.0.0.1:8443). The app should show
-**Connected to the API** after fetching `/api/v1/health` from the same HTTPS
-origin. **View API health** opens the JSON response directly.
+For an existing self-signed certificate trusted by macOS, omit the export.
+Open [https://127.0.0.1:8443](https://127.0.0.1:8443), click **Sign in**, and
+choose **Fixture analyst**. After consent, the fixture workspace displays **Order
+lines**, its grain, fields, and measures. The provider listens at
+`https://127.0.0.1:8444`. Both processes use loopback. Fixture accounts use a
+passwordless account picker for local development, and RowFrame sessions
+expire after one hour or when Vapor restarts.
 
 The service defaults to `Web/dist`, `.tls/localhost.pem`, and
 `.tls/localhost-key.pem` relative to its working directory. Override these with
 `ROWFRAME_WEB_ROOT`, `ROWFRAME_TLS_CERT`, and `ROWFRAME_TLS_KEY` if needed.
+Use absolute paths for certificate or secret overrides shared with the provider.
+Both processes read `.tls/oidc-client-secret` by default. Set
+`ROWFRAME_OIDC_SECRET_FILE` to share a different file. The provider secret
+and TLS key are local ignored files.
 
 GitHub Actions builds the client and service, runs the core tests, and checks
-the HTTPS shell, assets, health endpoint, and published schema on macOS and Linux.
+the HTTPS shell, published schema, fixture sign-in, dataset access, and CSRF
+protection on macOS and Linux.
 
 ## v1 API contract
 
 The [OpenAPI document](Service/Sources/RowFrameService/Resources/openapi.yaml)
 defines dataset discovery, member search, asynchronous pivots, and saved reports.
-The local service publishes it at `/api/v1/openapi.yaml`. Dataset, pivot, and
-report endpoints are specified here for the later slices. Refreshing a report
-will submit its saved pivot definition to the same query start endpoint.
+The local service publishes it at `/api/v1/openapi.yaml`. Session and dataset
+metadata endpoints are available. The public examples use a separate sample
+catalog. Member search, pivot, and report operations are specified here for
+later slices.
 
 Run these commands from the repository root after changing the contract.
 

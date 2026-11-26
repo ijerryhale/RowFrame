@@ -1,0 +1,8 @@
+{
+  "name": "rowframe-development-identity",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": { "start": "node provider.mjs" },
+  "dependencies": { "oidc-provider": "9.15.1" }
+}

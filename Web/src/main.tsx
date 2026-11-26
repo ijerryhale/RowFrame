@@ -1,6 +1,7 @@
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { checkHealth, healthPath } from "./api/client";
+import { Workspace } from "./Workspace";
 import "./styles.css";
 
 const statusMessages = {
@@ -35,6 +36,7 @@ function App() {
       </header>
       <main>
         <h1>Pivot workspace</h1>
+        <Workspace />
         <section className="service-panel" aria-labelledby="service-heading">
           <div>
             <h2 id="service-heading">Service status</h2>
