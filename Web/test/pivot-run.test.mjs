@@ -1,0 +1,156 @@
+import assert from "node:assert/strict";
+import { setImmediate } from "node:timers/promises";
+import { test } from "node:test";
+import { createPivotRunner, PivotRequestError } from "../src/reports/pivotRun.ts";
+import { toGrid } from "../src/reports/state.ts";
+
+const definition = {
+  datasetId: "order-lines",
+  rows: ["region"],
+  columns: ["channel"],
+  measures: ["sum-line-amount", "row-count"],
+  filters: [],
+  inputs: [],
+};
+
+const accepted = (queryId) => ({ queryId, status: "queued" });
+const completed = (queryId, result = { rows: [], columns: [], cells: [], measures: [] }) => ({
+  queryId, status: "completed", result,
+});
+
+function setup(overrides = {}) {
+  const states = [];
+  const cancellations = [];
+  const runner = createPivotRunner({
+    start: async () => accepted("first"),
+    read: async (id) => completed(id),
+    cancel: async (id) => { cancellations.push(id); },
+    ...overrides,
+  }, (state) => { states.push(state); });
+  return { runner, states, cancellations };
+}
+
+test("Cancel aborts polling and drops a completion already in flight", async () => {
+  const pending = Promise.withResolvers();
+  let signal;
+  const { runner, states, cancellations } = setup({
+    read: (_id, pollSignal) => {
+      signal = pollSignal;
+      return pending.promise;
+    },
+  });
+  runner.run(definition);
+  await setImmediate();
+  runner.cancel();
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(cancellations, ["first"]);
+  pending.resolve(completed("first"));
+  await setImmediate();
+  assert.deepEqual(states.map(({ status }) => status), ["loading", "cancelled"]);
+});
+
+test("Cancel before the POST receipt deletes the accepted job without polling", async () => {
+  const receipt = Promise.withResolvers();
+  const reads = [];
+  const { runner, states, cancellations } = setup({
+    start: () => receipt.promise,
+    read: async (id) => { reads.push(id); return completed(id); },
+  });
+  runner.run(definition);
+  await setImmediate();
+  runner.cancel();
+  receipt.resolve(accepted("first"));
+  await setImmediate();
+  assert.deepEqual(cancellations, ["first"]);
+  assert.deepEqual(reads, []);
+  assert.deepEqual(states.map(({ status }) => status), ["loading", "cancelled"]);
+});
+
+test("new runs send POSTs in order and skip requests superseded before dispatch", async () => {
+  const receipt = Promise.withResolvers();
+  const starts = [];
+  const reads = [];
+  const { runner, states, cancellations } = setup({
+    start: (draft) => {
+      starts.push(draft.datasetId);
+      return draft.datasetId === "order-lines" ? receipt.promise : Promise.resolve(accepted("latest"));
+    },
+    read: async (id) => { reads.push(id); return completed(id); },
+  });
+  runner.run(definition);
+  await setImmediate();
+  runner.run({ ...definition, datasetId: "skipped" });
+  runner.run({ ...definition, datasetId: "latest" });
+  await setImmediate();
+  assert.deepEqual(starts, ["order-lines"]);
+
+  receipt.resolve(accepted("first"));
+  await setImmediate();
+  assert.deepEqual(starts, ["order-lines", "latest"]);
+  assert.deepEqual(cancellations, ["first"]);
+  assert.deepEqual(reads, ["latest"]);
+  assert.equal(states.at(-1).status, "ready");
+});
+
+test("a late result from an earlier run cannot replace the latest result", async () => {
+  const oldPoll = Promise.withResolvers();
+  const latest = completed("latest", { rows: [], columns: [], cells: [], measures: [] });
+  const { runner, states } = setup({
+    start: async (draft) => accepted(draft.datasetId),
+    read: (id) => id === "latest" ? Promise.resolve(latest) : oldPoll.promise,
+  });
+  runner.run(definition);
+  await setImmediate();
+  runner.run({ ...definition, datasetId: "latest" });
+  await setImmediate();
+
+  const latestState = states.at(-1);
+  assert.equal(latestState.status, "ready");
+  assert.equal(latestState.result, latest.result);
+  oldPoll.resolve(completed("order-lines"));
+  await setImmediate();
+  assert.equal(states.at(-1), latestState);
+});
+
+test("a rejected pivot preserves structured validation details", async () => {
+  const details = [{ path: "/measures/0", message: "Unknown measure." }];
+  const { runner, states } = setup({
+    start: async () => { throw new PivotRequestError("Invalid pivot.", details); },
+  });
+  runner.run(definition);
+  await setImmediate();
+  assert.deepEqual(states.at(-1), { status: "error", message: "Invalid pivot.", details });
+});
+
+test("the grid preserves axis and measure order, identity, and exact values", () => {
+  const axis = (fieldId, memberId, label) => ({ members: [{ fieldId, memberId, label }] });
+  const grid = toGrid({
+    rows: [
+      axis("region", "9007199254740994", "West"),
+      axis("region", "9007199254740993", "West"),
+      axis("region", "9007199254740995", "East"),
+    ],
+    columns: [axis("channel", "13", "Partner"), axis("channel", "12", "Direct")],
+    measures: [
+      { id: "row-count", label: "Row count", valueType: "integer" },
+      { id: "sum-line-amount", label: "Line amount", valueType: "decimal" },
+    ],
+    cells: [
+      { row: 0, column: 1, values: [{ type: "integer", value: "2" }, { type: "decimal", value: "0.30" }] },
+      { row: 0, column: 0, values: [{ type: "integer", value: "1" }, { type: "decimal", value: "12345678901234567890.05" }] },
+      { row: 1, column: 0, values: [{ type: "integer", value: "1" }, null] },
+    ],
+  });
+  assert.deepEqual(grid.rows.map(({ members }) => members[0].label), ["West", "West", "East"]);
+  assert.deepEqual(grid.rows.map(({ members }) => members[0].qualifier), ["9007199254740994", "9007199254740993", undefined]);
+  assert.notEqual(grid.rows[0].key, grid.rows[1].key);
+  assert.deepEqual(grid.columns.map(({ members }) => members[0].label), ["Partner", "Direct"]);
+  assert.deepEqual(grid.measures.map(({ label }) => label), ["Row count", "Line amount"]);
+  assert.deepEqual(grid.cells.map((row) => row.map(({ column, values }) => [
+    column, values.map((value) => value.type === "null" ? null : value.exact),
+  ])), [
+    [[0, ["1", "12345678901234567890.05"]], [1, ["2", "0.30"]]],
+    [[0, ["1", null]]],
+    [],
+  ]);
+});

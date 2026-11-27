@@ -1,56 +1,10 @@
 import { useEffect, useState } from "react";
-import { endSession, readFixtureDataset, readSession, type Dataset, type Session } from "./api/client";
+import { endSession, readSession, type Session } from "./api/client";
+import { ReportWorkspace } from "./reports/ReportWorkspace";
 
 type SessionState =
   | { status: "loading" | "failed" }
   | { status: "ready"; session: Session };
-
-type DatasetState =
-  | { status: "loading" | "failed" | "unavailable" }
-  | { status: "ready"; dataset: Dataset };
-
-function DatasetPanel() {
-  const [state, setState] = useState<DatasetState>({ status: "loading" });
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void readFixtureDataset(controller.signal).then(
-      (dataset) => {
-        if (!controller.signal.aborted) setState(dataset ? { status: "ready", dataset } : { status: "unavailable" });
-      },
-      () => {
-        if (!controller.signal.aborted) setState({ status: "failed" });
-      },
-    );
-    return () => controller.abort();
-  }, []);
-
-  if (state.status === "loading") return <p role="status">Loading the fixture dataset…</p>;
-  if (state.status === "failed") return <p role="alert">Could not load the dataset. Reload the page to try again.</p>;
-  if (state.status !== "ready") return <p>This account has no dataset access.</p>;
-
-  const { dataset } = state;
-  return (
-    <article className="dataset" aria-labelledby="dataset-heading">
-      <h3 id="dataset-heading">{dataset.label}</h3>
-      <p className="status">{dataset.grain}</p>
-      <div className="dataset-details">
-        <div>
-          <h4>Fields</h4>
-          <ul>{dataset.fields.map((field) => <li key={field.id}>{field.label}</li>)}</ul>
-        </div>
-        <div>
-          <h4>Measures</h4>
-          <ul>
-            {dataset.measures.map((measure) => (
-              <li key={measure.id}>{measure.aggregation === "sum" ? `Sum of ${measure.label.toLowerCase()}` : measure.label}</li>
-            ))}
-          </ul>
-        </div>
-      </div>
-    </article>
-  );
-}
 
 function signInMessage(): string | undefined {
   switch (new URLSearchParams(window.location.search).get("signIn")) {
@@ -117,7 +71,7 @@ export function Workspace() {
         </button>
       </div>
       {signOutFailed && <p role="alert">Could not sign out. Try again.</p>}
-      {session.workspace ? <DatasetPanel /> : <p>This account has no workspace access.</p>}
+      {session.workspace ? <ReportWorkspace csrfToken={session.csrfToken} /> : <p>This account has no workspace access.</p>}
     </section>
   );
 }

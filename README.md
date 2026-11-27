@@ -11,6 +11,7 @@ the repository root.
 
 ```sh
 npm --prefix Web ci
+npm --prefix Web test
 npm --prefix Web run build
 swift test --package-path Core
 swift build --package-path Service --force-resolved-versions
@@ -50,8 +51,8 @@ swift run --package-path Service --skip-build RowFrameService serve
 
 For an existing self-signed certificate trusted by macOS, omit the export.
 Open [https://127.0.0.1:8443](https://127.0.0.1:8443), click **Sign in**, and
-choose **Fixture analyst**. After consent, the fixture workspace displays **Order
-lines**, its grain, fields, and measures. The provider listens at
+choose **Fixture analyst**. After consent, choose **Order lines** in the
+workspace's dataset selector. The provider listens at
 `https://127.0.0.1:8444`. Both processes use loopback. Fixture accounts use a
 passwordless account picker for local development, and RowFrame sessions
 expire after one hour or when Vapor restarts.
@@ -142,7 +143,13 @@ Decimal values, large integers, and database member IDs are strings in JSON.
 ## Run and cancel fixture pivots
 
 Start the local identity provider and RowFrame with the MySQL fixture configured.
-After sign-in, use the current session's CSRF token to start a pivot with
+In the browser, choose **Order lines**, add **Region** to **Rows** and
+**Channel** to **Columns**, then add **Sum of line amount** and **Row count**
+to **Values**. Select **Run**. The seeded West/Direct intersection for region
+`9007199254740993` shows `0.30` and `2`. Select **Cancel** while a pivot is
+running to stop it and clear the result area.
+
+To run a pivot directly through the API, use the current session's CSRF token with
 `POST /api/v1/pivots`. Poll its ID with `GET /api/v1/pivots/{queryId}` or send
 `DELETE` with the session's CSRF token to cancel. A new pivot supersedes any
 queued or running pivot in that session. Lookup and cancellation are scoped to

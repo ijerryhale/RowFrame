@@ -33,9 +33,9 @@ body {
 }
 
 main {
-  max-width: 50rem;
+  max-width: 72rem;
   margin-inline: auto;
-  padding: clamp(2rem, 7vw, 5rem) 1.25rem;
+  padding: clamp(1.75rem, 5vw, 3.5rem) 1.25rem;
 }
 
 h1 {
@@ -74,7 +74,8 @@ h1 {
 }
 
 .sign-in,
-.workspace-header button {
+.workspace-header button,
+.report-actions button {
   display: inline-block;
   padding: 0.55rem 1rem;
   border: 1px solid #065b79;
@@ -91,7 +92,8 @@ h1 {
   text-decoration: none;
 }
 
-.workspace-header button {
+.workspace-header button,
+.cancel-pivot {
   background: #fff;
   color: #065b79;
 }
@@ -100,27 +102,222 @@ h1 {
   cursor: wait;
 }
 
-.dataset {
-  margin-top: 1rem;
-  padding-top: 1rem;
+.dataset-picker,
+.report-builder,
+.pivot-results {
+  margin-top: 1.5rem;
+  padding-top: 1.25rem;
   border-top: 1px solid #ccd9e0;
 }
 
-.dataset h3,
-.dataset h4 {
+.dataset-picker label,
+.placement legend {
+  font-weight: 650;
+}
+
+.dataset-picker select {
+  display: block;
+  width: min(100%, 24rem);
+  margin-top: 0.4rem;
+}
+
+select {
+  min-height: 2.5rem;
+  padding: 0.4rem 0.65rem;
+  border: 1px solid #859cac;
+  border-radius: 0.4rem;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+}
+
+select:disabled,
+.report-actions button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.report-builder h3,
+.pivot-results h3 {
   margin: 0;
+  font-size: 1.05rem;
 }
 
-.dataset-details {
+.placements {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.875rem;
+  margin-block: 0.75rem 1rem;
+}
+
+.placement {
+  min-width: 0;
+  margin: 0;
+  padding: 0.65rem 0.75rem 0.75rem;
+  border: 1px solid #ccd9e0;
+  border-radius: 0.5rem;
+  background: #f5f8fa;
+}
+
+.placement legend {
+  padding-inline: 0.3rem;
+}
+
+.placement select {
+  width: 100%;
+}
+
+.placement-items {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0 0 0.65rem;
+  padding: 0;
+  list-style: none;
+}
+
+.placement-items li {
   display: flex;
-  flex-wrap: wrap;
-  gap: 1rem 3rem;
-  margin-top: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  min-height: 2rem;
+  padding-inline: 0.6rem 0.2rem;
+  border: 1px solid #b9d8d1;
+  border-radius: 0.35rem;
+  background: #e8f5f0;
 }
 
-.dataset-details ul {
-  margin: 0.25rem 0 0;
-  padding-left: 1.25rem;
+.placement-items button {
+  flex: 0 0 1.75rem;
+  border: 0;
+  border-radius: 0.25rem;
+  background: transparent;
+  color: #185d52;
+  font: inherit;
+  font-size: 1.2rem;
+  cursor: pointer;
+}
+
+.placement-items button:hover {
+  background: #cfe9df;
+}
+
+.report-actions {
+  display: flex;
+  gap: 0.6rem;
+}
+
+.run-pivot {
+  background: #065b79;
+  color: #fff;
+}
+
+.report-error {
+  padding: 0.65rem 0.875rem;
+  border-inline-start: 3px solid #a12833;
+  background: #fff3f3;
+  color: #851f2a;
+}
+
+.report-error p,
+.report-error ul {
+  margin-block: 0.25rem;
+}
+
+.pivot-results .status {
+  margin-top: 0.5rem;
+}
+
+.table-scroll {
+  max-width: 100%;
+  margin-top: 0.75rem;
+  overflow: auto;
+  border: 1px solid #ccd9e0;
+  border-radius: 0.5rem;
+}
+
+.table-scroll table {
+  width: 100%;
+  border-spacing: 0;
+  white-space: nowrap;
+  font-size: 0.9rem;
+}
+
+.table-scroll th,
+.table-scroll td {
+  padding: 0.6rem 0.8rem;
+  border-inline-end: 1px solid #dce5e9;
+  border-block-end: 1px solid #dce5e9;
+}
+
+.table-scroll thead {
+  background: #eaf1f5;
+}
+
+.table-scroll tr:last-child td,
+.table-scroll tbody tr:last-child th {
+  border-block-end: 0;
+}
+
+.table-scroll th[scope="row"],
+.table-scroll th[rowspan] {
+  position: sticky;
+  inset-inline-start: 0;
+  text-align: start;
+  background: #f4f7f9;
+}
+
+.column-axis,
+.member-id {
+  display: block;
+  color: #475b6e;
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
+.column-axis {
+  margin-top: 0.15rem;
+}
+
+.tuple-member {
+  display: inline-block;
+  vertical-align: top;
+}
+
+.tuple-divider,
+.missing-cell,
+.null-value {
+  color: #475b6e;
+}
+
+.number-cell {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.missing-cell {
+  text-align: center;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 40rem) {
+  .placements {
+    grid-template-columns: 1fr;
+  }
+
+  .workspace-panel,
+  .service-panel {
+    padding: 1rem;
+  }
 }
 
 h2 {
@@ -147,7 +344,7 @@ a {
   text-underline-offset: 0.18em;
 }
 
-a:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 0.25em;
+:where(a, button, select, .table-scroll):focus-visible {
+  outline: 2px solid #065b79;
+  outline-offset: 0.2rem;
 }

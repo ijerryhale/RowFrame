@@ -27,9 +27,10 @@ jobs:
         run: |
           npm --prefix API ci
           npm --prefix API run check
-      - name: Build web client
+      - name: Test and build web client
         run: |
           npm --prefix Web ci
+          npm --prefix Web test
           npm --prefix Web run build
       - name: Build Vapor service
         run: swift build --package-path Service --force-resolved-versions
