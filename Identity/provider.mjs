@@ -3,9 +3,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:https";
 import Provider from "oidc-provider";
 
-const issuer = "https://127.0.0.1:8444";
 const appOrigin = "https://127.0.0.1:8443";
-const clientId = "rowframe-local";
 const secretFile = process.env.ROWFRAME_OIDC_SECRET_FILE ?? new URL("../.tls/oidc-client-secret", import.meta.url);
 const clientSecret = readFileSync(secretFile, "utf8").trim();
 if (!/^[0-9a-f]{64}$/.test(clientSecret)) {
@@ -18,39 +16,12 @@ const accounts = new Map([
   ["fixture-viewer", "Workspace member without dataset access"],
   ["fixture-outsider", "Account outside the workspace"],
 ]);
-const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-const signingKey = { ...privateKey.export({ format: "jwk" }), alg: "RS256", use: "sig", kid: randomUUID() };
-const provider = new Provider(issuer, {
-  clients: [{
-    client_id: clientId,
-    client_secret: clientSecret,
-    redirect_uris: [appOrigin + "/auth/callback"],
-    response_types: ["code"],
-    grant_types: ["authorization_code"],
-    token_endpoint_auth_method: "client_secret_basic",
-    id_token_signed_response_alg: "RS256",
-  }],
-  scopes: ["openid"],
-  features: { devInteractions: { enabled: false } },
-  jwks: { keys: [signingKey] },
-  pkce: { required: () => true },
-  ttl: { Interaction: 300, Session: 3600, Grant: 3600, AuthorizationCode: 120, AccessToken: 300, IdToken: 300 },
-  cookies: {
-    keys: [randomBytes(32).toString("base64url")],
-    long: { secure: true, httpOnly: true, sameSite: "lax" },
-    short: { secure: true, httpOnly: true, sameSite: "lax" },
-  },
-  interactions: { url: (_ctx, interaction) => `/interaction/${interaction.uid}` },
-  findAccount: (_ctx, id) => accounts.has(id) ? { accountId: id, claims: () => ({ sub: id }) } : undefined,
-});
-
-const oidc = provider.callback();
 const tls = {
   cert: readFileSync(process.env.ROWFRAME_TLS_CERT ?? new URL("../.tls/localhost.pem", import.meta.url)),
   key: readFileSync(process.env.ROWFRAME_TLS_KEY ?? new URL("../.tls/localhost-key.pem", import.meta.url)),
 };
 
-function renderInteraction(res, isLogin) {
+function renderInteraction(res, isLogin, environment) {
   const buttons = isLogin
     ? [...accounts].map(([id, label]) => `<button name="account" value="${id}">${label}</button>`).join("")
     : '<button name="action" value="consent">Continue to RowFrame</button>';
@@ -61,17 +32,17 @@ function renderInteraction(res, isLogin) {
 body { margin: 3rem auto; max-width: 32rem; padding: 0 1rem; font: 1rem/1.5 system-ui; color: #172635; }
 button { display: block; margin: .75rem 0; padding: .6rem .9rem; font: inherit; cursor: pointer; }
 </style></head><body><main><h1>${isLogin ? "Choose a fixture account" : "Allow RowFrame sign-in"}</h1>
-<p>Development identity provider for the RowFrame fixture workspace.</p>
+<p>RowFrame fixture sign-in · ${environment}</p>
 <form method="post">${buttons}<button name="action" value="cancel">Cancel</button></form></main></body></html>`);
 }
 
-async function interact(req, res, uid) {
+async function interact(req, res, uid, provider, clientId, environment) {
   res.setHeader("Cache-Control", "no-store");
   // Preserve the Origin on same-origin form submissions without sending referrers across origins.
   res.setHeader("Referrer-Policy", "same-origin");
   res.setHeader("Content-Security-Policy", `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${appOrigin}; frame-ancestors 'none'; base-uri 'none'`);
 
-  if (req.method !== "GET" && (req.method !== "POST" || req.headers.origin !== issuer)) {
+  if (req.method !== "GET" && (req.method !== "POST" || req.headers.origin !== provider.issuer)) {
     res.writeHead(403).end("Request denied");
     return;
   }
@@ -82,7 +53,7 @@ async function interact(req, res, uid) {
     return;
   }
   if (req.method === "GET") {
-    renderInteraction(res, details.prompt.name === "login");
+    renderInteraction(res, details.prompt.name === "login", environment);
     return;
   }
 
@@ -109,14 +80,52 @@ async function interact(req, res, uid) {
   }
 }
 
-createServer(tls, (req, res) => {
-  const interaction = /^\/interaction\/([\w-]+)$/.exec(req.url);
-  if (!interaction) {
-    oidc(req, res);
-    return;
-  }
-  void interact(req, res, interaction[1]).catch(() => {
-    if (!res.headersSent) res.writeHead(400);
-    res.end("Sign-in interaction expired or failed. Return to RowFrame to try again.");
+function startProvider(port, clientId, environment) {
+  const issuer = `https://127.0.0.1:${port}`;
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const signingKey = { ...privateKey.export({ format: "jwk" }), alg: "RS256", use: "sig", kid: randomUUID() };
+  const provider = new Provider(issuer, {
+    clients: [{
+      client_id: clientId,
+      client_secret: clientSecret,
+      redirect_uris: [appOrigin + "/auth/callback"],
+      response_types: ["code"],
+      grant_types: ["authorization_code"],
+      token_endpoint_auth_method: "client_secret_basic",
+      id_token_signed_response_alg: "RS256",
+    }],
+    scopes: ["openid"],
+    features: { devInteractions: { enabled: false } },
+    jwks: { keys: [signingKey] },
+    pkce: { required: () => true },
+    ttl: { Interaction: 300, Session: 3600, Grant: 3600, AuthorizationCode: 120, AccessToken: 300, IdToken: 300 },
+    cookies: {
+      keys: [randomBytes(32).toString("base64url")],
+      // The fixture issuers share a host, so a different port does not isolate their cookies.
+      names: {
+        session: `${clientId}-session`,
+        interaction: `${clientId}-interaction`,
+        resume: `${clientId}-resume`,
+      },
+      long: { secure: true, httpOnly: true, sameSite: "lax" },
+      short: { secure: true, httpOnly: true, sameSite: "lax" },
+    },
+    interactions: { url: (_ctx, interaction) => `/interaction/${interaction.uid}` },
+    findAccount: (_ctx, id) => accounts.has(id) ? { accountId: id, claims: () => ({ sub: id }) } : undefined,
   });
-}).listen(8444, "127.0.0.1", () => console.log(`Development identity provider at ${issuer}`));
+  const oidc = provider.callback();
+  createServer(tls, (req, res) => {
+    const interaction = /^\/interaction\/([\w-]+)$/.exec(req.url);
+    if (!interaction) {
+      oidc(req, res);
+      return;
+    }
+    void interact(req, res, interaction[1], provider, clientId, environment).catch(() => {
+      if (!res.headersSent) res.writeHead(400);
+      res.end("Sign-in interaction expired or failed. Return to RowFrame to try again.");
+    });
+  }).listen(port, "127.0.0.1", () => console.log(`${environment} fixture identity provider at ${issuer}`));
+}
+
+startProvider(8444, "rowframe-local", "Development");
+startProvider(8445, "rowframe-test", "Test");

@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 
 export const app = "https://127.0.0.1:8443";
 export const issuer = "https://127.0.0.1:8444";
-const datasetsPath = "/api/v1/datasets";
-const datasetPath = datasetsPath + "/order-lines";
+export const testIssuer = "https://127.0.0.1:8445";
+const providers = new Map([
+  ["fixture", { origin: issuer, clientId: "rowframe-local" }],
+  ["fixture-test", { origin: testIssuer, clientId: "rowframe-test" }],
+]);
 const sessionCookie = "__Host-rowframe-session";
 
 export class FixtureBrowser {
@@ -11,7 +14,7 @@ export class FixtureBrowser {
 
   async request(target, init = {}) {
     const url = new URL(target, app);
-    assert.ok(url.origin === app || url.origin === issuer, "Unexpected redirect origin");
+    assert.ok([app, issuer, testIssuer].includes(url.origin), "Unexpected redirect origin");
     const headers = new Headers(init.headers);
     if (!headers.has("Cookie")) {
       const cookies = [...this.#cookies.values()].filter(({ path }) =>
@@ -35,7 +38,7 @@ export class FixtureBrowser {
   }
 }
 
-function redirectTarget(response) {
+export function redirectTarget(response) {
   const value = response.headers.get("location");
   assert.ok(value, `Expected a redirect from ${new URL(response.url).pathname}, got HTTP ${response.status}`);
   return new URL(value, response.url);
@@ -53,10 +56,13 @@ function assertSessionCookie(response) {
   return cookie.split(";")[0];
 }
 
-export async function signIn(browser, account, checkInvalidState = false) {
-  const start = await browser.request("/auth/sign-in");
+export async function authorize(browser, { account, workspace = "fixture" }) {
+  const provider = providers.get(workspace);
+  assert.ok(provider, "Unknown fixture workspace");
+  const start = await browser.request(`/auth/sign-in?${new URLSearchParams({ workspace })}`);
   let target = redirectTarget(start);
-  assert.equal(target.origin, issuer);
+  assert.equal(target.origin, provider.origin);
+  assert.equal(target.searchParams.get("client_id"), provider.clientId);
   assert.equal(target.searchParams.get("response_type"), "code");
   assert.equal(target.searchParams.get("code_challenge_method"), "S256");
   for (const parameter of ["state", "nonce", "code_challenge"]) {
@@ -66,27 +72,34 @@ export async function signIn(browser, account, checkInvalidState = false) {
 
   for (let redirects = 0; redirects < 12; redirects++) {
     if (target.origin === app && target.pathname === "/auth/callback") {
-      assert.ok(target.searchParams.has("code"), `Provider rejected the code flow: ${target.searchParams.get("error")}`);
-      if (checkInvalidState) {
-        const invalid = new URL(target);
-        invalid.searchParams.set("state", "0".repeat(43));
-        assert.equal(redirectTarget(await browser.request(invalid)).search, "?signIn=failed");
-        assert.equal((await browser.request(datasetPath)).status, 401);
-      }
-      const callback = await browser.request(target);
-      assert.equal(redirectTarget(callback).href, app + "/", "Sign-in callback failed");
-      return assertSessionCookie(callback);
+      assert.equal(target.searchParams.get("iss"), provider.origin);
+      return target;
     }
 
+    assert.equal(target.origin, provider.origin);
     let response = await browser.request(target);
     if (response.status === 200 && target.pathname.startsWith("/interaction/")) {
       const form = await response.text();
-      const body = form.includes("Choose a fixture account")
-        ? new URLSearchParams({ account })
-        : new URLSearchParams({ action: "consent" });
-      response = await browser.request(target, { method: "POST", headers: { Origin: issuer }, body });
+      let selection = { action: "cancel" };
+      if (account !== undefined) {
+        selection = form.includes("Choose a fixture account") ? { account } : { action: "consent" };
+      }
+      const body = new URLSearchParams(selection);
+      response = await browser.request(target, { method: "POST", headers: { Origin: provider.origin }, body });
     }
     target = redirectTarget(response);
   }
   assert.fail("Fixture sign-in did not return to RowFrame");
+}
+
+export async function finishSignIn(browser, target) {
+  assert.ok(target.searchParams.has("code"), `Provider rejected the code flow: ${target.searchParams.get("error")}`);
+  const callback = await browser.request(target);
+  assert.equal(redirectTarget(callback).href, app + "/", "Sign-in callback failed");
+  return assertSessionCookie(callback);
+}
+
+export async function signIn(browser, account, workspace = "fixture") {
+  const target = await authorize(browser, { account, workspace });
+  return finishSignIn(browser, target);
 }

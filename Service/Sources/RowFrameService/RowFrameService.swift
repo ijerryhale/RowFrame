@@ -54,8 +54,8 @@ enum RowFrameService {
         app.middleware.use(FileMiddleware(publicDirectory: webRoot.path, defaultFile: "index.html"))
 
         let v1 = app.grouped("api", "v1")
-        let oidc = try DevelopmentOIDC.configure(app, certificatePath: certificatePath)
-        BrowserAuthRoutes(oidc: oidc).register(on: app, v1: v1)
+        let providers = try DevelopmentOIDC.configure(app, certificatePath: certificatePath)
+        BrowserAuthRoutes(providers: providers).register(on: app, v1: v1)
         v1.get("health") { _ in
             HealthResponse(status: "ok", service: RowFrameCore.productName)
         }

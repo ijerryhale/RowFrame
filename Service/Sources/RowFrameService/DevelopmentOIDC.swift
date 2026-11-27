@@ -4,19 +4,30 @@ import NIOSSL
 import Vapor
 
 struct DevelopmentOIDC: Sendable {
+    struct Provider: Sendable {
+        let port: Int
+        let clientID: String
+        var issuer: String { "https://127.0.0.1:\(port)" }
+
+        func allowsEndpoint(_ value: String) -> Bool {
+            guard let url = URLComponents(string: value) else { return false }
+            return url.scheme == "https" && url.host == "127.0.0.1" && url.port == port
+                && url.user == nil && url.password == nil && url.fragment == nil && url.query == nil
+        }
+    }
+
     static let appOrigin = "https://127.0.0.1:8443"
-    static let issuer = "https://127.0.0.1:8444"
-    private static let clientID = "rowframe-local"
     private static let redirectURI = appOrigin + "/auth/callback"
 
-    let clientSecret: String
+    let provider: Provider
+    private let clientSecret: String
 
-    static func configure(_ app: Application, certificatePath: String) throws -> Self? {
-        guard app.environment == .development else { return nil }
+    static func configure(_ app: Application, certificatePath: String) throws -> [FixtureWorkspace: Self] {
+        guard app.environment == .development else { return [:] }
         let configuredPath = Environment.get("ROWFRAME_OIDC_SECRET_FILE")
         let secretPath = configuredPath ?? ".tls/oidc-client-secret"
         if configuredPath == nil && !FileManager.default.fileExists(atPath: secretPath) {
-            return nil
+            return [:]
         }
         let secret = try String(contentsOfFile: secretPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         guard secret.utf8.count == 64, secret.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
@@ -38,14 +49,16 @@ struct DevelopmentOIDC: Sendable {
         client.timeout.connect = .seconds(3)
         client.timeout.read = .seconds(5)
         app.http.client.configuration = client
-        return Self(clientSecret: secret)
+        return Dictionary(uniqueKeysWithValues: FixtureWorkspace.allCases.map { workspace in
+            (workspace, Self(provider: workspace.provider, clientSecret: secret))
+        })
     }
 
     func authorizationURL(using client: any Client, attempt: LoginAttempt) async throws -> String {
         let metadata = try await discover(using: client)
         guard var url = URLComponents(string: metadata.authorizationEndpoint) else { throw OIDCFailure.invalidProvider }
         url.queryItems = [
-            .init(name: "client_id", value: Self.clientID),
+            .init(name: "client_id", value: provider.clientID),
             .init(name: "redirect_uri", value: Self.redirectURI),
             .init(name: "response_type", value: "code"),
             .init(name: "scope", value: "openid"),
@@ -59,10 +72,10 @@ struct DevelopmentOIDC: Sendable {
         return value
     }
 
-    func authenticate(using client: any Client, code: String, attempt: LoginAttempt) async throws -> FixtureAccount {
+    func authenticate(using client: any Client, code: String, attempt: LoginAttempt) async throws -> OIDCIdentity {
         let metadata = try await discover(using: client)
         var headers = HTTPHeaders()
-        headers.basicAuthorization = BasicAuthorization(username: Self.clientID, password: clientSecret)
+        headers.basicAuthorization = BasicAuthorization(username: provider.clientID, password: clientSecret)
         let tokens = try await client.post(URI(string: metadata.tokenEndpoint), headers: headers, content: CodeExchange(
             redirectURI: Self.redirectURI,
             code: code,
@@ -80,32 +93,30 @@ struct DevelopmentOIDC: Sendable {
             throw OIDCFailure.invalidIdentity
         }
         let keyCollection = try await JWTKeyCollection().add(jwk: key)
-        let identity = try await keyCollection.verify(token, as: IdentityClaims.self, expectedAudience: Self.clientID)
-        guard identity.issuer == Self.issuer,
-              identity.authorizedParty == nil || identity.authorizedParty == Self.clientID,
-              AuthToken.matches(identity.nonce, attempt.nonce),
-              let account = FixtureAccount(rawValue: identity.subject) else {
+        let identity = try await keyCollection.verify(token, as: IdentityClaims.self, expectedAudience: provider.clientID)
+        guard identity.issuer == provider.issuer,
+              identity.authorizedParty == nil || identity.authorizedParty == provider.clientID,
+              AuthToken.matches(identity.nonce, attempt.nonce), !identity.subject.isEmpty else {
             throw OIDCFailure.invalidIdentity
         }
-        return account
+        return OIDCIdentity(issuer: identity.issuer, subject: identity.subject)
     }
 
     private func discover(using client: any Client) async throws -> ProviderMetadata {
-        let response = try await client.get(URI(string: Self.issuer + "/.well-known/openid-configuration"))
+        let response = try await client.get(URI(string: provider.issuer + "/.well-known/openid-configuration"))
         guard response.status == .ok else { throw OIDCFailure.invalidProvider }
         let metadata = try response.content.decode(ProviderMetadata.self)
-        guard metadata.issuer == Self.issuer,
-              [metadata.authorizationEndpoint, metadata.tokenEndpoint, metadata.jwksURI].allSatisfy(Self.isProviderEndpoint) else {
+        guard metadata.issuer == provider.issuer,
+              [metadata.authorizationEndpoint, metadata.tokenEndpoint, metadata.jwksURI].allSatisfy(provider.allowsEndpoint) else {
             throw OIDCFailure.invalidProvider
         }
         return metadata
     }
+}
 
-    private static func isProviderEndpoint(_ value: String) -> Bool {
-        guard let url = URLComponents(string: value) else { return false }
-        return url.scheme == "https" && url.host == "127.0.0.1" && url.port == 8444
-            && url.user == nil && url.password == nil && url.fragment == nil && url.query == nil
-    }
+struct OIDCIdentity: Sendable {
+    let issuer: String
+    let subject: String
 }
 
 private enum OIDCFailure: Error {

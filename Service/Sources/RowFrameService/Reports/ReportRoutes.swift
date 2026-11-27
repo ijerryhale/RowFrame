@@ -53,17 +53,18 @@ struct ReportRoutes: Sendable {
     }
 
     private func list(_ request: Request) async throws -> ReportList {
-        let account = try FixtureWorkspace.workspaceAccount(request)
+        let session = try request.auth.require(BrowserSession.self)
         let dataset = FixtureWorkspace.dataset.id
-        guard account.canRead(dataset) else { return ReportList(reports: []) }
+        guard FixtureWorkspace.canReadDataset(session) else { return ReportList(reports: []) }
         let reports = try await withStore { store in
-            try await store.list(owner: account.rawValue, dataset: dataset.rawValue, on: request.eventLoop, logger: request.logger)
+            try await store.list(owner: session.account.rawValue, dataset: dataset.rawValue, on: request.eventLoop, logger: request.logger)
         }
         return ReportList(reports: reports)
     }
 
     private func open(_ request: Request) async throws -> SavedReport {
-        let owner = try FixtureWorkspace.workspaceAccount(request).rawValue
+        _ = try FixtureWorkspace.authorizedDataset(FixtureWorkspace.dataset.id.rawValue, for: request)
+        let owner = try request.auth.require(BrowserSession.self).account.rawValue
         let id = try request.parameters.require("reportId")
         let report = try await withStore { store in
             try await store.find(id: id, owner: owner, on: request.eventLoop, logger: request.logger)
@@ -73,7 +74,7 @@ struct ReportRoutes: Sendable {
     }
 
     private func create(_ request: Request) async throws -> Response {
-        let owner = try FixtureWorkspace.workspaceAccount(request).rawValue
+        let owner = try request.auth.require(BrowserSession.self).account.rawValue
         let input = try validatedInput(request)
         let report = try await withStore { store in
             try await store.create(input, owner: owner, on: request.eventLoop, logger: request.logger)

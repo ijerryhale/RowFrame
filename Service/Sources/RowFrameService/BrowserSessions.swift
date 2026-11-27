@@ -38,6 +38,8 @@ struct LoginAttempt: Sendable {
     let state = AuthToken.random()
     let nonce = AuthToken.random()
     let verifier = AuthToken.random()
+    let workspace: FixtureWorkspace
+    let issuer: String
     let expiresAt: Date
 }
 
@@ -45,6 +47,7 @@ struct BrowserSession: Authenticatable, Sendable {
     let id = AuthToken.random()
     let csrfToken = AuthToken.random()
     let account: FixtureAccount
+    let workspace: FixtureWorkspace
     let expiresAt: Date
 }
 
@@ -55,12 +58,15 @@ actor BrowserSessions {
     private var logins: [String: LoginAttempt] = [:]
     private var sessions: [String: BrowserSession] = [:]
 
-    func beginLogin(replacing previous: String?) -> (String, LoginAttempt) {
+    func beginLogin(workspace: FixtureWorkspace, issuer: String, replacing previous: String?) -> (String, LoginAttempt) {
         let now = Date()
         logins = logins.filter { $0.value.expiresAt > now }
         if let previous { logins.removeValue(forKey: previous) }
         let id = AuthToken.random()
-        let attempt = LoginAttempt(expiresAt: now.addingTimeInterval(TimeInterval(Self.loginLifetime)))
+        let attempt = LoginAttempt(
+            workspace: workspace, issuer: issuer,
+            expiresAt: now.addingTimeInterval(TimeInterval(Self.loginLifetime))
+        )
         logins[id] = attempt
         return (id, attempt)
     }
@@ -71,11 +77,14 @@ actor BrowserSessions {
         return attempt.expiresAt > Date() ? attempt : nil
     }
 
-    func startSession(account: FixtureAccount, replacing previous: String?) -> BrowserSession {
+    func startSession(account: FixtureAccount, workspace: FixtureWorkspace, replacing previous: String?) -> BrowserSession {
         let now = Date()
         sessions = sessions.filter { $0.value.expiresAt > now }
         if let previous { sessions.removeValue(forKey: previous) }
-        let session = BrowserSession(account: account, expiresAt: now.addingTimeInterval(TimeInterval(Self.sessionLifetime)))
+        let session = BrowserSession(
+            account: account, workspace: workspace,
+            expiresAt: now.addingTimeInterval(TimeInterval(Self.sessionLifetime))
+        )
         sessions[session.id] = session
         return session
     }

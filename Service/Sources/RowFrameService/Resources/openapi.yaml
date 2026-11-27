@@ -18,6 +18,21 @@ paths:
               schema: { $ref: '#/components/schemas/HealthResponse' }
               example: { status: ok, service: RowFrame }
 
+  /api/v1/workspaces:
+    get:
+      operationId: listWorkspaces
+      summary: List workspaces available for sign-in
+      responses:
+        '200':
+          description: Workspace names, IDs, and environment labels for the sign-in screen.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WorkspaceList' }
+              example:
+                workspaces:
+                  - { id: example-development, label: Example development workspace, environment: development }
+                  - { id: example-test, label: Example test workspace, environment: test }
+
   /api/v1/session:
     get:
       operationId: getSession
@@ -35,12 +50,7 @@ paths:
                   value:
                     status: signedIn
                     user: { id: example-analyst, displayName: Example analyst }
-                    workspace: { id: example, label: Example workspace }
-                    csrfToken: abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG
-                outsideWorkspace:
-                  value:
-                    status: signedIn
-                    user: { id: example-outsider, displayName: Example outsider }
+                    workspace: { id: example-development, label: Example development workspace, environment: development }
                     csrfToken: abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG
 
   /api/v1/session/sign-out:
@@ -420,11 +430,11 @@ components:
           schema: { $ref: '#/components/schemas/ApiError' }
           example: { code: authentication_required, message: Sign in to continue. }
     DatasetAccessDenied:
-      description: The account is outside the workspace or lacks dataset access.
+      description: The account lacks dataset access in the current workspace.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ApiError' }
-          example: { code: workspace_forbidden, message: This account has no workspace access. }
+          example: { code: dataset_forbidden, message: This account cannot read the dataset. }
     Error:
       description: The request could not be completed.
       content:
@@ -475,6 +485,22 @@ components:
       description: Opaque CSRF token bound to the browser session.
       type: string
       pattern: '^[A-Za-z0-9_-]{43}$'
+    WorkspaceSummary:
+      type: object
+      additionalProperties: false
+      required: [id, label, environment]
+      properties:
+        id: { $ref: '#/components/schemas/Identifier' }
+        label: { type: string }
+        environment: { type: string, enum: [development, test, production] }
+    WorkspaceList:
+      type: object
+      additionalProperties: false
+      required: [workspaces]
+      properties:
+        workspaces:
+          type: array
+          items: { $ref: '#/components/schemas/WorkspaceSummary' }
     SessionStatus:
       oneOf:
         - type: object
@@ -484,7 +510,7 @@ components:
             status: { type: string, const: signedOut }
         - type: object
           additionalProperties: false
-          required: [status, user, csrfToken]
+          required: [status, user, workspace, csrfToken]
           properties:
             status: { type: string, const: signedIn }
             user:
@@ -494,14 +520,7 @@ components:
               properties:
                 id: { $ref: '#/components/schemas/Identifier' }
                 displayName: { type: string }
-            workspace:
-              description: Omitted when the signed-in account has no workspace membership.
-              type: object
-              additionalProperties: false
-              required: [id, label]
-              properties:
-                id: { $ref: '#/components/schemas/Identifier' }
-                label: { type: string }
+            workspace: { $ref: '#/components/schemas/WorkspaceSummary' }
             csrfToken: { $ref: '#/components/schemas/CSRFToken' }
     Identifier:
       description: Opaque, case-sensitive identifier.

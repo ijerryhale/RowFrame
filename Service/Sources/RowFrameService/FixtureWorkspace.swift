@@ -15,18 +15,33 @@ enum FixtureAccount: String, Sendable {
         case .outsider: "Fixture outsider"
         }
     }
-
-    var workspace: WorkspaceSummary? {
-        self == .outsider ? nil : FixtureWorkspace.summary
-    }
-
-    func canRead(_ datasetID: DatasetID) -> Bool {
-        (self == .analyst || self == .peer) && datasetID == FixtureWorkspace.dataset.id
-    }
 }
 
-enum FixtureWorkspace {
-    static let summary = WorkspaceSummary(id: "fixture", label: "Fixture workspace")
+enum FixtureWorkspace: String, CaseIterable, Sendable {
+    case development = "fixture"
+    case test = "fixture-test"
+
+    var summary: WorkspaceSummary {
+        switch self {
+        case .development: .init(id: rawValue, label: "Fixture workspace", environment: .development)
+        case .test: .init(id: rawValue, label: "Fixture verification workspace", environment: .test)
+        }
+    }
+
+    var provider: DevelopmentOIDC.Provider {
+        switch self {
+        case .development: .init(port: 8444, clientID: "rowframe-local")
+        case .test: .init(port: 8445, clientID: "rowframe-test")
+        }
+    }
+
+    func account(for identity: OIDCIdentity) -> FixtureAccount? {
+        guard identity.issuer == provider.issuer, let account = FixtureAccount(rawValue: identity.subject) else { return nil }
+        switch self {
+        case .development: return account == .outsider ? nil : account
+        case .test: return account == .analyst ? account : nil
+        }
+    }
 
     static let dataset = DatasetDefinition(
         id: DatasetID("order-lines"),
@@ -45,9 +60,8 @@ enum FixtureWorkspace {
 
     static func register(on routes: any RoutesBuilder) {
         routes.get("datasets") { request in
-            let account = try workspaceAccount(request)
-            let permitted = account.canRead(dataset.id)
-            return DatasetList(datasets: permitted ? [DatasetSummary(dataset)] : [])
+            let session = try request.auth.require(BrowserSession.self)
+            return DatasetList(datasets: canReadDataset(session) ? [DatasetSummary(dataset)] : [])
         }
         routes.get("datasets", ":datasetId") { request in
             DatasetMetadata(try authorizedDataset(request.parameters.get("datasetId"), for: request))
@@ -55,8 +69,8 @@ enum FixtureWorkspace {
     }
 
     static func authorizedDataset(_ id: String?, for request: Request) throws -> DatasetDefinition {
-        let account = try workspaceAccount(request)
-        guard account.canRead(dataset.id) else {
+        let session = try request.auth.require(BrowserSession.self)
+        guard canReadDataset(session) else {
             throw APIProblem(.forbidden, code: "dataset_forbidden", message: "This account cannot read the dataset.")
         }
         guard id == dataset.id.rawValue else {
@@ -65,18 +79,17 @@ enum FixtureWorkspace {
         return dataset
     }
 
-    static func workspaceAccount(_ request: Request) throws -> FixtureAccount {
-        let account = try request.auth.require(BrowserSession.self).account
-        guard account.workspace != nil else {
-            throw APIProblem(.forbidden, code: "workspace_forbidden", message: "This account has no workspace access.")
-        }
-        return account
+    static func canReadDataset(_ session: BrowserSession) -> Bool {
+        session.workspace == .development && (session.account == .analyst || session.account == .peer)
     }
 }
 
 struct WorkspaceSummary: Content {
+    enum Environment: String, Codable, Sendable { case development, test, production }
+
     let id: String
     let label: String
+    let environment: Environment
 }
 
 private struct DatasetList: Content {

@@ -21,6 +21,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List workspaces available for sign-in */
+        get: operations["listWorkspaces"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/session": {
         parameters: {
             query?: never;
@@ -224,6 +241,15 @@ export interface components {
     schemas: {
         /** @description Opaque CSRF token bound to the browser session. */
         CSRFToken: string;
+        WorkspaceSummary: {
+            id: components["schemas"]["Identifier"];
+            label: string;
+            /** @enum {string} */
+            environment: "development" | "test" | "production";
+        };
+        WorkspaceList: {
+            workspaces: components["schemas"]["WorkspaceSummary"][];
+        };
         SessionStatus: {
             /** @constant */
             status: "signedOut";
@@ -234,11 +260,7 @@ export interface components {
                 id: components["schemas"]["Identifier"];
                 displayName: string;
             };
-            /** @description Omitted when the signed-in account has no workspace membership. */
-            workspace?: {
-                id: components["schemas"]["Identifier"];
-                label: string;
-            };
+            workspace: components["schemas"]["WorkspaceSummary"];
             csrfToken: components["schemas"]["CSRFToken"];
         };
         /** @description Opaque, case-sensitive identifier. */
@@ -484,7 +506,7 @@ export interface components {
                 "application/json": components["schemas"]["ApiError"];
             };
         };
-        /** @description The account is outside the workspace or lacks dataset access. */
+        /** @description The account lacks dataset access in the current workspace. */
         DatasetAccessDenied: {
             headers: {
                 [name: string]: unknown;
@@ -492,8 +514,8 @@ export interface components {
             content: {
                 /**
                  * @example {
-                 *       "code": "workspace_forbidden",
-                 *       "message": "This account has no workspace access."
+                 *       "code": "dataset_forbidden",
+                 *       "message": "This account cannot read the dataset."
                  *     }
                  */
                 "application/json": components["schemas"]["ApiError"];
@@ -628,6 +650,42 @@ export interface operations {
                      *     }
                      */
                     "application/json": components["schemas"]["HealthResponse"];
+                };
+            };
+        };
+    };
+    listWorkspaces: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Workspace names, IDs, and environment labels for the sign-in screen. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "workspaces": [
+                     *         {
+                     *           "id": "example-development",
+                     *           "label": "Example development workspace",
+                     *           "environment": "development"
+                     *         },
+                     *         {
+                     *           "id": "example-test",
+                     *           "label": "Example test workspace",
+                     *           "environment": "test"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["WorkspaceList"];
                 };
             };
         };

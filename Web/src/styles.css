@@ -85,11 +85,17 @@ h1 {
   cursor: pointer;
 }
 
-.sign-in {
-  margin-top: 0.75rem;
+.sign-in-form {
+  display: grid;
+  gap: 0.45rem;
+  max-width: 25rem;
+}
+
+.sign-in-form .sign-in {
+  justify-self: start;
+  margin-top: 0.3rem;
   background: #065b79;
   color: #fff;
-  text-decoration: none;
 }
 
 .workspace-header button,
@@ -110,6 +116,7 @@ h1 {
   border-top: 1px solid #ccd9e0;
 }
 
+.sign-in-form label,
 .dataset-picker label,
 .save-report label,
 .placement legend {

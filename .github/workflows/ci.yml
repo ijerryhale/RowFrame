@@ -76,6 +76,8 @@ jobs:
             const body = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
             if (body.status !== "ok" || body.service !== "RowFrame") process.exit(1);
           '
-          "${curl_tls[@]}" --retry 10 --retry-connrefused --retry-delay 1 -o /dev/null \
-            https://127.0.0.1:8444/.well-known/openid-configuration
+          for port in 8444 8445; do
+            "${curl_tls[@]}" --retry 10 --retry-connrefused --retry-delay 1 -o /dev/null \
+              "https://127.0.0.1:$port/.well-known/openid-configuration"
+          done
           NODE_EXTRA_CA_CERTS="$tls_dir/ca.pem" node Identity/check-sign-in.mjs

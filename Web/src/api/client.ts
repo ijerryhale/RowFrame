@@ -5,6 +5,7 @@ import type { components, paths } from "./v1.generated";
 export const api = createClient<paths>({ mode: "same-origin" });
 export const healthPath = "/api/v1/health";
 export type Session = components["schemas"]["SessionStatus"];
+export type WorkspaceSummary = components["schemas"]["WorkspaceSummary"];
 export type Dataset = components["schemas"]["Dataset"];
 export type DatasetSummary = components["schemas"]["DatasetSummary"];
 export type SavedReport = components["schemas"]["SavedReport"];
@@ -25,6 +26,12 @@ export async function readSession(signal: AbortSignal): Promise<Session> {
   const { data } = await api.GET("/api/v1/session", { cache: "no-store", signal });
   if (!data) throw new Error("Could not read the current session.");
   return data;
+}
+
+export async function listWorkspaces(signal: AbortSignal): Promise<WorkspaceSummary[]> {
+  const { data } = await api.GET("/api/v1/workspaces", { cache: "no-store", signal });
+  if (!data) throw new Error("Could not list workspaces.");
+  return data.workspaces;
 }
 
 export async function listDatasets(signal: AbortSignal): Promise<DatasetSummary[]> {

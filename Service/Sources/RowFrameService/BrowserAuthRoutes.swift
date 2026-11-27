@@ -1,12 +1,21 @@
 import Vapor
 
 struct BrowserAuthRoutes: Sendable {
-    let oidc: DevelopmentOIDC?
+    private enum SignInFailure: String {
+        case workspaceRequired, unavailable, cancelled, denied, failed
+
+        func returnLocation(workspace: FixtureWorkspace?) -> String {
+            let location = "/?signIn=\(rawValue)"
+            return workspace.map { location + "&workspace=\($0.rawValue)" } ?? location
+        }
+    }
+
+    let providers: [FixtureWorkspace: DevelopmentOIDC]
     private let sessions = BrowserSessions()
     private let pivots = PivotRoutes()
 
-    init(oidc: DevelopmentOIDC?) {
-        self.oidc = oidc
+    init(providers: [FixtureWorkspace: DevelopmentOIDC]) {
+        self.providers = providers
     }
 
     func register(on app: Application, v1: any RoutesBuilder) {
@@ -15,6 +24,8 @@ struct BrowserAuthRoutes: Sendable {
         auth.get("callback", use: callback)
 
         let api = v1.grouped(PrivateAPIResponses())
+        let workspaces = app.environment == .development ? FixtureWorkspace.allCases.map(\.summary) : []
+        api.get("workspaces") { _ in WorkspaceList(workspaces: workspaces) }
         api.get("session") { request in
             let session = await sessions.session(id: request.cookies[AuthCookie.session]?.string)
             return SessionStatus(session: session)
@@ -34,47 +45,62 @@ struct BrowserAuthRoutes: Sendable {
     }
 
     private func signIn(_ request: Request) async -> Response {
-        guard let oidc else { return redirect(request, to: "/?signIn=unavailable") }
-        let (id, attempt) = await sessions.beginLogin(replacing: request.cookies[AuthCookie.login]?.string)
+        guard let id = request.query[String.self, at: "workspace"], let workspace = FixtureWorkspace(rawValue: id) else {
+            return redirect(request, to: SignInFailure.workspaceRequired.returnLocation(workspace: nil))
+        }
+        guard let oidc = providers[workspace] else {
+            return redirect(request, to: SignInFailure.unavailable.returnLocation(workspace: workspace))
+        }
+        let (loginID, attempt) = await sessions.beginLogin(
+            workspace: workspace, issuer: oidc.provider.issuer, replacing: request.cookies[AuthCookie.login]?.string
+        )
         do {
             let url = try await oidc.authorizationURL(using: request.client, attempt: attempt)
             let response = redirect(request, to: url)
-            response.cookies[AuthCookie.login] = AuthCookie.value(id, maxAge: BrowserSessions.loginLifetime)
+            response.cookies[AuthCookie.login] = AuthCookie.value(loginID, maxAge: BrowserSessions.loginLifetime)
             return response
         } catch {
-            _ = await sessions.consumeLogin(id: id, state: attempt.state)
-            request.logger.warning("Development OIDC discovery failed.", metadata: ["reason": .string(String(describing: error))])
-            return redirect(request, to: "/?signIn=unavailable")
+            _ = await sessions.consumeLogin(id: loginID, state: attempt.state)
+            request.logger.warning("Development OIDC discovery failed.", metadata: ["workspace": .string(workspace.rawValue)])
+            return complete(request, to: SignInFailure.unavailable.returnLocation(workspace: workspace))
         }
     }
 
     private func callback(_ request: Request) async -> Response {
-        guard let oidc, let loginID = request.cookies[AuthCookie.login]?.string,
+        guard let loginID = request.cookies[AuthCookie.login]?.string,
               let state = request.query[String.self, at: "state"], state.utf8.count == 43,
               let attempt = await sessions.consumeLogin(id: loginID, state: state) else {
-            return redirect(request, to: "/?signIn=failed")
+            return redirect(request, to: SignInFailure.failed.returnLocation(workspace: nil))
         }
-        if let issuer = request.query[String.self, at: "iss"], issuer != DevelopmentOIDC.issuer {
-            return complete(request, to: "/?signIn=failed")
+        let workspace = attempt.workspace
+        let failure = SignInFailure.failed.returnLocation(workspace: workspace)
+        guard let oidc = providers[workspace], oidc.provider.issuer == attempt.issuer,
+              request.query[String.self, at: "iss"] == attempt.issuer else {
+            return complete(request, to: failure)
         }
         if let error = request.query[String.self, at: "error"] {
-            return complete(request, to: error == "access_denied" ? "/?signIn=cancelled" : "/?signIn=failed")
+            let result: SignInFailure = error == "access_denied" ? .cancelled : .failed
+            return complete(request, to: result.returnLocation(workspace: workspace))
         }
         guard let code = request.query[String.self, at: "code"], !code.isEmpty else {
-            return complete(request, to: "/?signIn=failed")
+            return complete(request, to: failure)
         }
+        let identity: OIDCIdentity
         do {
-            let account = try await oidc.authenticate(using: request.client, code: code, attempt: attempt)
-            let previous = request.cookies[AuthCookie.session]?.string
-            let session = await sessions.startSession(account: account, replacing: previous)
-            if let previous { await pivots.jobs.cancelAll(owner: previous) }
-            let response = complete(request, to: "/")
-            response.cookies[AuthCookie.session] = AuthCookie.value(session.id, maxAge: BrowserSessions.sessionLifetime)
-            return response
+            identity = try await oidc.authenticate(using: request.client, code: code, attempt: attempt)
         } catch {
             request.logger.warning("Development OIDC callback failed.", metadata: ["errorType": .string(String(reflecting: type(of: error)))])
-            return complete(request, to: "/?signIn=failed")
+            return complete(request, to: failure)
         }
+        guard let account = workspace.account(for: identity) else {
+            return complete(request, to: SignInFailure.denied.returnLocation(workspace: workspace))
+        }
+        let previous = request.cookies[AuthCookie.session]?.string
+        let session = await sessions.startSession(account: account, workspace: workspace, replacing: previous)
+        if let previous { await pivots.jobs.cancelAll(owner: previous) }
+        let response = complete(request, to: "/")
+        response.cookies[AuthCookie.session] = AuthCookie.value(session.id, maxAge: BrowserSessions.sessionLifetime)
+        return response
     }
 
     private func complete(_ request: Request, to location: String) -> Response {
@@ -91,6 +117,10 @@ struct BrowserAuthRoutes: Sendable {
     }
 }
 
+private struct WorkspaceList: Content {
+    let workspaces: [WorkspaceSummary]
+}
+
 private struct SessionStatus: Content {
     struct User: Content {
         let id: String
@@ -105,7 +135,7 @@ private struct SessionStatus: Content {
     init(session: BrowserSession?) {
         status = session == nil ? "signedOut" : "signedIn"
         user = session.map { User(id: $0.account.rawValue, displayName: $0.account.displayName) }
-        workspace = session?.account.workspace
+        workspace = session?.workspace.summary
         csrfToken = session?.csrfToken
     }
 }

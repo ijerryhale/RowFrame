@@ -1,12 +1,30 @@
 import assert from "node:assert/strict";
-import { app, issuer, FixtureBrowser, signIn } from "./fixture-browser.mjs";
+import { app, issuer, testIssuer, FixtureBrowser, authorize, finishSignIn, redirectTarget, signIn } from "./fixture-browser.mjs";
 
 const datasetsPath = "/api/v1/datasets";
 const datasetPath = datasetsPath + "/order-lines";
 const signOutPath = "/api/v1/session/sign-out";
+const sessionPath = "/api/v1/session";
+const development = { id: "fixture", label: "Fixture workspace", environment: "development" };
+const test = { id: "fixture-test", label: "Fixture verification workspace", environment: "test" };
+
+async function expectFailure(browser, target, error, workspace) {
+  const response = await browser.request(target);
+  const destination = new URL("/", app);
+  destination.searchParams.set("signIn", error);
+  if (workspace) destination.searchParams.set("workspace", workspace);
+  assert.equal(redirectTarget(response).href, destination.href);
+  assert.ok(!response.headers.getSetCookie().some((cookie) => cookie.startsWith("__Host-rowframe-session=")));
+  assert.deepEqual(await (await browser.request(sessionPath)).json(), { status: "signedOut" });
+}
 
 const signedOut = new FixtureBrowser();
-assert.deepEqual(await (await signedOut.request("/api/v1/session")).json(), { status: "signedOut" });
+assert.deepEqual(await (await signedOut.request(sessionPath)).json(), { status: "signedOut" });
+const workspaceList = await signedOut.request("/api/v1/workspaces");
+assert.equal(workspaceList.status, 200);
+assert.deepEqual(await workspaceList.json(), { workspaces: [development, test] });
+await expectFailure(signedOut, "/auth/sign-in", "workspaceRequired");
+await expectFailure(signedOut, "/auth/sign-in?workspace=unknown", "workspaceRequired");
 assert.equal((await signedOut.request(datasetsPath)).status, 401);
 assert.equal((await signedOut.request(datasetPath)).status, 401);
 const publicContract = await signedOut.request("/api/v1/openapi.yaml");
@@ -14,11 +32,16 @@ assert.equal(publicContract.status, 200);
 assert.doesNotMatch(await publicContract.text(), /order-lines|One row per order line|sum-line-amount/);
 
 const analyst = new FixtureBrowser();
-const oldCookie = await signIn(analyst, "fixture-analyst", true);
-const session = await (await analyst.request("/api/v1/session")).json();
+const authorization = await authorize(analyst, { account: "fixture-analyst" });
+const invalidState = new URL(authorization);
+invalidState.searchParams.set("state", "0".repeat(43));
+await expectFailure(analyst, invalidState, "failed");
+assert.equal((await analyst.request(datasetPath)).status, 401);
+const oldCookie = await finishSignIn(analyst, authorization);
+const session = await (await analyst.request(sessionPath)).json();
 assert.equal(session.status, "signedIn");
 assert.equal(session.user.id, "fixture-analyst");
-assert.equal(session.workspace.id, "fixture");
+assert.deepEqual(session.workspace, development);
 assert.deepEqual(Object.keys(session).sort(), ["csrfToken", "status", "user", "workspace"]);
 assert.match(session.csrfToken, /^[A-Za-z0-9_-]{43}$/);
 
@@ -58,11 +81,37 @@ const forbiddenDataset = await viewer.request(datasetPath);
 assert.equal(forbiddenDataset.status, 403);
 assert.equal((await forbiddenDataset.json()).code, "dataset_forbidden");
 
-const outsider = new FixtureBrowser();
-await signIn(outsider, "fixture-outsider");
-assert.equal((await outsider.request(datasetsPath)).status, 403);
-const forbiddenWorkspace = await outsider.request(datasetPath);
-assert.equal(forbiddenWorkspace.status, 403);
-assert.equal((await forbiddenWorkspace.json()).code, "workspace_forbidden");
+for (const [account, workspace] of [["fixture-outsider", development.id], ["fixture-peer", test.id]]) {
+  const outsider = new FixtureBrowser();
+  const callback = await authorize(outsider, { account, workspace });
+  assert.ok(callback.searchParams.has("code"));
+  await expectFailure(outsider, callback, "denied", workspace);
+  assert.equal((await outsider.request(datasetsPath)).status, 401);
+}
 
-console.log("Verified OIDC sign-in, cookie protection, workspace and dataset authorization, CSRF, and sign-out.");
+const retry = new FixtureBrowser();
+const cancelled = await authorize(retry, { workspace: test.id });
+assert.equal(cancelled.searchParams.get("error"), "access_denied");
+await expectFailure(retry, cancelled, "cancelled", test.id);
+
+for (const callbackIssuer of [issuer, null]) {
+  const callback = await authorize(retry, { account: "fixture-analyst", workspace: test.id });
+  assert.equal(callback.searchParams.get("iss"), testIssuer);
+  const invalidIssuer = new URL(callback);
+  if (callbackIssuer) invalidIssuer.searchParams.set("iss", callbackIssuer);
+  else invalidIssuer.searchParams.delete("iss");
+  await expectFailure(retry, invalidIssuer, "failed", test.id);
+  await expectFailure(retry, callback, "failed");
+}
+
+await signIn(retry, "fixture-analyst", test.id);
+const testSession = await (await retry.request(sessionPath)).json();
+assert.equal(testSession.status, "signedIn");
+assert.equal(testSession.user.id, "fixture-analyst");
+assert.deepEqual(testSession.workspace, test);
+assert.deepEqual(await (await retry.request(datasetsPath)).json(), { datasets: [] });
+assert.equal((await retry.request(datasetPath)).status, 403);
+assert.deepEqual(await (await retry.request("/api/v1/reports")).json(), { reports: [] });
+assert.equal((await retry.request("/api/v1/reports/outside-workspace")).status, 403);
+
+console.log("Verified both workspace OIDC issuers, cancellation and retry, invalid callbacks, membership, cookie protection, dataset access, CSRF, and sign-out.");

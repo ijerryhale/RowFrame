@@ -50,12 +50,17 @@ swift run --package-path Service --skip-build RowFrameService serve
 ```
 
 For an existing self-signed certificate trusted by macOS, omit the export.
-Open [https://127.0.0.1:8443](https://127.0.0.1:8443), click **Sign in**, and
-choose **Fixture analyst**. After consent, choose **Order lines** in the
-workspace's dataset selector. The provider listens at
-`https://127.0.0.1:8444`. Both processes use loopback. Fixture accounts use a
-passwordless account picker for local development, and RowFrame sessions
-expire after one hour or when Vapor restarts.
+Open [https://127.0.0.1:8443](https://127.0.0.1:8443) and choose **Fixture
+workspace — Development**, then **Sign in**. Choose **Fixture analyst** at
+the provider. After consent, choose **Order lines** in the workspace's
+dataset selector. Use **Fixture verification workspace — Test** to verify
+sign-in against a second issuer. **Fixture analyst** has access there and
+the Test data catalog is empty.
+
+The fixture provider process listens on loopback at `https://127.0.0.1:8444`
+for Development and `https://127.0.0.1:8445` for Test. Fixture accounts use
+a passwordless account picker. RowFrame sessions expire after one hour or
+when Vapor restarts.
 
 The service defaults to `Web/dist`, `.tls/localhost.pem`, and
 `.tls/localhost-key.pem` relative to its working directory. Override these with
