@@ -211,5 +211,6 @@ reports.
 ## Desktop browser targets
 
 Target the current stable Safari on macOS and the current stable Microsoft
-Edge on macOS, Windows, and supported Linux distributions. The first complete
-pivot workflow will be verified against these browsers in RF08.
+Edge on macOS, Windows, and supported Linux distributions. The
+[RF08 verification record](docs/rf08-verification.md) contains the browser
+matrix, SQL baselines, and steps to repeat the check.
