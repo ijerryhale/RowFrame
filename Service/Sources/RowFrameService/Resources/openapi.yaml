@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: RowFrame API
   version: 1.0.0
-  description: Dataset discovery, asynchronous pivot queries, and saved report definitions.
+  description: Dataset discovery, asynchronous pivot queries, saved report definitions, and workspace connection setup.
 servers:
   - url: /
 paths:
@@ -52,6 +52,63 @@ paths:
                     user: { id: example-analyst, displayName: Example analyst, issuer: 'https://identity.example.com' }
                     workspace: { id: example-development, label: Example development workspace, environment: development }
                     csrfToken: abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG
+                    canManageConnection: false
+
+  /api/v1/workspaces/{workspaceId}/connection:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspaceId' }
+    get:
+      operationId: getWorkspaceConnection
+      summary: Read the active MySQL profile and approved setup selections
+      description: Available to administrators signed in to the requested workspace. Only reference IDs are returned for credentials and trust.
+      security: [{ SessionCookie: [] }]
+      responses:
+        '200': { $ref: '#/components/responses/ConnectionSettings' }
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/ConnectionSetupForbidden' }
+        '503': { $ref: '#/components/responses/ConnectionSetupUnavailable' }
+    put:
+      operationId: saveWorkspaceConnection
+      summary: Test and activate a workspace MySQL profile
+      description: The active profile is replaced atomically after an authorized connection test succeeds.
+      security: [{ SessionCookie: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/CSRFHeader' }
+      requestBody:
+        $ref: '#/components/requestBodies/MySQLProfile'
+      responses:
+        '200': { $ref: '#/components/responses/ConnectionSettings' }
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/ConnectionWriteDenied' }
+        '409': { $ref: '#/components/responses/ConnectionProfileChanged' }
+        '422': { $ref: '#/components/responses/ConnectionTestFailed' }
+        '503': { $ref: '#/components/responses/ConnectionSetupUnavailable' }
+        '504': { $ref: '#/components/responses/ConnectionTestTimedOut' }
+
+  /api/v1/workspaces/{workspaceId}/connection/test:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspaceId' }
+    post:
+      operationId: testWorkspaceConnection
+      summary: Test a proposed workspace MySQL profile
+      description: Checks the allowed endpoint, verifies TLS, and reads the approved catalog source. The active profile is retained.
+      security: [{ SessionCookie: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/CSRFHeader' }
+      requestBody:
+        $ref: '#/components/requestBodies/MySQLProfile'
+      responses:
+        '200':
+          description: The profile passed the connection and source checks.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MySQLConnectionReading' }
+              example: { tlsVersion: TLSv1.3, tlsCipher: TLS_AES_128_GCM_SHA256 }
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/ConnectionWriteDenied' }
+        '422': { $ref: '#/components/responses/ConnectionTestFailed' }
+        '503': { $ref: '#/components/responses/ConnectionSetupUnavailable' }
+        '504': { $ref: '#/components/responses/ConnectionTestTimedOut' }
 
   /api/v1/session/sign-out:
     post:
@@ -403,12 +460,24 @@ components:
       in: path
       required: true
       schema: { $ref: '#/components/schemas/Identifier' }
+    WorkspaceId:
+      name: workspaceId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Identifier' }
     ReportId:
       name: reportId
       in: path
       required: true
       schema: { $ref: '#/components/schemas/Identifier' }
   requestBodies:
+    MySQLProfile:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/MySQLConnectionProfile' }
+          examples:
+            proposal: { $ref: '#/components/examples/ConnectionProfile' }
     SaveReport:
       required: true
       content:
@@ -427,6 +496,67 @@ components:
                 inputs: []
               display: { memberLabels: label, measureAxis: columns, excludeZeros: false }
   responses:
+    ConnectionSettings:
+      description: The active profile and the endpoint, trust, and credential reference selections available in this workspace.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ConnectionSettings' }
+          example:
+            profile:
+              name: Analytics
+              host: mysql.example.com
+              port: 3306
+              database: analytics
+              tlsTrust: analytics-ca
+              secretRef: analytics-reader
+              allowedSchemas: [analytics]
+              allowedViews: []
+            selections:
+              - { host: mysql.example.com, port: 3306, tlsTrust: analytics-ca, secretRef: analytics-reader }
+    ConnectionSetupForbidden:
+      description: Administrator access is required in the requested workspace.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+          example: { code: connection_setup_forbidden, message: Connection setup requires administrator access in this workspace. }
+    ConnectionWriteDenied:
+      description: Invalid CSRF proof or insufficient access in the requested workspace.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+          examples:
+            csrf:
+              value: { code: csrf_invalid, message: The request could not be verified. }
+            access:
+              value: { code: connection_setup_forbidden, message: Connection setup requires administrator access in this workspace. }
+    ConnectionProfileChanged:
+      description: The active profile or pinned endpoint changed while the candidate was being tested for activation.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+          example: { code: profile_changed, message: The connection settings changed. Reload setup and try again. }
+    ConnectionTestFailed:
+      description: The proposed profile is invalid or the MySQL connection or approved source check failed.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+          examples:
+            certificate:
+              value: { code: tls_verification_failed, message: Verify the MySQL certificate chain and hostname. }
+            selection:
+              value: { code: profile_selection_not_allowed, message: Choose a credential and TLS trust combination approved for this workspace and endpoint. }
+    ConnectionSetupUnavailable:
+      description: Workspace profile storage or the server network policy is unavailable.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+          example: { code: profile_storage_unavailable, message: The workspace profile could not be read or saved. }
+    ConnectionTestTimedOut:
+      description: MySQL exceeded the connection test deadline.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+          example: { code: connection_timed_out, message: MySQL did not respond within the connection test limit. }
     RowPermissionsChanged:
       description: Row permissions changed while the service was preparing the query.
       content:
@@ -501,6 +631,16 @@ components:
                 inputs: []
               display: { memberLabels: label, measureAxis: columns, excludeZeros: false }
   examples:
+    ConnectionProfile:
+      value:
+        name: Analytics
+        host: mysql.example.com
+        port: 3306
+        database: analytics
+        tlsTrust: analytics-ca
+        secretRef: analytics-reader
+        allowedSchemas: [analytics]
+        allowedViews: []
     InventoryPivot:
       summary: A filtered pivot with one field on each axis and two measures
       value:
@@ -546,7 +686,7 @@ components:
             status: { type: string, const: signedOut }
         - type: object
           additionalProperties: false
-          required: [status, user, workspace, csrfToken]
+          required: [status, user, workspace, csrfToken, canManageConnection]
           properties:
             status: { type: string, const: signedIn }
             user:
@@ -561,6 +701,63 @@ components:
                 issuer: { type: string, format: uri }
             workspace: { $ref: '#/components/schemas/WorkspaceSummary' }
             csrfToken: { $ref: '#/components/schemas/CSRFToken' }
+            canManageConnection: { type: boolean, description: Administrator capability for the signed-in workspace. }
+    MySQLIdentifier:
+      type: string
+      pattern: '^[A-Za-z0-9_]{1,64}$'
+    MySQLReference:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{1,64}$'
+      description: Opaque reference to a server-side resource.
+    MySQLCatalogView:
+      type: object
+      additionalProperties: false
+      required: [schema, view]
+      properties:
+        schema: { $ref: '#/components/schemas/MySQLIdentifier' }
+        view: { $ref: '#/components/schemas/MySQLIdentifier' }
+    MySQLConnectionProfile:
+      type: object
+      additionalProperties: false
+      required: [name, host, port, database, tlsTrust, secretRef, allowedSchemas, allowedViews]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        host: { type: string, minLength: 1, maxLength: 253 }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        database: { $ref: '#/components/schemas/MySQLIdentifier' }
+        tlsTrust: { $ref: '#/components/schemas/MySQLReference' }
+        secretRef: { $ref: '#/components/schemas/MySQLReference' }
+        allowedSchemas:
+          type: array
+          items: { $ref: '#/components/schemas/MySQLIdentifier' }
+        allowedViews:
+          type: array
+          items: { $ref: '#/components/schemas/MySQLCatalogView' }
+    MySQLProfileSelection:
+      type: object
+      additionalProperties: false
+      required: [host, port, tlsTrust, secretRef]
+      properties:
+        host: { type: string }
+        port: { type: integer }
+        tlsTrust: { $ref: '#/components/schemas/MySQLReference' }
+        secretRef: { $ref: '#/components/schemas/MySQLReference' }
+    ConnectionSettings:
+      type: object
+      additionalProperties: false
+      required: [profile, selections]
+      properties:
+        profile: { $ref: '#/components/schemas/MySQLConnectionProfile' }
+        selections:
+          type: array
+          items: { $ref: '#/components/schemas/MySQLProfileSelection' }
+    MySQLConnectionReading:
+      type: object
+      additionalProperties: false
+      required: [tlsVersion, tlsCipher]
+      properties:
+        tlsVersion: { type: string }
+        tlsCipher: { type: string }
     Identifier:
       description: Opaque, case-sensitive identifier.
       type: string

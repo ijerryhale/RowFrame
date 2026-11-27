@@ -6,8 +6,7 @@ struct PivotRoutes: Sendable {
     private let rowPolicy: FixtureRowPolicy
     private let profiles: WorkspaceMySQLProfiles
 
-    init(rowPolicy: FixtureRowPolicy) {
-        let profiles = WorkspaceMySQLProfiles()
+    init(rowPolicy: FixtureRowPolicy, profiles: WorkspaceMySQLProfiles) {
         self.rowPolicy = rowPolicy
         self.profiles = profiles
         jobs = PivotJobs(rowPolicy: rowPolicy, profiles: profiles)

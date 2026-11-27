@@ -216,10 +216,43 @@ file described below. In the network policy, pin `127.0.0.1`, `localhost`, and
 East region (ID `9007199254740995`). The check activates a Test profile and
 cleans up its profile and report.
 
+### Connection setup in the browser
+
+Sign in as **Fixture Development administrator** in Development or **Fixture
+Test administrator** in Test. Open **Connection setup**, edit the MySQL
+profile, and select **Test connection**. **Save connection** repeats the test
+before activating the profile. A successful save takes effect on the next
+pivot or refresh. Admin accounts can use the report editor in their own
+workspaces.
+
+Administrators can reuse the active profile's host, port, and references, or
+use the default fixture combination. To offer another combination in the
+browser, add `workspaceProfiles` to its existing network policy entry. The
+resource file continues to map the reference IDs to server-side files.
+
+```json
+{
+  "host": "analytics.example",
+  "port": 3306,
+  "address": "192.0.2.10",
+  "workspaceProfiles": {
+    "fixture-test": [{"tlsTrust": "analytics-ca", "secretRef": "analytics-reader"}]
+  }
+}
+```
+
+For `node Database/check-connection-setup.mjs`, use the disposable RF13
+fixture above. On its `localhost` policy entry, authorize `rf13-reporting`
+with both `rf13-trusted` and `rf13-untrusted` for `fixture-test`. Authorize
+`rf14-development-only` with `rf13-trusted` for `fixture` and map that
+credential reference to the disposable query account in the resource file.
+The check saves and removes a Test profile after verifying the live pivot.
+
 ## v1 API contract
 
 The [OpenAPI document](Service/Sources/RowFrameService/Resources/openapi.yaml)
-defines dataset discovery, member search, asynchronous pivots, and saved reports.
+defines dataset discovery, member search, asynchronous pivots, saved reports,
+and workspace connection setup.
 The local service publishes it at `/api/v1/openapi.yaml`. Session, dataset,
 member search, pivot, and saved report endpoints are available. The public
 examples use a separate sample catalog.

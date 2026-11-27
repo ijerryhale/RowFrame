@@ -11,6 +11,8 @@ if (!/^[0-9a-f]{64}$/.test(clientSecret)) {
 }
 
 const accounts = new Map([
+  ["fixture-admin", "Fixture Development administrator"],
+  ["fixture-test-admin", "Fixture Test administrator"],
   ["fixture-analyst", "Fixture analyst"],
   ["fixture-restricted", "Fixture restricted analyst"],
   ["fixture-peer", "Fixture peer analyst"],

@@ -55,6 +55,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{workspaceId}/connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Read the active MySQL profile and approved setup selections
+         * @description Available to administrators signed in to the requested workspace. Only reference IDs are returned for credentials and trust.
+         */
+        get: operations["getWorkspaceConnection"];
+        /**
+         * Test and activate a workspace MySQL profile
+         * @description The active profile is replaced atomically after an authorized connection test succeeds.
+         */
+        put: operations["saveWorkspaceConnection"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspaceId}/connection/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test a proposed workspace MySQL profile
+         * @description Checks the allowed endpoint, verifies TLS, and reads the approved catalog source. The active profile is retained.
+         */
+        post: operations["testWorkspaceConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/session/sign-out": {
         parameters: {
             query?: never;
@@ -268,6 +316,39 @@ export interface components {
             };
             workspace: components["schemas"]["WorkspaceSummary"];
             csrfToken: components["schemas"]["CSRFToken"];
+            /** @description Administrator capability for the signed-in workspace. */
+            canManageConnection: boolean;
+        };
+        MySQLIdentifier: string;
+        /** @description Opaque reference to a server-side resource. */
+        MySQLReference: string;
+        MySQLCatalogView: {
+            schema: components["schemas"]["MySQLIdentifier"];
+            view: components["schemas"]["MySQLIdentifier"];
+        };
+        MySQLConnectionProfile: {
+            name: string;
+            host: string;
+            port: number;
+            database: components["schemas"]["MySQLIdentifier"];
+            tlsTrust: components["schemas"]["MySQLReference"];
+            secretRef: components["schemas"]["MySQLReference"];
+            allowedSchemas: components["schemas"]["MySQLIdentifier"][];
+            allowedViews: components["schemas"]["MySQLCatalogView"][];
+        };
+        MySQLProfileSelection: {
+            host: string;
+            port: number;
+            tlsTrust: components["schemas"]["MySQLReference"];
+            secretRef: components["schemas"]["MySQLReference"];
+        };
+        ConnectionSettings: {
+            profile: components["schemas"]["MySQLConnectionProfile"];
+            selections: components["schemas"]["MySQLProfileSelection"][];
+        };
+        MySQLConnectionReading: {
+            tlsVersion: string;
+            tlsCipher: string;
         };
         /** @description Opaque, case-sensitive identifier. */
         Identifier: string;
@@ -502,6 +583,117 @@ export interface components {
         };
     };
     responses: {
+        /** @description The active profile and the endpoint, trust, and credential reference selections available in this workspace. */
+        ConnectionSettings: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "profile": {
+                 *         "name": "Analytics",
+                 *         "host": "mysql.example.com",
+                 *         "port": 3306,
+                 *         "database": "analytics",
+                 *         "tlsTrust": "analytics-ca",
+                 *         "secretRef": "analytics-reader",
+                 *         "allowedSchemas": [
+                 *           "analytics"
+                 *         ],
+                 *         "allowedViews": []
+                 *       },
+                 *       "selections": [
+                 *         {
+                 *           "host": "mysql.example.com",
+                 *           "port": 3306,
+                 *           "tlsTrust": "analytics-ca",
+                 *           "secretRef": "analytics-reader"
+                 *         }
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["ConnectionSettings"];
+            };
+        };
+        /** @description Administrator access is required in the requested workspace. */
+        ConnectionSetupForbidden: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "code": "connection_setup_forbidden",
+                 *       "message": "Connection setup requires administrator access in this workspace."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
+        /** @description Invalid CSRF proof or insufficient access in the requested workspace. */
+        ConnectionWriteDenied: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
+        /** @description The active profile or pinned endpoint changed while the candidate was being tested for activation. */
+        ConnectionProfileChanged: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "code": "profile_changed",
+                 *       "message": "The connection settings changed. Reload setup and try again."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
+        /** @description The proposed profile is invalid or the MySQL connection or approved source check failed. */
+        ConnectionTestFailed: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
+        /** @description Workspace profile storage or the server network policy is unavailable. */
+        ConnectionSetupUnavailable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "code": "profile_storage_unavailable",
+                 *       "message": "The workspace profile could not be read or saved."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
+        /** @description MySQL exceeded the connection test deadline. */
+        ConnectionTestTimedOut: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "code": "connection_timed_out",
+                 *       "message": "MySQL did not respond within the connection test limit."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
         /** @description Row permissions changed while the service was preparing the query. */
         RowPermissionsChanged: {
             headers: {
@@ -645,9 +837,15 @@ export interface components {
         /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
         CSRFHeader: components["schemas"]["CSRFToken"];
         DatasetId: components["schemas"]["Identifier"];
+        WorkspaceId: components["schemas"]["Identifier"];
         ReportId: components["schemas"]["Identifier"];
     };
     requestBodies: {
+        MySQLProfile: {
+            content: {
+                "application/json": components["schemas"]["MySQLConnectionProfile"];
+            };
+        };
         SaveReport: {
             content: {
                 /**
@@ -767,6 +965,82 @@ export interface operations {
                     "application/json": components["schemas"]["SessionStatus"];
                 };
             };
+        };
+    };
+    getWorkspaceConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["ConnectionSettings"];
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["ConnectionSetupForbidden"];
+            503: components["responses"]["ConnectionSetupUnavailable"];
+        };
+    };
+    saveWorkspaceConnection: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
+                "X-CSRF-Token": components["parameters"]["CSRFHeader"];
+            };
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["MySQLProfile"];
+        responses: {
+            200: components["responses"]["ConnectionSettings"];
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["ConnectionWriteDenied"];
+            409: components["responses"]["ConnectionProfileChanged"];
+            422: components["responses"]["ConnectionTestFailed"];
+            503: components["responses"]["ConnectionSetupUnavailable"];
+            504: components["responses"]["ConnectionTestTimedOut"];
+        };
+    };
+    testWorkspaceConnection: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
+                "X-CSRF-Token": components["parameters"]["CSRFHeader"];
+            };
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["MySQLProfile"];
+        responses: {
+            /** @description The profile passed the connection and source checks. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "tlsVersion": "TLSv1.3",
+                     *       "tlsCipher": "TLS_AES_128_GCM_SHA256"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["MySQLConnectionReading"];
+                };
+            };
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["ConnectionWriteDenied"];
+            422: components["responses"]["ConnectionTestFailed"];
+            503: components["responses"]["ConnectionSetupUnavailable"];
+            504: components["responses"]["ConnectionTestTimedOut"];
         };
     };
     signOut: {

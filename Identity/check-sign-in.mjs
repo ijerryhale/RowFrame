@@ -44,7 +44,8 @@ assert.equal(session.status, "signedIn");
 assert.equal(session.user.id, "fixture-analyst");
 assert.equal(session.user.issuer, issuer);
 assert.deepEqual(session.workspace, development);
-assert.deepEqual(Object.keys(session).sort(), ["csrfToken", "status", "user", "workspace"]);
+assert.deepEqual(Object.keys(session).sort(), ["canManageConnection", "csrfToken", "status", "user", "workspace"]);
+assert.equal(session.canManageConnection, false);
 assert.match(session.csrfToken, /^[A-Za-z0-9_-]{43}$/);
 
 const catalog = await analyst.request(datasetsPath);

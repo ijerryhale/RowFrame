@@ -11,6 +11,8 @@ export type DatasetSummary = components["schemas"]["DatasetSummary"];
 export type SavedReport = components["schemas"]["SavedReport"];
 export type ReportSummary = components["schemas"]["ReportList"]["reports"][number];
 export type SaveReportRequest = components["schemas"]["SaveReportRequest"];
+export type ConnectionProfile = components["schemas"]["MySQLConnectionProfile"];
+export type ConnectionSettings = components["schemas"]["ConnectionSettings"];
 
 export async function checkHealth(signal: AbortSignal): Promise<void> {
   const { data, response } = await api.GET(healthPath, { cache: "no-store", signal });
@@ -34,9 +36,9 @@ export async function listWorkspaces(signal: AbortSignal): Promise<WorkspaceSumm
   return data.workspaces;
 }
 
-export type ReportApi = ReturnType<typeof createReportApi>;
+export type WorkspaceApi = ReturnType<typeof createWorkspaceApi>;
 
-export function createReportApi(
+export function createWorkspaceApi(
   csrfToken: string, sessionSignal: AbortSignal, onSessionLost: (current?: Session) => void,
 ) {
   const header = { "X-CSRF-Token": csrfToken };
@@ -132,7 +134,34 @@ export function createReportApi(
     return data;
   }
 
-  return { signal: sessionSignal, listDatasets, readDataset, pivotTransport, listReports, readReport, saveReport };
+  function connectionSetup(workspaceId: string) {
+    const path = { workspaceId };
+    return {
+      async read(signal: AbortSignal): Promise<ConnectionSettings> {
+        const { data, error } = await api.GET("/api/v1/workspaces/{workspaceId}/connection", {
+          params: { path }, cache: "no-store", signal,
+        });
+        if (!data) throw new Error(error?.message ?? "Could not load the connection settings.");
+        return data;
+      },
+      async test(body: ConnectionProfile) {
+        const { data, error } = await api.POST("/api/v1/workspaces/{workspaceId}/connection/test", {
+          params: { path, header }, body,
+        });
+        if (!data) throw new Error(error?.message ?? "Could not test the connection.");
+        return data;
+      },
+      async save(body: ConnectionProfile): Promise<ConnectionSettings> {
+        const { data, error } = await api.PUT("/api/v1/workspaces/{workspaceId}/connection", {
+          params: { path, header }, body,
+        });
+        if (!data) throw new Error(error?.message ?? "Could not save the connection.");
+        return data;
+      },
+    };
+  }
+
+  return { signal: sessionSignal, listDatasets, readDataset, pivotTransport, listReports, readReport, saveReport, connectionSetup };
 }
 
 export async function endSession(csrfToken: string): Promise<void> {

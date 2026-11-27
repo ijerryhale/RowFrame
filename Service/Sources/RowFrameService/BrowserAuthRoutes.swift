@@ -13,12 +13,15 @@ struct BrowserAuthRoutes: Sendable {
     let providers: [FixtureWorkspace: DevelopmentOIDC]
     private let sessions: BrowserSessions
     private let pivots: PivotRoutes
+    private let connectionSetup: MySQLConnectionSetup
     private let sessionLifetime: Int
 
     init(providers: [FixtureWorkspace: DevelopmentOIDC], sessionLifetime: Int, rowPolicy: FixtureRowPolicy) {
-        let pivots = PivotRoutes(rowPolicy: rowPolicy)
+        let profiles = WorkspaceMySQLProfiles()
+        let pivots = PivotRoutes(rowPolicy: rowPolicy, profiles: profiles)
         self.providers = providers
         self.pivots = pivots
+        connectionSetup = MySQLConnectionSetup(profiles: profiles)
         self.sessionLifetime = sessionLifetime
         sessions = BrowserSessions(jobs: pivots.jobs, lifetime: sessionLifetime)
     }
@@ -39,6 +42,7 @@ struct BrowserAuthRoutes: Sendable {
         FixtureWorkspace.register(on: signedIn)
         pivots.register(on: signedIn)
         ReportRoutes(pivots: pivots).register(on: signedIn)
+        connectionSetup.register(on: signedIn)
         signedIn.grouped(RequireCSRF()).post("session", "sign-out") { request -> Response in
             let session = try request.auth.require(BrowserSession.self)
             await sessions.endSession(id: session.id)
@@ -135,11 +139,13 @@ private struct SessionStatus: Content {
     let user: User?
     let workspace: WorkspaceSummary?
     let csrfToken: String?
+    let canManageConnection: Bool?
 
     init(session: BrowserSession?, access: WorkspaceAccess?) {
         status = session == nil ? "signedOut" : "signedIn"
         user = access.map { User(id: $0.identity.subject, displayName: $0.account.displayName, issuer: $0.identity.issuer) }
         workspace = access?.workspace.summary
         csrfToken = session?.csrfToken
+        canManageConnection = access?.canManageConnection
     }
 }

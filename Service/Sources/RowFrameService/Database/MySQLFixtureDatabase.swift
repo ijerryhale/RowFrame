@@ -14,7 +14,7 @@ struct MySQLFixtureReading: Encodable, Sendable {
     let tlsCipher: String
 }
 
-struct MySQLConnectionReading: Codable, Sendable {
+struct MySQLConnectionReading: Content {
     let tlsVersion: String
     let tlsCipher: String
 }

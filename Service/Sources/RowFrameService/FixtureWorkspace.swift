@@ -2,6 +2,8 @@ import RowFrameCore
 import Vapor
 
 enum FixtureAccount: String, Sendable {
+    case developmentAdmin = "fixture-admin"
+    case testAdmin = "fixture-test-admin"
     case analyst = "fixture-analyst"
     case restricted = "fixture-restricted"
     case peer = "fixture-peer"
@@ -10,6 +12,8 @@ enum FixtureAccount: String, Sendable {
 
     var displayName: String {
         switch self {
+        case .developmentAdmin: "Fixture Development administrator"
+        case .testAdmin: "Fixture Test administrator"
         case .analyst: "Fixture analyst"
         case .restricted: "Fixture restricted analyst"
         case .peer: "Fixture peer analyst"
@@ -20,11 +24,11 @@ enum FixtureAccount: String, Sendable {
 }
 
 enum FixtureRole: String, Codable, Sendable {
-    case broadAnalyst, restrictedAnalyst, viewer
+    case administrator, broadAnalyst, restrictedAnalyst, viewer
 
     var datasets: [DatasetDefinition] {
         switch self {
-        case .broadAnalyst: [FixtureWorkspace.dataset]
+        case .administrator, .broadAnalyst: [FixtureWorkspace.dataset]
         case .restrictedAnalyst: [FixtureWorkspace.restrictedDataset]
         case .viewer: []
         }
@@ -38,6 +42,7 @@ struct WorkspaceAccess: Authenticatable, Sendable {
     let role: FixtureRole
 
     var datasets: [DatasetDefinition] { role.datasets }
+    var canManageConnection: Bool { role == .administrator }
 
     func dataset(_ id: String?) throws -> DatasetDefinition {
         guard !datasets.isEmpty else {
@@ -72,6 +77,7 @@ enum FixtureWorkspace: String, CaseIterable, Sendable {
         guard identity.issuer == provider.issuer, let account = FixtureAccount(rawValue: identity.subject) else { return nil }
         let role: FixtureRole
         switch (self, account) {
+        case (.development, .developmentAdmin), (.test, .testAdmin): role = .administrator
         case (_, .analyst), (.development, .peer): role = .broadAnalyst
         case (.development, .restricted): role = .restrictedAnalyst
         case (.development, .viewer): role = .viewer

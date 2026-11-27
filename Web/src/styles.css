@@ -81,7 +81,8 @@ h1 {
 
 .sign-in,
 .workspace-header button,
-.report-actions button {
+.report-actions button,
+.connection-actions button {
   display: inline-block;
   padding: 0.55rem 1rem;
   border: 1px solid #065b79;
@@ -105,7 +106,8 @@ h1 {
 }
 
 .workspace-header button,
-.cancel-pivot {
+.cancel-pivot,
+.connection-actions button {
   background: #fff;
   color: #065b79;
 }
@@ -116,7 +118,8 @@ h1 {
 
 .dataset-picker,
 .report-builder,
-.pivot-results {
+.pivot-results,
+.connection-setup {
   margin-top: 1.5rem;
   padding-top: 1.25rem;
   border-top: 1px solid #ccd9e0;
@@ -125,6 +128,7 @@ h1 {
 .sign-in-form label,
 .dataset-picker label,
 .save-report label,
+.connection-fields label,
 .placement legend {
   font-weight: 650;
 }
@@ -145,7 +149,9 @@ h1 {
 }
 
 select,
-.save-report input {
+.save-report input,
+.connection-fields input,
+.connection-fields textarea {
   min-height: 2.5rem;
   padding: 0.4rem 0.65rem;
   border: 1px solid #859cac;
@@ -153,6 +159,65 @@ select,
   background: #fff;
   color: inherit;
   font: inherit;
+}
+
+.connection-setup h3 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.connection-form {
+  max-width: 44rem;
+  margin-top: 1rem;
+}
+
+.connection-form fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.connection-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem 1rem;
+}
+
+.connection-fields label {
+  display: grid;
+  gap: 0.35rem;
+  align-content: start;
+}
+
+.connection-fields .connection-wide {
+  grid-column: 1 / -1;
+}
+
+.connection-fields textarea {
+  resize: vertical;
+}
+
+.connection-fields small {
+  color: #475b6e;
+  font-weight: 400;
+}
+
+.connection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block: 1rem 0.5rem;
+}
+
+.connection-actions .connection-save {
+  background: #065b79;
+  color: #fff;
+}
+
+.connection-actions button:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .save-report {
@@ -382,6 +447,7 @@ select:disabled,
 
 @media (max-width: 40rem) {
   .placements,
+  .connection-fields,
   .report-pickers,
   .save-report-fields {
     grid-template-columns: 1fr;

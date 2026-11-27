@@ -2,7 +2,7 @@ import Foundation
 import NIOCore
 import Vapor
 
-struct MySQLConnectionProfile: Codable, Sendable {
+struct MySQLConnectionProfile: Content, Equatable {
     let name: String
     let host: String
     let port: Int
@@ -11,9 +11,13 @@ struct MySQLConnectionProfile: Codable, Sendable {
     let secretRef: String
     let allowedSchemas: [String]
     let allowedViews: [MySQLCatalogView]
+
+    var selection: MySQLProfileSelection {
+        .init(host: host.lowercased(), port: port, tlsTrust: tlsTrust, secretRef: secretRef)
+    }
 }
 
-struct MySQLCatalogView: Codable, Sendable {
+struct MySQLCatalogView: Codable, Equatable, Sendable {
     let schema: String
     let view: String
 
@@ -26,11 +30,19 @@ struct MySQLCatalogView: Codable, Sendable {
     }
 }
 
+struct MySQLProfileSelection: Content, Hashable {
+    let host: String
+    let port: Int
+    let tlsTrust: String
+    let secretRef: String
+}
+
 enum MySQLProfileError: String, Error, CustomStringConvertible {
     case invalidProfile = "invalid_profile"
     case profileStorageUnavailable = "profile_storage_unavailable"
     case networkPolicyUnavailable = "network_policy_unavailable"
     case targetNotAllowed = "target_not_allowed"
+    case selectionNotAllowed = "profile_selection_not_allowed"
     case sourceNotAllowed = "source_not_allowed"
     case credentialsUnavailable = "credentials_unavailable"
     case trustUnavailable = "trust_unavailable"
@@ -42,30 +54,36 @@ enum MySQLProfileError: String, Error, CustomStringConvertible {
     static let queryUnavailable = APIProblem(.serviceUnavailable, code: "database_unavailable",
                                              message: "The workspace MySQL connection is unavailable.")
 
-    var description: String {
-        let message: String
+    var description: String { "\(rawValue): \(message)" }
+
+    var message: String {
         switch self {
-        case .invalidProfile: message = "Check the connection profile settings."
-        case .profileStorageUnavailable: message = "The workspace profile could not be read or saved."
-        case .networkPolicyUnavailable: message = "The operator's database network policy could not be read."
-        case .targetNotAllowed: message = "The MySQL host and port are outside the approved network policy."
-        case .sourceNotAllowed: message = "Approve the fixture catalog view in the connection profile."
-        case .credentialsUnavailable: message = "Check the server-side reporting credential reference."
-        case .trustUnavailable: message = "Check the server-side MySQL CA reference."
-        case .tlsVerificationFailed: message = "Verify the MySQL certificate chain and hostname."
-        case .connectionTimedOut: message = "MySQL did not respond within the connection test limit."
-        case .connectionFailed: message = "Check that MySQL is reachable and accepts the reporting credentials."
-        case .sourceUnavailable: message = "Check the catalog view and its read grants."
+        case .invalidProfile: "Check the connection profile settings."
+        case .profileStorageUnavailable: "The workspace profile could not be read or saved."
+        case .networkPolicyUnavailable: "The operator's database network policy could not be read."
+        case .targetNotAllowed: "The MySQL host and port are outside the approved network policy."
+        case .selectionNotAllowed: "Choose a credential and TLS trust combination approved for this workspace and endpoint."
+        case .sourceNotAllowed: "Approve the fixture catalog view in the connection profile."
+        case .credentialsUnavailable: "Check the server-side reporting credential reference."
+        case .trustUnavailable: "Check the server-side MySQL CA reference."
+        case .tlsVerificationFailed: "Verify the MySQL certificate chain and hostname."
+        case .connectionTimedOut: "MySQL did not respond within the connection test limit."
+        case .connectionFailed: "Check that MySQL is reachable and accepts the reporting credentials."
+        case .sourceUnavailable: "Check the catalog view and its read grants."
         }
-        return "\(rawValue): \(message)"
     }
 }
 
 struct MySQLNetworkPolicy: Sendable {
     struct Target: Decodable {
+        struct References: Decodable {
+            let tlsTrust: String
+            let secretRef: String
+        }
         let host: String
         let port: Int
         let address: String
+        let workspaceProfiles: [String: [References]]?
     }
 
     let file: String?
@@ -73,18 +91,7 @@ struct MySQLNetworkPolicy: Sendable {
     let fixturePort: Int
 
     func address(for profile: MySQLConnectionProfile) throws -> SocketAddress {
-        let targets: [Target]
-        if let file {
-            let url = URL(fileURLWithPath: file)
-            guard let configured = try? readMySQLSettings([Target].self, from: url) else {
-                throw MySQLProfileError.networkPolicyUnavailable
-            }
-            targets = configured
-        } else {
-            let address = fixtureHost.lowercased() == "localhost" ? "127.0.0.1" : fixtureHost
-            targets = [Target(host: fixtureHost, port: fixturePort, address: address)]
-        }
-        let matching = targets.filter { $0.port == profile.port && $0.host.lowercased() == profile.host.lowercased() }
+        let matching = try targets().filter { $0.port == profile.port && $0.host.lowercased() == profile.host.lowercased() }
         guard matching.count == 1, let target = matching.first,
               let address = try? SocketAddress(ipAddress: target.address, port: target.port) else {
             throw MySQLProfileError.targetNotAllowed
@@ -94,6 +101,26 @@ struct MySQLNetworkPolicy: Sendable {
             throw MySQLProfileError.targetNotAllowed
         }
         return address
+    }
+
+    func setupSelections(for workspace: FixtureWorkspace) throws -> [MySQLProfileSelection] {
+        try targets().flatMap { target in
+            (target.workspaceProfiles?[workspace.rawValue] ?? []).map {
+                MySQLProfileSelection(host: target.host.lowercased(), port: target.port, tlsTrust: $0.tlsTrust, secretRef: $0.secretRef)
+            }
+        }
+    }
+
+    private func targets() throws -> [Target] {
+        if let file {
+            let url = URL(fileURLWithPath: file)
+            guard let configured = try? readMySQLSettings([Target].self, from: url) else {
+                throw MySQLProfileError.networkPolicyUnavailable
+            }
+            return configured
+        }
+        let address = fixtureHost.lowercased() == "localhost" ? "127.0.0.1" : fixtureHost
+        return [Target(host: fixtureHost, port: fixturePort, address: address, workspaceProfiles: nil)]
     }
 }
 

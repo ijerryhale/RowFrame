@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { Dataset, DatasetSummary, ReportApi, ReportSummary, SavedReport } from "../api/client";
+import type { Dataset, DatasetSummary, ReportSummary, SavedReport, WorkspaceApi } from "../api/client";
 import { createPivotRunner, PivotRequestError } from "./pivotRun";
 import { PivotTable } from "./PivotTable";
 import { canRestoreDraft, clearSessionDraft, readSessionDraft, writeSessionDraft, type SessionDraft } from "./sessionDraft";
@@ -234,7 +234,7 @@ function ReportBuilder({ dataset, editor, runner, grid, disabled, onEdit, onRefr
 
 function SelectedDataset({ id, api, recoveredDataset, ...builder }: Omit<Parameters<typeof ReportBuilder>[0], "dataset"> & {
   id: string;
-  api: ReportApi;
+  api: WorkspaceApi;
   recoveredDataset?: Dataset;
 }) {
   const [state, setState] = useState<Resource<Dataset>>({ status: "loading" });
@@ -259,7 +259,11 @@ function SelectedDataset({ id, api, recoveredDataset, ...builder }: Omit<Paramet
   return <ReportBuilder key={builder.editor.openedId} dataset={state.value} {...builder} />;
 }
 
-export function ReportWorkspace({ api, draftScope }: { api: ReportApi; draftScope: string }) {
+export function ReportWorkspace({ api, draftScope, connectionRevision }: {
+  api: WorkspaceApi;
+  draftScope: string;
+  connectionRevision: number;
+}) {
   const [catalog, setCatalog] = useState<Resource<DatasetSummary[]>>({ status: "loading" });
   const [reports, setReports] = useState<Resource<ReportSummary[]>>({ status: "loading" });
   const [editor, setEditor] = useState<Editor>();
@@ -273,6 +277,9 @@ export function ReportWorkspace({ api, draftScope }: { api: ReportApi; draftScop
     if (!api.signal.aborted) setGrid(value);
   }));
 
+  useEffect(() => {
+    if (connectionRevision > 0) runner.clear();
+  }, [connectionRevision, runner]);
   useEffect(() => () => {
     runner.dispose();
     openRequest.current?.abort();

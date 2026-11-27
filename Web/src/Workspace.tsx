@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { createReportApi, endSession, listWorkspaces, readSession, type ReportApi, type Session, type WorkspaceSummary } from "./api/client";
+import { createWorkspaceApi, endSession, listWorkspaces, readSession, type Session, type WorkspaceApi, type WorkspaceSummary } from "./api/client";
+import { ConnectionSetup } from "./ConnectionSetup";
 import { ReportWorkspace } from "./reports/ReportWorkspace";
 import { clearSessionDraft, sessionDraftScope } from "./reports/sessionDraft";
 
@@ -85,7 +86,9 @@ function ActiveWorkspace({ session, onSessionLost }: {
   session: SignedIn;
   onSessionLost: (token: string, current?: Session) => void;
 }) {
-  const [connection, setConnection] = useState<{ api: ReportApi; stop: () => void }>();
+  const [connection, setConnection] = useState<{ api: WorkspaceApi; stop: () => void }>();
+  const [showConnection, setShowConnection] = useState(false);
+  const [connectionRevision, setConnectionRevision] = useState(0);
   const [switching, setSwitching] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [leaveError, setLeaveError] = useState<string>();
@@ -103,7 +106,7 @@ function ActiveWorkspace({ session, onSessionLost }: {
         if (current.status === "signedOut" || current.csrfToken !== csrfToken) lost(current);
       }, () => { /* A failed connection is handled when the next request runs. */ });
     }
-    setConnection({ api: createReportApi(csrfToken, controller.signal, lost), stop: () => controller.abort() });
+    setConnection({ api: createWorkspaceApi(csrfToken, controller.signal, lost), stop: () => controller.abort() });
     window.addEventListener("focus", recheck);
     window.addEventListener("pageshow", recheck);
     return () => {
@@ -141,6 +144,12 @@ function ActiveWorkspace({ session, onSessionLost }: {
           <p className="status">{environmentLabels[workspace.environment]} · Signed in as {session.user.displayName}</p>
         </div>
         <div className="workspace-actions">
+          {session.canManageConnection && (
+            <button type="button" disabled={leaving} aria-expanded={showConnection}
+              onClick={() => setShowConnection(!showConnection)}>
+              {showConnection ? "Back to reports" : "Connection setup"}
+            </button>
+          )}
           <button type="button" disabled={leaving} aria-expanded={switching} onClick={() => {
             setLeaveError(undefined);
             setSwitching(!switching);
@@ -153,9 +162,17 @@ function ActiveWorkspace({ session, onSessionLost }: {
       {switching && <WorkspacePicker exclude={workspace.id} disabled={leaving} onSwitch={(id) => void leave(id)} />}
       {leaving && <p role="status">Ending this session…</p>}
       {leaveError && <p role="alert">{leaveError}</p>}
-      <div inert={leaving}>
-        {connection && <ReportWorkspace api={connection.api} draftScope={sessionDraftScope(session)} />}
-      </div>
+      {connection && (
+        <div inert={leaving}>
+          {showConnection && (
+            <ConnectionSetup api={connection.api} workspaceId={workspace.id}
+              onSaved={() => setConnectionRevision((revision) => revision + 1)} />
+          )}
+          <div hidden={showConnection}>
+            <ReportWorkspace api={connection.api} draftScope={sessionDraftScope(session)} connectionRevision={connectionRevision} />
+          </div>
+        </div>
+      )}
     </section>
   );
 }
