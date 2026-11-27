@@ -7,21 +7,32 @@ import Vapor
 enum RowFrameService {
     static func main() async throws {
         var environment = try Environment.detect()
-        try LoggingSystem.bootstrap(from: &environment)
-        let app = try await Application.make(environment)
+        let logLevel = try Logger.Level.detect(from: &environment)
         let verificationCommand = "verify-mysql"
-        let verifiesMySQL = environment.commandInput.arguments.first == verificationCommand
+        let profileCommand = "configure-mysql-profile"
+        let isMySQLCommand = [verificationCommand, profileCommand].contains(environment.commandInput.arguments.first ?? "")
+        if isMySQLCommand {
+            LoggingSystem.bootstrap { label in
+                var logger = StreamLogHandler.standardError(label: label)
+                logger.logLevel = logLevel
+                return logger
+            }
+        } else {
+            LoggingSystem.bootstrap(console: Terminal(), level: logLevel)
+        }
+        let app = try await Application.make(environment)
         app.asyncCommands.use(VerifyMySQLCommand(), as: verificationCommand)
+        app.asyncCommands.use(ConfigureMySQLProfileCommand(), as: profileCommand)
 
         do {
-            if !verifiesMySQL {
+            if !isMySQLCommand {
                 try configure(app)
             }
             try await app.execute()
         } catch {
-            app.logger.report(error: error)
+            if !isMySQLCommand { app.logger.report(error: error) }
             try? await app.asyncShutdown()
-            if verifiesMySQL { exit(EXIT_FAILURE) }
+            if isMySQLCommand { exit(EXIT_FAILURE) }
             throw error
         }
         try await app.asyncShutdown()

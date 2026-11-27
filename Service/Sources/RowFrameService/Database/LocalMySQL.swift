@@ -6,6 +6,8 @@ import Vapor
 
 struct LocalMySQL: Sendable {
     private let configuration: MySQLConfiguration
+    // The driver's packet traces can include credentials or query data. Log only sanitized outcomes at the caller.
+    private static let driverLogger = Logger(label: "RowFrame.MySQL", factory: { _ in SwiftLogNoOpLogHandler() })
 
     init(username: String, database: String, passwordKey: String, defaultPasswordPath: String) throws {
         let host = Environment.get("ROWFRAME_MYSQL_HOST") ?? "127.0.0.1"
@@ -14,46 +16,47 @@ struct LocalMySQL: Sendable {
             throw StartupError("ROWFRAME_MYSQL_PORT must be a valid TCP port.")
         }
         let passwordPath = Environment.get(passwordKey) ?? defaultPasswordPath
-        let password = try String(contentsOfFile: passwordPath, encoding: .utf8).trimmingCharacters(in: .newlines)
-        guard !password.isEmpty else { throw StartupError("The MySQL password file for \(username) is empty.") }
-
         let caPath = Environment.get("ROWFRAME_MYSQL_CA") ?? ".mysql/tls/ca.pem"
-        let anchors = try NIOSSLCertificate.fromPEMFile(caPath)
-        guard !anchors.isEmpty else { throw StartupError("The MySQL CA file contains no certificates.") }
-        var tls = TLSConfiguration.makeClientConfiguration()
-        tls.minimumTLSVersion = .tlsv12
-        tls.certificateVerification = .fullVerification
-        tls.trustRoots = .certificates(anchors)
-        configuration = MySQLConfiguration(
+        try self.init(host: host, port: Int(port), username: username, database: database,
+                      password: Self.password(from: passwordPath), tls: Self.verifiedTLS(caPath: caPath))
+    }
+
+    init(host: String, port: Int, username: String, database: String, password: String, tls: TLSConfiguration,
+         address: SocketAddress? = nil) {
+        var configuration = MySQLConfiguration(
             hostname: host,
-            port: Int(port),
+            port: port,
             username: username,
             password: password,
             database: database,
             tlsConfiguration: tls
         )
+        if let address { configuration.address = { address } }
+        self.configuration = configuration
     }
 
-    func open(on loop: any EventLoop, logger: Logger) async throws -> MySQLConnection {
-        try await loop.flatSubmit {
-            let completed = NIOLoopBoundBox(false, eventLoop: loop)
-            let result = loop.makePromise(of: MySQLConnection.self)
-            let timeout = loop.scheduleTask(in: .seconds(2)) {
-                completed.value = true
-                result.fail(MySQLReadFailure.timedOut)
-            }
-            MySQLConnectionSource(configuration: configuration).makeConnection(logger: logger, on: loop).whenComplete { outcome in
-                if completed.value {
-                    if case .success(let lateConnection) = outcome {
-                        lateConnection.close().whenComplete { _ in }
-                    }
-                    return
-                }
-                completed.value = true
-                timeout.cancel()
-                result.completeWith(outcome)
-            }
-            return result.futureResult
-        }.get()
+    static func password(from path: String) throws -> String {
+        let password = try String(contentsOfFile: path, encoding: .utf8).trimmingCharacters(in: .newlines)
+        guard !password.isEmpty else { throw MySQLProfileError.credentialsUnavailable }
+        return password
+    }
+
+    static func verifiedTLS(caPath: String) throws -> TLSConfiguration {
+        let anchors = try NIOSSLCertificate.fromPEMFile(caPath)
+        guard !anchors.isEmpty else { throw MySQLProfileError.trustUnavailable }
+        var tls = TLSConfiguration.makeClientConfiguration()
+        tls.minimumTLSVersion = .tlsv12
+        tls.certificateVerification = .fullVerification
+        tls.trustRoots = .certificates(anchors)
+        return tls
+    }
+
+    func open(on loop: any EventLoop) async throws -> MySQLConnection {
+        do {
+            return try await MySQLConnectionSource(configuration: configuration)
+                .makeConnection(logger: Self.driverLogger, on: loop).get()
+        } catch ChannelError.connectTimeout {
+            throw MySQLReadFailure.timedOut
+        }
     }
 }

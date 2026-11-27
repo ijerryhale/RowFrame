@@ -12,6 +12,7 @@ query_password=${ROWFRAME_MYSQL_QUERY_PASSWORD_FILE:-.mysql/query-password}
 report_password=${ROWFRAME_MYSQL_REPORT_PASSWORD_FILE:-.mysql/report-password}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+export ROWFRAME_MYSQL_PROFILE_DIR="$work/default-profiles"
 
 write_client_config() {
     local password
@@ -63,7 +64,7 @@ if ROWFRAME_MYSQL_CA="$work/untrusted.pem" "$verifier" verify-mysql > "$work/tru
     printf 'The connector accepted an unrelated CA.\n' >&2
     exit 1
 fi
-if ! grep -Eq 'CERTIFICATE_VERIFY_FAILED|certificate verify failed' "$work/trust.log"; then
+if ! grep -q 'tls_verification_failed' "$work/trust.log"; then
     cat "$work/trust.log" >&2
     exit 1
 fi

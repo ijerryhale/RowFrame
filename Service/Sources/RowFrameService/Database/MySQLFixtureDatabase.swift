@@ -1,6 +1,7 @@
 import Foundation
 import MySQLKit
 import NIOCore
+import NIOSSL
 import Vapor
 
 struct MySQLFixtureReading: Encodable, Sendable {
@@ -13,48 +14,85 @@ struct MySQLFixtureReading: Encodable, Sendable {
     let tlsCipher: String
 }
 
+struct MySQLConnectionReading: Codable, Sendable {
+    let tlsVersion: String
+    let tlsCipher: String
+}
+
 struct MySQLFixtureDatabase: Sendable {
-    private let mysql: LocalMySQL
+    let mysql: LocalMySQL
+    let source: MySQLCatalogView
 
-    init() throws {
-        mysql = try LocalMySQL(
-            username: "rowframe_query", database: "rowframe_fixture",
-            passwordKey: "ROWFRAME_MYSQL_QUERY_PASSWORD_FILE", defaultPasswordPath: ".mysql/query-password"
-        )
-    }
-
-    func verify(on eventLoop: any EventLoop, logger: Logger) async throws -> MySQLFixtureReading {
-        let connection = try await mysql.open(on: eventLoop, logger: logger)
-        do {
-            let reading = try await readFixture(using: connection)
-            try await connection.close().get()
-            return reading
-        } catch {
-            _ = try? await connection.close().get()
-            throw error
+    func test(on eventLoop: any EventLoop) async throws -> MySQLConnectionReading {
+        try await withProbeConnection(on: eventLoop) { connection in
+            let tls = try await tlsStatus(using: connection)
+            _ = try await connection.query("""
+                SELECT /*+ MAX_EXECUTION_TIME(2000) */ order_line_id, region_id, region_label, channel_id, channel_label, line_amount
+                FROM \(source.sql) LIMIT 1
+                """).get()
+            return tls
         }
     }
 
-    private func readFixture(using connection: MySQLConnection) async throws -> MySQLFixtureReading {
+    func verify(on eventLoop: any EventLoop) async throws -> MySQLFixtureReading {
+        try await withProbeConnection(on: eventLoop, readFixture(using:))
+    }
+
+    private func withProbeConnection<T>(on eventLoop: any EventLoop, _ run: (MySQLConnection) async throws -> T) async throws -> T {
+        let connection: MySQLConnection
+        do {
+            connection = try await mysql.open(on: eventLoop)
+        } catch MySQLReadFailure.timedOut {
+            throw MySQLProfileError.connectionTimedOut
+        } catch MySQLError.secureConnectionRequired {
+            throw MySQLProfileError.tlsVerificationFailed
+        } catch let error where error is NIOSSLError || error is NIOSSLExtraError {
+            throw MySQLProfileError.tlsVerificationFailed
+        } catch {
+            throw MySQLProfileError.connectionFailed
+        }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(2))
+        let timeout = eventLoop.scheduleTask(in: .seconds(2)) { connection.close().whenComplete { _ in } }
+        defer { timeout.cancel() }
+        do {
+            _ = try await connection.simpleQuery("SET SESSION max_execution_time = 2000, SESSION lock_wait_timeout = 2").get()
+            let reading = try await run(connection)
+            guard clock.now < deadline else { throw MySQLProfileError.connectionTimedOut }
+            _ = try? await connection.close().get()
+            return reading
+        } catch {
+            _ = try? await connection.close().get()
+            if clock.now >= deadline { throw MySQLProfileError.connectionTimedOut }
+            if let error = error as? MySQLProfileError { throw error }
+            throw MySQLProfileError.sourceUnavailable
+        }
+    }
+
+    private func tlsStatus(using connection: MySQLConnection) async throws -> MySQLConnectionReading {
         let status = try await connection.simpleQuery("""
             SHOW SESSION STATUS WHERE Variable_name IN ('Ssl_version', 'Ssl_cipher')
             """).get()
         guard let version = statusValue("Ssl_version", in: status),
               let cipher = statusValue("Ssl_cipher", in: status) else {
-            throw StartupError("MySQL did not report an active TLS session.")
+            throw MySQLProfileError.tlsVerificationFailed
         }
+        return MySQLConnectionReading(tlsVersion: version, tlsCipher: cipher)
+    }
 
+    private func readFixture(using connection: MySQLConnection) async throws -> MySQLFixtureReading {
+        let tls = try await tlsStatus(using: connection)
         let totals = try await connection.query("""
             SELECT /*+ MAX_EXECUTION_TIME(2000) */ region_id, channel_id,
                    SUM(line_amount) AS sum_line_amount, COUNT(*) AS row_count
-            FROM rowframe_fixture.approved_order_lines
+            FROM \(source.sql)
             WHERE region_id = ? AND channel_id = ?
             GROUP BY region_id, channel_id
             LIMIT 1
             """, [.init(int: 9_007_199_254_740_993), .init(int: 12)]).get()
         let exact = try await connection.query("""
             SELECT /*+ MAX_EXECUTION_TIME(2000) */ line_amount
-            FROM rowframe_fixture.approved_order_lines
+            FROM \(source.sql)
             WHERE order_line_id = ?
             LIMIT 1
             """, [.init(int: 3)]).get()
@@ -68,8 +106,8 @@ struct MySQLFixtureDatabase: Sendable {
             sumLineAmount: total.exactDecimal("sum_line_amount"),
             rowCount: total.exactUnsigned("row_count"),
             exactLineAmount: line.exactDecimal("line_amount"),
-            tlsVersion: version,
-            tlsCipher: cipher
+            tlsVersion: tls.tlsVersion,
+            tlsCipher: tls.tlsCipher
         )
     }
 
@@ -92,7 +130,7 @@ struct MySQLFixtureDatabase: Sendable {
         _ sql: String, binds: [MySQLData], on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl
     ) async throws -> [MySQLRow] {
         try await control.check()
-        let connection = try await mysql.open(on: eventLoop, logger: logger)
+        let connection = try await mysql.open(on: eventLoop)
         do {
             let ids = try await connection.simpleQuery("SELECT CONNECTION_ID() AS connection_id").get()
             guard let id = ids.first?.column("connection_id")?.uint64 else { throw MySQLReadFailure.invalidPlan }
@@ -118,7 +156,7 @@ struct MySQLFixtureDatabase: Sendable {
         // Keep the connection open until MySQLNIO handles the interruption and closes its prepared statement.
         // The ID comes only from CONNECTION_ID() on the live work connection.
         do {
-            let control = try await mysql.open(on: work.eventLoop, logger: logger)
+            let control = try await mysql.open(on: work.eventLoop)
             let timeout = control.eventLoop.scheduleTask(in: .seconds(1)) { control.close().whenComplete { _ in } }
             if !work.isClosed {
                 do {

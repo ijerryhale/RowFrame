@@ -148,6 +148,74 @@ Use `ROWFRAME_MYSQL_HOST` and `ROWFRAME_MYSQL_PORT` to override
 `ROWFRAME_MYSQL_QUERY_PASSWORD_FILE` to select a different query password file.
 Use `ROWFRAME_MYSQL_REPORT_PASSWORD_FILE` to override `.mysql/report-password`.
 
+### Workspace connection profiles
+
+Test a profile with the server operator command. Add `--save` to activate it
+after the test succeeds. Use `fixture` for Development or `fixture-test` for
+Test. Each workspace starts with the local fixture connection above. Saved
+profiles are loaded from `.mysql/profiles` by default. Set
+`ROWFRAME_MYSQL_PROFILE_DIR` to share a private operator-managed directory with
+the running service. An activated profile takes effect on the next query.
+
+```sh
+swift run --package-path Service --skip-build RowFrameService configure-mysql-profile fixture-test /path/to/profile.json
+swift run --package-path Service --skip-build RowFrameService configure-mysql-profile fixture-test /path/to/profile.json --save
+```
+
+```json
+{
+  "name": "Test fixture",
+  "host": "127.0.0.1",
+  "port": 3306,
+  "database": "rowframe_fixture",
+  "tlsTrust": "fixture-ca",
+  "secretRef": "fixture-reporting",
+  "allowedSchemas": [],
+  "allowedViews": [{"schema": "rowframe_fixture", "view": "approved_order_lines"}]
+}
+```
+
+The Order lines catalog reads `approved_order_lines` in the profile database.
+Approve that view explicitly or include its schema in `allowedSchemas`. Grant
+the reporting account `SELECT` on approved sources only. Saved reports use the
+separate account configured for `rowframe_reports.saved_reports`.
+
+The default references resolve to the local MySQL CA and query password file
+configured above. To define other references, point
+`ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE` at a private operator-owned JSON file.
+
+```json
+{
+  "secrets": {
+    "analytics-reader": {"username": "analytics_reader", "passwordFile": "/private/mysql/reader-password"}
+  },
+  "trust": {"analytics-ca": "/private/mysql/analytics-ca.pem"}
+}
+```
+
+The default network policy allows the configured local fixture host and port
+with a numeric IP or `localhost`. To allow other endpoints or use a DNS name,
+point `ROWFRAME_MYSQL_NETWORK_POLICY_FILE` at an operator-owned JSON list of
+approved host, port, and IP triples. The connector opens the pinned IP and
+requires the certificate's subject alternative names to cover the profile host.
+
+```json
+[
+  {"host": "127.0.0.1", "port": 3306, "address": "127.0.0.1"},
+  {"host": "analytics.example", "port": 3306, "address": "192.0.2.10"}
+]
+```
+
+To run `node Database/check-connection-profiles.mjs`, start a disposable HTTPS
+fixture with an empty profile directory and the private administrator option
+file described below. In the network policy, pin `127.0.0.1`, `localhost`, and
+`wrong-name.example` to the fixture IP and port. In the resource file, map
+`rf13-reporting` to the query account, `rf13-trusted` to the fixture CA, and
+`rf13-untrusted` to a separate CA. Grant the query account `SELECT` on
+`rowframe_fixture_test.approved_order_lines`, a fixture view containing only the
+East region (ID `9007199254740995`). The check activates a Test profile and
+cleans up its profile and report.
+
 ## v1 API contract
 
 The [OpenAPI document](Service/Sources/RowFrameService/Resources/openapi.yaml)

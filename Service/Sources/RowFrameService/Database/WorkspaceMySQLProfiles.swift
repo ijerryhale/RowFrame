@@ -1,0 +1,140 @@
+import Crypto
+import Foundation
+import NIOCore
+import Vapor
+
+struct WorkspaceMySQLSource: Sendable {
+    let profile: MySQLConnectionProfile
+    let view: MySQLCatalogView
+    let address: SocketAddress
+    let revision: String
+}
+
+struct WorkspaceMySQLProfiles: Sendable {
+    private struct ReportingSecret: Decodable {
+        let username: String
+        let passwordFile: String
+    }
+
+    private struct Resources: Decodable {
+        let secrets: [String: ReportingSecret]
+        let trust: [String: String]
+    }
+
+    private let directory: URL
+    private let fixtureHost: String
+    private let fixturePort: Int
+    private let network: MySQLNetworkPolicy
+    private let resourcesFile: String?
+
+    init() {
+        let host = Environment.get("ROWFRAME_MYSQL_HOST") ?? "127.0.0.1"
+        let port = Int(Environment.get("ROWFRAME_MYSQL_PORT") ?? "3306") ?? 0
+        directory = URL(fileURLWithPath: Environment.get("ROWFRAME_MYSQL_PROFILE_DIR") ?? ".mysql/profiles", isDirectory: true)
+        fixtureHost = host
+        fixturePort = port
+        network = .init(file: Environment.get("ROWFRAME_MYSQL_NETWORK_POLICY_FILE"), fixtureHost: host, fixturePort: port)
+        resourcesFile = Environment.get("ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE")
+    }
+
+    func activeProfile(for workspace: FixtureWorkspace) throws -> MySQLConnectionProfile {
+        do {
+            return try readMySQLSettings(MySQLConnectionProfile.self, from: profileURL(workspace))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return MySQLConnectionProfile(name: "\(workspace.summary.label) MySQL", host: fixtureHost, port: fixturePort,
+                database: "rowframe_fixture", tlsTrust: "fixture-ca", secretRef: "fixture-reporting", allowedSchemas: [],
+                allowedViews: [.init(schema: "rowframe_fixture", view: "approved_order_lines")])
+        } catch {
+            throw MySQLProfileError.profileStorageUnavailable
+        }
+    }
+
+    func source(for workspace: FixtureWorkspace, dataset: String) throws -> WorkspaceMySQLSource {
+        try source(for: activeProfile(for: workspace), dataset: dataset)
+    }
+
+    private func source(for profile: MySQLConnectionProfile, dataset: String) throws -> WorkspaceMySQLSource {
+        guard !profile.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, profile.name.utf8.count <= 120,
+              Self.isHost(profile.host), (1 ... 65_535).contains(profile.port),
+              MySQLCatalogView.isIdentifier(profile.database), Self.isReference(profile.tlsTrust), Self.isReference(profile.secretRef),
+              profile.allowedSchemas.allSatisfy(MySQLCatalogView.isIdentifier),
+              profile.allowedViews.allSatisfy({ MySQLCatalogView.isIdentifier($0.schema) && MySQLCatalogView.isIdentifier($0.view) }) else {
+            throw MySQLProfileError.invalidProfile
+        }
+        let view = MySQLCatalogView(schema: profile.database, view: "approved_order_lines")
+        guard dataset == FixtureWorkspace.dataset.id.rawValue,
+              profile.allowedSchemas.contains(view.schema) || profile.allowedViews.contains(where: {
+                  $0.schema == view.schema && $0.view == view.view
+              }) else {
+            throw MySQLProfileError.sourceNotAllowed
+        }
+        let address = try network.address(for: profile)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let revision = Data(SHA256.hash(data: try encoder.encode(profile) + Data(address.description.utf8))).base64EncodedString()
+        return WorkspaceMySQLSource(profile: profile, view: view, address: address, revision: revision)
+    }
+
+    func database(for source: WorkspaceMySQLSource) throws -> MySQLFixtureDatabase {
+        let profile = source.profile
+        let resources = resourcesFile.flatMap { try? readMySQLSettings(Resources.self, from: URL(fileURLWithPath: $0)) }
+        let secret = profile.secretRef == "fixture-reporting"
+            ? ReportingSecret(username: "rowframe_query", passwordFile: Environment.get("ROWFRAME_MYSQL_QUERY_PASSWORD_FILE") ?? ".mysql/query-password")
+            : resources?.secrets[profile.secretRef]
+        guard let secret, !secret.username.isEmpty, secret.username != MySQLReportStore.username,
+              let password = try? LocalMySQL.password(from: secret.passwordFile) else {
+            throw MySQLProfileError.credentialsUnavailable
+        }
+        let caPath = profile.tlsTrust == "fixture-ca"
+            ? (Environment.get("ROWFRAME_MYSQL_CA") ?? ".mysql/tls/ca.pem")
+            : resources?.trust[profile.tlsTrust]
+        guard let caPath, let tls = try? LocalMySQL.verifiedTLS(caPath: caPath) else {
+            throw MySQLProfileError.trustUnavailable
+        }
+        return MySQLFixtureDatabase(
+            mysql: LocalMySQL(host: profile.host, port: profile.port, username: secret.username, database: profile.database,
+                              password: password, tls: tls, address: source.address),
+            source: source.view
+        )
+    }
+
+    func test(_ profile: MySQLConnectionProfile, on loop: any EventLoop) async throws -> MySQLConnectionReading {
+        let source = try source(for: profile, dataset: FixtureWorkspace.dataset.id.rawValue)
+        return try await database(for: source).test(on: loop)
+    }
+
+    func save(_ profile: MySQLConnectionProfile, for workspace: FixtureWorkspace, on loop: any EventLoop) async throws -> MySQLConnectionReading {
+        let reading = try await test(profile, on: loop)
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(profile)
+            guard data.count <= 16_384 else { throw MySQLProfileError.invalidProfile }
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try data.write(to: profileURL(workspace), options: .atomic)
+        } catch let error as MySQLProfileError {
+            throw error
+        } catch {
+            throw MySQLProfileError.profileStorageUnavailable
+        }
+        return reading
+    }
+
+    private func profileURL(_ workspace: FixtureWorkspace) -> URL {
+        directory.appendingPathComponent(workspace.rawValue + ".json", isDirectory: false)
+    }
+
+    private static func isReference(_ value: String) -> Bool {
+        MySQLCatalogView.isIdentifier(value.replacingOccurrences(of: "-", with: "_"))
+    }
+
+    private static func isHost(_ value: String) -> Bool {
+        guard (1 ... 253).contains(value.utf8.count) else { return false }
+        if (try? SocketAddress(ipAddress: value, port: 0)) != nil { return true }
+        return value.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { label in
+            (1 ... 63).contains(label.utf8.count) && label.first != "-" && label.last != "-" && label.utf8.allSatisfy {
+                (48 ... 57).contains($0) || (65 ... 90).contains($0) || (97 ... 122).contains($0) || $0 == 45
+            }
+        }
+    }
+}

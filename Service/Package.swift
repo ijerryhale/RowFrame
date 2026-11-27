@@ -10,7 +10,7 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.34.0"),
         .package(url: "https://github.com/apple/swift-crypto.git", from: "5.2.0"),
         .package(url: "https://github.com/vapor/jwt-kit.git", from: "5.9.1"),
-        .package(url: "https://github.com/vapor/mysql-kit.git", from: "4.10.2"),
+        .package(path: "Vendor/mysql-kit"),
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.81.0"),
     ],
     targets: [

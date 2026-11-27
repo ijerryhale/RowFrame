@@ -1,16 +1,62 @@
 import Vapor
 
 struct VerifyMySQLCommand: AsyncCommand {
-    struct Signature: CommandSignature {}
+    struct Signature: CommandSignature {
+        @Option(name: "workspace", help: "Fixture workspace ID. Defaults to fixture.")
+        var workspace: String?
+    }
 
     let help = "Read the approved MySQL fixture using verified TLS and print exact values as JSON."
 
     func run(using context: CommandContext, signature: Signature) async throws {
         let application = context.application
-        let database = try MySQLFixtureDatabase()
-        let reading = try await database.verify(on: application.eventLoopGroup.next(), logger: application.logger)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        print(String(decoding: try encoder.encode(reading), as: UTF8.self))
+        guard let workspace = FixtureWorkspace(rawValue: signature.workspace ?? FixtureWorkspace.development.rawValue) else {
+            throw StartupError("Choose a known fixture workspace.")
+        }
+        let profiles = WorkspaceMySQLProfiles()
+        let source = try profiles.source(for: workspace, dataset: FixtureWorkspace.dataset.id.rawValue)
+        let reading = try await profiles.database(for: source).verify(on: application.eventLoopGroup.next())
+        try printMySQLReading(reading)
     }
+}
+
+struct ConfigureMySQLProfileCommand: AsyncCommand {
+    struct Signature: CommandSignature {
+        @Argument(name: "workspace", help: "Fixture workspace ID.")
+        var workspace: String
+
+        @Argument(name: "profile", help: "Path to the proposed profile JSON file.")
+        var file: String
+
+        @Flag(name: "save", help: "Activate the profile after a successful connection test.")
+        var save: Bool
+    }
+
+    private struct Receipt: Encodable {
+        let workspace: String
+        let saved: Bool
+        let connection: MySQLConnectionReading
+    }
+
+    let help = "Test a workspace MySQL profile and optionally save it."
+
+    func run(using context: CommandContext, signature: Signature) async throws {
+        guard let workspace = FixtureWorkspace(rawValue: signature.workspace) else {
+            throw StartupError("Choose a known fixture workspace.")
+        }
+        let url = URL(fileURLWithPath: signature.file)
+        guard let profile = try? readMySQLSettings(MySQLConnectionProfile.self, from: url) else {
+            throw MySQLProfileError.invalidProfile
+        }
+        let profiles = WorkspaceMySQLProfiles()
+        let loop = context.application.eventLoopGroup.next()
+        let reading = try await (signature.save ? profiles.save(profile, for: workspace, on: loop) : profiles.test(profile, on: loop))
+        try printMySQLReading(Receipt(workspace: workspace.rawValue, saved: signature.save, connection: reading))
+    }
+}
+
+private func printMySQLReading(_ reading: some Encodable) throws {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    print(String(decoding: try encoder.encode(reading), as: UTF8.self))
 }

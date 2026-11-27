@@ -1,5 +1,5 @@
 {
-  "originHash" : "f999d18bafc1729b3d6c8408cc17be3e721d834ea716ff1da2118aef866cfacb",
+  "originHash" : "12e6f596cfc2d3a2f9cc04d452fd75df8dceab43d0a04e64fff1e9c8faea02d6",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -44,24 +44,6 @@
       "state" : {
         "revision" : "3498e60218e6003894ff95192d756e238c01f44e",
         "version" : "4.7.1"
-      }
-    },
-    {
-      "identity" : "mysql-kit",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/vapor/mysql-kit.git",
-      "state" : {
-        "revision" : "b361fb48935c7f6a4204245dd23518693d6afc37",
-        "version" : "4.10.2"
-      }
-    },
-    {
-      "identity" : "mysql-nio",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/vapor/mysql-nio.git",
-      "state" : {
-        "revision" : "3cd7153792ab259a217507b775c14d9ddba3f79f",
-        "version" : "1.9.3"
       }
     },
     {

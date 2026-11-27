@@ -19,12 +19,14 @@ actor PivotJobs {
     }
 
     private let rowPolicy: FixtureRowPolicy
+    private let profiles: WorkspaceMySQLProfiles
     private var entries: [String: Entry] = [:]
     private var searches: [UUID: (owner: String, work: MySQLReadControl)] = [:]
     private var activeReads = 0
 
-    init(rowPolicy: FixtureRowPolicy) {
+    init(rowPolicy: FixtureRowPolicy, profiles: WorkspaceMySQLProfiles) {
         self.rowPolicy = rowPolicy
+        self.profiles = profiles
     }
 
     func start(
@@ -33,7 +35,7 @@ actor PivotJobs {
     ) throws -> PivotJobStatus {
         try session.requireActive()
         guard try isCurrent(plan.permissions, access: access) else {
-            throw APIProblem(.conflict, code: "row_permissions_changed", message: "Row permissions changed. Run the pivot again.")
+            throw APIProblem(.conflict, code: "row_permissions_changed", message: "Workspace query settings changed. Run the pivot again.")
         }
         let owner = session.id
         prune()
@@ -161,12 +163,18 @@ actor PivotJobs {
     }
 
     private func isCurrent(_ permissions: PivotPermissions, access: WorkspaceAccess) throws -> Bool {
-        try rowPolicy.permissions(for: access, dataset: permissions.dataset) == permissions
+        let source: WorkspaceMySQLSource
+        do {
+            source = try profiles.source(for: access.workspace, dataset: permissions.dataset)
+        } catch {
+            throw MySQLProfileError.queryUnavailable
+        }
+        return try rowPolicy.permissions(for: access, dataset: permissions.dataset, sourceRevision: source.revision) == permissions
     }
 
     private func requireCurrentSearch(_ permissions: PivotPermissions, access: WorkspaceAccess) throws {
         guard try isCurrent(permissions, access: access) else {
-            throw APIProblem(.badRequest, code: "invalid_member_search", message: "Row permissions changed. Start the search again.")
+            throw APIProblem(.badRequest, code: "invalid_member_search", message: "Workspace query settings changed. Start the search again.")
         }
     }
 

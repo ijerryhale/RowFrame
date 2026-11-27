@@ -11,7 +11,6 @@ enum MySQLReadFailure: Error {
 }
 
 private enum FixtureSQL {
-    static let view = "rowframe_fixture.approved_order_lines"
     static let statementTimeMilliseconds = 2_000
     static let maxGroups = 500
     static let maxAxisPaths = 100
@@ -69,7 +68,7 @@ struct MySQLPivotPlan: Sendable {
     private let columns: [FixtureSQL.Dimension]
     private let metrics: [PivotResult.Measure]
 
-    init(_ definition: PivotDefinition, catalog: DatasetDefinition, permissions: PivotPermissions) throws {
+    init(_ definition: PivotDefinition, catalog: DatasetDefinition, source: MySQLCatalogView, permissions: PivotPermissions) throws {
         try definition.validate(against: catalog)
         self.permissions = permissions
         func dimensions(_ fields: [FieldID]) throws -> [FixtureSQL.Dimension] {
@@ -103,26 +102,9 @@ struct MySQLPivotPlan: Sendable {
         }
         metrics = measures
 
-        var (predicates, parameters) = FixtureSQL.predicate(for: permissions.rows)
-        for filter in definition.filters {
-            guard let column = FixtureSQL.fieldColumns[filter.fieldID] else { throw MySQLReadFailure.invalidPlan }
-            let values: [PivotValue]
-            switch filter.predicate {
-            case .equals(let value): values = [value]
-            case .oneOf(let choices): values = choices
-            }
-            let placeholders = try values.map {
-                let (placeholder, value) = try Self.binding($0, field: filter.fieldID)
-                parameters.append(value)
-                return placeholder
-            }
-            switch filter.predicate {
-            case .equals:
-                predicates.append("\(column) = \(placeholders[0])")
-            case .oneOf:
-                predicates.append("\(column) IN (\(placeholders.joined(separator: ", ")))")
-            }
-        }
+        let scope = FixtureSQL.predicate(for: permissions.rows)
+        let filters = try Self.filterConditions(for: definition)
+        let predicates = scope.conditions + filters.conditions
 
         var levels = [(rows.count, columns.count)]
         if !rows.isEmpty && !columns.isEmpty {
@@ -143,12 +125,37 @@ struct MySQLPivotPlan: Sendable {
         }
         sql = """
             WITH scoped_rows AS (
-                SELECT * FROM \(FixtureSQL.view) \(FixtureSQL.whereClause(predicates))
+                SELECT * FROM \(source.sql) \(FixtureSQL.whereClause(predicates))
             )
             \(branches.joined(separator: "\nUNION ALL\n"))
             LIMIT \(FixtureSQL.maxGroups + 1)
             """
-        binds = parameters
+        binds = scope.binds + filters.binds
+    }
+
+    static func filterConditions(for definition: PivotDefinition) throws -> (conditions: [String], binds: [MySQLData]) {
+        var predicates: [String] = []
+        var parameters: [MySQLData] = []
+        for filter in definition.filters {
+            guard let column = FixtureSQL.fieldColumns[filter.fieldID] else { throw MySQLReadFailure.invalidPlan }
+            let values: [PivotValue]
+            switch filter.predicate {
+            case .equals(let value): values = [value]
+            case .oneOf(let choices): values = choices
+            }
+            let placeholders = try values.map {
+                let (placeholder, value) = try Self.binding($0, field: filter.fieldID)
+                parameters.append(value)
+                return placeholder
+            }
+            switch filter.predicate {
+            case .equals:
+                predicates.append("\(column) = \(placeholders[0])")
+            case .oneOf:
+                predicates.append("\(column) IN (\(placeholders.joined(separator: ", ")))")
+            }
+        }
+        return (predicates, parameters)
     }
 
     private static func binding(_ value: PivotValue, field: FieldID) throws -> (String, MySQLData) {
@@ -268,7 +275,8 @@ struct MySQLMemberSearch: Sendable {
 
     static func supports(_ field: FieldID) -> Bool { FixtureSQL.dimensions[field] != nil }
 
-    init(field: FieldID, query: String, cursor: String?, limit: Int, owner: String, permissions: PivotPermissions) throws {
+    init(field: FieldID, query: String, cursor: String?, limit: Int, owner: String,
+         source: MySQLCatalogView, permissions: PivotPermissions) throws {
         guard let dimension = FixtureSQL.dimensions[field], (1...100).contains(limit),
               query.unicodeScalars.count <= 256 else { throw MySQLReadFailure.invalidPlan }
         self.dimension = dimension
@@ -297,7 +305,7 @@ struct MySQLMemberSearch: Sendable {
         }
         sql = """
             \(FixtureSQL.select) DISTINCT \(id), \(label)
-            FROM \(FixtureSQL.view)
+            FROM \(source.sql)
             \(FixtureSQL.whereClause(conditions))
             ORDER BY \(id)
             LIMIT \(limit + 1)

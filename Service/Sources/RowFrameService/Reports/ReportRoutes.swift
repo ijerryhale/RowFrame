@@ -59,7 +59,7 @@ struct ReportRoutes: Sendable {
         let datasets = access.datasets.map { $0.id.rawValue }
         guard !datasets.isEmpty else { return ReportList(reports: []) }
         let reports = try await withStore { store in
-            try await store.list(owner: ReportOwner(access), datasets: datasets, on: request.eventLoop, logger: request.logger)
+            try await store.list(owner: ReportOwner(access), datasets: datasets, on: request.eventLoop)
         }
         try session.requireActive()
         return ReportList(reports: reports.compactMap { report in
@@ -74,7 +74,7 @@ struct ReportRoutes: Sendable {
         let session = try request.auth.require(BrowserSession.self)
         let id = try request.parameters.require("reportId")
         let report = try await withStore { store in
-            try await store.find(id: id, owner: ReportOwner(access), on: request.eventLoop, logger: request.logger)
+            try await store.find(id: id, owner: ReportOwner(access), on: request.eventLoop)
         }
         try session.requireActive()
         guard Self.permits(report, access: access) else { throw Self.forbidden }
@@ -92,7 +92,7 @@ struct ReportRoutes: Sendable {
         let input = try validatedInput(request)
         try request.auth.require(BrowserSession.self).requireActive()
         let report = try await withStore { store in
-            try await store.create(input, owner: owner, on: request.eventLoop, logger: request.logger)
+            try await store.create(input, owner: owner, on: request.eventLoop)
         }
         let response = Response(status: .created)
         try response.content.encode(report)
@@ -105,7 +105,7 @@ struct ReportRoutes: Sendable {
         let input = try validatedInput(request)
         try request.auth.require(BrowserSession.self).requireActive()
         return try await withStore { store in
-            try await store.update(input, replacing: current, owner: owner, on: request.eventLoop, logger: request.logger)
+            try await store.update(input, replacing: current, owner: owner, on: request.eventLoop)
         }
     }
 
@@ -132,7 +132,7 @@ struct ReportRoutes: Sendable {
         guard !name.isEmpty, name.unicodeScalars.count <= 120 else {
             throw APIProblem(.unprocessableEntity, code: "invalid_report", message: "Enter a report name of 1 to 120 characters.")
         }
-        _ = try pivots.authorizedPlan(input.definition.pivot, access: request.auth.require(WorkspaceAccess.self))
+        try pivots.validateReportPivot(input.definition.pivot, access: request.auth.require(WorkspaceAccess.self))
         return SaveReportRequest(name: name, definition: input.definition)
     }
 

@@ -10,6 +10,7 @@ enum FixtureRowScope: Codable, Equatable, Sendable {
 struct PivotPermissions: Codable, Equatable, Sendable {
     let workspace: String
     let dataset: String
+    let sourceRevision: String?
     let role: FixtureRole
     let rows: FixtureRowScope
     let policyRevision: String?
@@ -18,7 +19,7 @@ struct PivotPermissions: Codable, Equatable, Sendable {
 struct FixtureRowPolicy: Sendable {
     let file: String?
 
-    func permissions(for access: WorkspaceAccess, dataset: String) throws -> PivotPermissions {
+    func permissions(for access: WorkspaceAccess, dataset: String, sourceRevision: String? = nil) throws -> PivotPermissions {
         _ = try access.dataset(dataset)
         let assignedRegions: [UInt64]? = access.role == .restrictedAnalyst ? [9007199254740993, 9007199254740994] : nil
         var regions = assignedRegions
@@ -45,7 +46,7 @@ struct FixtureRowPolicy: Sendable {
                 throw Self.unavailable
             }
         }
-        return PivotPermissions(workspace: access.workspace.rawValue, dataset: dataset, role: access.role,
+        return PivotPermissions(workspace: access.workspace.rawValue, dataset: dataset, sourceRevision: sourceRevision, role: access.role,
                                 rows: regions.map(FixtureRowScope.regions) ?? .all, policyRevision: revision)
     }
 

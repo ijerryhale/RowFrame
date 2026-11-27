@@ -103,7 +103,7 @@ const baselineSQL = `
 `;
 
 function runningMySQL() {
-  return sql("SHOW FULL PROCESSLIST").find((row) => row[7]?.includes("FROM rowframe_fixture.approved_order_lines"));
+  return sql("SHOW FULL PROCESSLIST").find((row) => row[7]?.includes("FROM `rowframe_fixture`.`approved_order_lines`"));
 }
 
 async function withFixtureLock(adminConfig, run) {

@@ -26,11 +26,12 @@ struct ReportOwner: Sendable {
 }
 
 struct MySQLReportStore: Sendable {
+    static let username = "rowframe_report_store"
     private let mysql: LocalMySQL
 
     init() throws {
         mysql = try LocalMySQL(
-            username: "rowframe_report_store", database: "rowframe_reports",
+            username: Self.username, database: "rowframe_reports",
             passwordKey: "ROWFRAME_MYSQL_REPORT_PASSWORD_FILE", defaultPasswordPath: ".mysql/report-password"
         )
     }
@@ -41,10 +42,10 @@ struct MySQLReportStore: Sendable {
         """
     private static let ownerPredicate = "workspace_id = ? AND owner_issuer = ? AND owner_id = ?"
 
-    func list(owner: ReportOwner, datasets: [String], on loop: any EventLoop, logger: Logger) async throws -> [SavedReport] {
+    func list(owner: ReportOwner, datasets: [String], on loop: any EventLoop) async throws -> [SavedReport] {
         guard !datasets.isEmpty else { return [] }
         let placeholders = Array(repeating: "?", count: datasets.count).joined(separator: ", ")
-        return try await withConnection(on: loop, logger: logger) { connection in
+        return try await withConnection(on: loop) { connection in
             let rows = try await connection.query("""
                 SELECT \(Self.columns) FROM saved_reports
                 WHERE \(Self.ownerPredicate) AND dataset_id IN (\(placeholders))
@@ -54,13 +55,13 @@ struct MySQLReportStore: Sendable {
         }
     }
 
-    func find(id: String, owner: ReportOwner, on loop: any EventLoop, logger: Logger) async throws -> SavedReport {
-        try await withConnection(on: loop, logger: logger) { connection in
+    func find(id: String, owner: ReportOwner, on loop: any EventLoop) async throws -> SavedReport {
+        try await withConnection(on: loop) { connection in
             try await find(id: id, owner: owner, using: connection)
         }
     }
 
-    func create(_ input: SaveReportRequest, owner: ReportOwner, on loop: any EventLoop, logger: Logger) async throws -> SavedReport {
+    func create(_ input: SaveReportRequest, owner: ReportOwner, on loop: any EventLoop) async throws -> SavedReport {
         let id = UUID().uuidString.lowercased()
         return try await write("""
             INSERT INTO saved_reports (id, workspace_id, owner_issuer, owner_id, dataset_id, name, definition, updated_at)
@@ -68,12 +69,12 @@ struct MySQLReportStore: Sendable {
             """, binds: [.init(string: id)] + owner.bindings + [
                 .init(string: input.definition.pivot.datasetId),
                 .init(string: input.name), try Self.encode(input.definition)
-            ], id: id, owner: owner, on: loop, logger: logger)
+            ], id: id, owner: owner, on: loop)
     }
 
     func update(
         _ input: SaveReportRequest, replacing current: SavedReport, owner: ReportOwner,
-        on loop: any EventLoop, logger: Logger
+        on loop: any EventLoop
     ) async throws -> SavedReport {
         try await write("""
             UPDATE saved_reports
@@ -86,13 +87,13 @@ struct MySQLReportStore: Sendable {
                 .init(string: current.id)
             ] + owner.bindings + [
                 .init(string: current.definition.pivot.datasetId), .init(string: current.updatedAt)
-            ], id: current.id, owner: owner, on: loop, logger: logger)
+            ], id: current.id, owner: owner, on: loop)
     }
 
     private func write(
-        _ sql: String, binds: [MySQLData], id: String, owner: ReportOwner, on loop: any EventLoop, logger: Logger
+        _ sql: String, binds: [MySQLData], id: String, owner: ReportOwner, on loop: any EventLoop
     ) async throws -> SavedReport {
-        try await withConnection(on: loop, logger: logger) { connection in
+        try await withConnection(on: loop) { connection in
             _ = try await connection.simpleQuery("START TRANSACTION").get()
             _ = try await connection.query(sql, binds, onMetadata: { metadata in
                 guard metadata.affectedRows == 1 else { throw ReportStoreError.changed }
@@ -129,9 +130,9 @@ struct MySQLReportStore: Sendable {
     }
 
     private func withConnection<T>(
-        on loop: any EventLoop, logger: Logger, perform: (MySQLConnection) async throws -> T
+        on loop: any EventLoop, perform: (MySQLConnection) async throws -> T
     ) async throws -> T {
-        let connection = try await mysql.open(on: loop, logger: logger)
+        let connection = try await mysql.open(on: loop)
         let timeout = loop.scheduleTask(in: .seconds(6)) { connection.close().whenComplete { _ in } }
         defer { timeout.cancel() }
         do {
