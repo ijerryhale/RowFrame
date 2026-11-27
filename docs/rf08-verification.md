@@ -10,15 +10,28 @@ HTTPS on `127.0.0.1:8443` and `127.0.0.1:8444`.
 | Environment | Status |
 | --- | --- |
 | Codex in-app browser on macOS | Passed sign-in, dataset selection, Run, Save, reload, reopen, Refresh, and Cancel against live MySQL. |
-| Safari 27.2 on macOS | Pending. Safari was installed and this session lacked a standalone Safari control surface. |
-| Microsoft Edge Stable on macOS | Pending. Edge was unavailable to this session. |
-| Microsoft Edge Stable on Windows | Pending. A Windows test host was unavailable. |
-| Microsoft Edge Stable on Linux | Pending. A Linux test host was unavailable. |
+| Safari 27.2 on macOS 27.2.1 | Passed sign-in, dataset selection, Run, Save, reload, reopen, Refresh, and Cancel against live MySQL. |
+| Microsoft Edge 158.0.4370.45 on macOS 27.2.1 | Passed sign-in, dataset selection, Run, Save, reload, reopen, Refresh, and Cancel against live MySQL using Edge WebDriver. |
+| Microsoft Edge Stable on Windows | Deferred for this verification round. |
+| Microsoft Edge Stable on Linux | Deferred for this verification round. |
 | Hosted GitHub Actions | Pending. This checkout had no Git remote. |
 
 The desktop targets follow the vendors’ Stable channels.
 [Safari release notes](https://developer.apple.com/documentation/safari-release-notes/)
 [Edge Stable release notes](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-relnote-stable-channel)
+
+The November 27 Edge run used the matching Apple silicon WebDriver and a
+temporary browser profile with normal TLS certificate verification. The initial,
+reopened, and refreshed grids each matched all four MySQL groups. Cancel cleared
+the result area while the fixture query was blocked. The test report and
+temporary fixture row were removed, and a final SQL check confirmed the original
+totals. [Microsoft Edge WebDriver](https://developer.microsoft.com/en-us/microsoft-edge/tools/webdriver)
+
+The November 27 Safari run used the installed desktop browser over trusted
+local HTTPS. Its initial, reopened, and refreshed grids matched all four MySQL
+groups, including the exact West/Direct member ID. Cancel cleared the grid while
+the fixture was locked. After the lock was released and the temporary row was
+removed, Refresh returned the original totals. The temporary report was removed.
 
 ## Browser and SQL results
 
