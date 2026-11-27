@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { app, FixtureBrowser, signIn } from "../Identity/fixture-browser.mjs";
 
@@ -10,6 +11,14 @@ assert.ok(admin, "Set ROWFRAME_MYSQL_TEST_ADMIN_CNF to a private fixture adminis
 const policyFile = process.env.ROWFRAME_RF12_TEST_POLICY_FILE;
 const originalPolicy = policyFile && readFileSync(policyFile, "utf8");
 if (policyFile) assert.deepEqual(JSON.parse(originalPolicy), {}, "Use a disposable policy file initialized to {}.");
+const useSavedProfile = process.argv.includes("--saved-profile");
+const profileDir = process.env.ROWFRAME_MYSQL_PROFILE_DIR;
+const profileFile = profileDir && join(profileDir, "fixture.json");
+if (useSavedProfile) {
+  assert.ok(profileFile && !existsSync(profileFile), "Use a disposable Development workspace with an empty profile directory.");
+}
+const schema = useSavedProfile ? "rowframe_fixture_rf15" : "rowframe_fixture";
+const source = `${schema}.approved_order_lines`;
 
 const queries = "/api/v1/pivots";
 const reports = "/api/v1/reports";
@@ -18,6 +27,7 @@ const west = ["9007199254740993", "9007199254740994"];
 const east = "9007199254740995";
 const assigned = `region_id IN (${west.join(", ")})`;
 const amounts = ["0.20", "12345678901234567890.05", "1.25", "2.50"];
+if (useSavedProfile) amounts.push("0.10", "0.05");
 const amountFilter = `line_amount IN (${amounts.join(", ")})`;
 const broadPivot = {
   datasetId: "order-lines", rows: ["region"], columns: ["channel"], measures: ["sum-line-amount", "row-count"],
@@ -37,12 +47,14 @@ async function client(account, workspace) {
   await signIn(browser, account, workspace);
   const { csrfToken } = await (await browser.request("/api/v1/session")).json();
   assert.ok(csrfToken);
+  const write = (method, path, body) => browser.request(path, {
+    method, headers: { Origin: app, "X-CSRF-Token": csrfToken, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
   return {
     get: (path) => browser.request(path),
-    post: (path, body) => browser.request(path, {
-      method: "POST", headers: { Origin: app, "X-CSRF-Token": csrfToken, "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    }),
+    post: (path, body) => write("POST", path, body),
+    put: (path, body) => write("PUT", path, body),
   };
 }
 
@@ -69,7 +81,7 @@ function checkGroups(actual, pivot, predicate) {
   const expected = levels.flatMap(([r, c]) => {
     const dimensions = [...(r ? ["region_id", "region_label"] : []), ...(c ? ["channel_id", "channel_label"] : [])];
     const rows = sql(`SELECT ${r ? "region_id, region_label" : "NULL, NULL"}, ${c ? "channel_id, channel_label" : "NULL, NULL"},
-      ${amount ? "SUM(line_amount)," : ""} COUNT(*) FROM rowframe_fixture.approved_order_lines
+      ${amount ? "SUM(line_amount)," : ""} COUNT(*) FROM ${source}
       WHERE ${predicate} ${dimensions.length ? `GROUP BY ${dimensions.join(", ")}` : ""}`);
     return rows.map(([rowId, rowLabel, columnId, columnLabel, ...values]) => [
       r, c, r ? [rowId, rowLabel] : null, c ? [columnId, columnLabel] : null,
@@ -97,11 +109,12 @@ async function checkRun(caller, pivot, predicate) {
 }
 
 async function checkRefresh(caller, pivot, predicate) {
-  const saved = await json(await caller.post(reports, { name: "RF12 scope verification", definition: {
+  const saved = await json(await caller.post(reports, { name: "Row scope verification", definition: {
     formatVersion: 1, pivot, display: { memberLabels: "both", measureAxis: "columns", excludeZeros: false },
   } }), 201);
   assert.match(saved.id, /^[a-f0-9-]{36}$/);
   temporaryReports.push(saved.id);
+  assert.deepEqual(await json(await caller.get(`${reports}/${saved.id}`), 200), saved);
   return { saved, queryId: await refresh(caller, saved, predicate) };
 }
 
@@ -113,7 +126,7 @@ async function refresh(caller, saved, predicate) {
 }
 
 async function checkMemberPages(caller, predicate) {
-  const expected = sql(`SELECT DISTINCT region_id, region_label FROM rowframe_fixture.approved_order_lines
+  const expected = sql(`SELECT DISTINCT region_id, region_label FROM ${source}
     WHERE ${predicate} ORDER BY region_id`).map(([id, label]) => ({ id, label }));
   const found = [];
   let cursor;
@@ -138,7 +151,29 @@ function replacePolicy(content) {
 }
 
 let policyChanged = false;
+let profileActivated = false;
+let addedLine = false;
+const lineId = "18446744073709551515";
 try {
+  if (useSavedProfile) {
+    const path = "/api/v1/workspaces/fixture/connection";
+    const operator = await client("fixture-admin");
+    const { profile } = await json(await operator.get(path), 200);
+    const proposal = {
+      ...profile, name: "RF15 SQL verification", database: schema,
+      allowedSchemas: [], allowedViews: [{ schema, view: "approved_order_lines" }],
+    };
+    // The alternate view drops the 0.10 West/Direct line and retains every grouping and region ID.
+    const westDirect = `region_id = ${west[0]} AND channel_id = 12`;
+    assert.deepEqual(sql(`SELECT SUM(line_amount), COUNT(*) FROM ${source} WHERE ${westDirect}`), [["0.20", "1"]]);
+    assert.deepEqual(sql(`SELECT SUM(line_amount), COUNT(*) FROM rowframe_fixture.approved_order_lines WHERE ${westDirect}`), [["0.30", "2"]]);
+    const reading = await json(await operator.post(path + "/test", proposal), 200);
+    assert.match(reading.tlsVersion, /^TLSv1\.[23]$/);
+    const activation = await operator.put(path, proposal);
+    profileActivated = activation.ok;
+    assert.deepEqual((await json(activation, 200)).profile, proposal);
+    assert.deepEqual((await json(await (await client("fixture-admin")).get(path), 200)).profile, proposal);
+  }
   const broad = await client("fixture-analyst");
   const restricted = await client("fixture-restricted");
   await checkMemberPages(broad, "TRUE");
@@ -160,6 +195,20 @@ try {
     { fieldId: "region", operator: "equals", value: { type: "member", value: east } },
   ] }, `${assigned} AND region_id = ${east}`);
 
+  if (useSavedProfile) {
+    const path = `${reports}/${broadReport.saved.id}`;
+    for (const other of [await client("fixture-peer"), await client("fixture-analyst", "fixture-test")]) {
+      assert.equal((await other.get(path)).status, 404);
+      assert.equal((await other.post(path + "/refresh")).status, 404);
+    }
+    sql(`INSERT INTO rowframe_fixture.order_lines (order_line_id, region_id, channel_id, line_amount)
+         VALUES (${lineId}, ${west[0]}, 12, 0.05)`);
+    addedLine = true;
+    await refresh(broad, broadReport.saved, amountFilter);
+    await refresh(restricted, restrictedReport.saved, assigned);
+    console.log("Verified saved-profile routing and report isolation, then matched fresh SQL totals after a fixture row changed.");
+  }
+
   if (policyFile) {
     replacePolicy(JSON.stringify({ fixture: { "fixture-restricted": [west[0], east], "fixture-analyst": west } }));
     policyChanged = true;
@@ -179,8 +228,10 @@ try {
     assert.equal((await restricted.get(cursorURL)).status, 400);
     console.log("Verified live scope changes invalidate completed results and signed cursors, and two-axis totals use the narrowed scope.");
   }
-  console.log("Matched row-scoped member pages, detail, axis totals, and grand totals against MySQL on Run and refresh.");
+  console.log(`Matched row-scoped member pages, detail, axis totals, and grand totals on Run and refresh through ${source}.`);
 } finally {
   if (policyChanged) replacePolicy(originalPolicy);
+  if (profileActivated) rmSync(profileFile);
+  if (addedLine) sql(`DELETE FROM rowframe_fixture.order_lines WHERE order_line_id = ${lineId}`);
   if (temporaryReports.length) sql(`DELETE FROM rowframe_reports.saved_reports WHERE id IN (${temporaryReports.map((id) => `'${id}'`).join(", ")})`);
 }

@@ -109,7 +109,10 @@ for (const denied of [
   assert.equal((await response.json()).code, "invalid_pivot");
 }
 
-for (const [account, workspace] of [["fixture-outsider", development.id], ["fixture-peer", test.id]]) {
+for (const [account, workspace] of [
+  ["fixture-outsider", development.id], ["fixture-peer", test.id],
+  ["fixture-admin", test.id], ["fixture-test-admin", development.id],
+]) {
   const outsider = new FixtureBrowser();
   const callback = await authorize(outsider, { account, workspace });
   assert.ok(callback.searchParams.has("code"));
@@ -150,6 +153,29 @@ assert.equal(expiredRead.status, 401);
 assert.equal((await expiredRead.json()).code, "authentication_required");
 assert.equal((await retry.request(datasetPath)).status, 200);
 
+for (const [account, home, other] of [
+  ["fixture-admin", development, test],
+  ["fixture-test-admin", test, development],
+]) {
+  const browser = new FixtureBrowser();
+  await signIn(browser, account, home.id);
+  const session = await (await browser.request(sessionPath)).json();
+  assert.equal(session.canManageConnection, true);
+  assert.equal(session.user.issuer, home === development ? issuer : testIssuer);
+  const connection = (workspace) => `/api/v1/workspaces/${workspace.id}/connection`;
+  const settings = await browser.request(connection(home));
+  assert.equal(settings.status, 200);
+  assert.equal(settings.headers.get("cache-control"), "no-store");
+  const denied = await browser.request(connection(other));
+  assert.equal(denied.status, 403);
+  assert.equal((await denied.json()).code, "connection_setup_forbidden");
+  const testDenied = await browser.request(connection(home) + "/test", {
+    method: "POST", headers: { Origin: app },
+  });
+  assert.equal(testDenied.status, 403);
+  assert.equal((await testDenied.json()).code, "csrf_invalid");
+}
+
 const lifetime = Number(process.env.ROWFRAME_SESSION_LIFETIME_SECONDS);
 if (Number.isInteger(lifetime) && lifetime >= 1 && lifetime <= 30) {
   await pause(lifetime * 1000 + 150);
@@ -163,4 +189,4 @@ if (Number.isInteger(lifetime) && lifetime >= 1 && lifetime <= 30) {
   console.log("Verified forced session expiry, rejection of the old cookie, and reauthentication retry.");
 }
 
-console.log("Verified both workspace OIDC issuers, cancellation and retry, invalid callbacks, membership, cookie protection, dataset access, CSRF, and sign-out.");
+console.log("Verified both OIDC issuers, cancellation and retry, invalid callbacks, membership, administrator scope, cookie protection, dataset access, CSRF, and sign-out.");

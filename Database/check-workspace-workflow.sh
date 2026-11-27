@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != --browser ) ]]; then
+    printf 'Usage: bash Database/check-workspace-workflow.sh [--browser]\n' >&2
+    exit 2
+fi
+
+export MYSQL_BIN=${MYSQL_BIN:-mysql}
+mysqld_bin=${MYSQLD_BIN:-mysqld}
+verifier=${ROWFRAME_MYSQL_VERIFIER:-Service/.build/debug/RowFrameService}
+export ROWFRAME_TLS_CERT=${ROWFRAME_TLS_CERT:-"$PWD/.tls/localhost.pem"}
+export ROWFRAME_TLS_KEY=${ROWFRAME_TLS_KEY:-"$PWD/.tls/localhost-key.pem"}
+export ROWFRAME_WEB_ROOT="$PWD/Web/dist"
+export NODE_EXTRA_CA_CERTS=${NODE_EXTRA_CA_CERTS:-${ROWFRAME_OIDC_TRUST_FILE:-"$ROWFRAME_TLS_CERT"}}
+export ROWFRAME_OIDC_TRUST_FILE="$NODE_EXTRA_CA_CERTS"
+for path in "$verifier" "$ROWFRAME_TLS_CERT" "$ROWFRAME_TLS_KEY" "$NODE_EXTRA_CA_CERTS" Web/dist/index.html; do
+    if [[ ! -r "$path" ]]; then
+        printf 'Missing %s. Build RowFrame and configure local HTTPS first.\n' "$path" >&2
+        exit 1
+    fi
+done
+
+export ROWFRAME_MYSQL_HOST=127.0.0.1
+export ROWFRAME_MYSQL_PORT=${ROWFRAME_RF15_MYSQL_PORT:-33306}
+node --input-type=module <<'JS'
+import { createServer } from "node:net";
+const ports = [8443, 8444, 8445, Number(process.env.ROWFRAME_MYSQL_PORT)];
+for (const port of ports) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid fixture port.");
+  const server = createServer();
+  await new Promise((resolve, reject) => server.once("error", reject).listen(port, "127.0.0.1", resolve));
+  await new Promise((resolve) => server.close(resolve));
+}
+if (new Set(ports).size !== ports.length) throw new Error("Each service needs its own fixture port.");
+JS
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/rowframe-workflow.XXXXXX")
+database_pid= provider_pid= service_pid=
+cleanup() {
+    for pid in "$service_pid" "$provider_pid" "$database_pid"; do
+        if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi
+    done
+    wait || true
+    rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+export ROWFRAME_OIDC_SECRET_FILE="$work/oidc-client-secret"
+export ROWFRAME_MYSQL_CA="$work/tls/ca.pem"
+export ROWFRAME_MYSQL_QUERY_PASSWORD_FILE="$work/query-password"
+export ROWFRAME_MYSQL_REPORT_PASSWORD_FILE="$work/report-password"
+export ROWFRAME_MYSQL_PROFILE_DIR="$work/profiles"
+export ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE="$work/resources.json"
+export ROWFRAME_MYSQL_NETWORK_POLICY_FILE="$work/network.json"
+export ROWFRAME_MYSQL_TEST_ADMIN_CNF="$work/admin.cnf"
+export ROWFRAME_FIXTURE_ROW_POLICY_FILE="$work/row-policy.json"
+export ROWFRAME_RF12_TEST_POLICY_FILE="$ROWFRAME_FIXTURE_ROW_POLICY_FILE"
+mkdir "$work/data" "$ROWFRAME_MYSQL_PROFILE_DIR"
+printf '{}\n' > "$ROWFRAME_FIXTURE_ROW_POLICY_FILE"
+for file in "$ROWFRAME_OIDC_SECRET_FILE" "$ROWFRAME_MYSQL_QUERY_PASSWORD_FILE" "$ROWFRAME_MYSQL_REPORT_PASSWORD_FILE" "$work/root-password"; do
+    openssl rand -hex 32 > "$file"
+done
+bash Database/make-local-tls.sh "$work/tls" > "$work/tls.log" 2>&1 || { cat "$work/tls.log" >&2; exit 1; }
+bash Database/make-local-tls.sh "$work/other" > "$work/other.log" 2>&1 || { cat "$work/other.log" >&2; exit 1; }
+
+root_password=$(< "$work/root-password")
+printf "ALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\n" "$root_password" > "$work/init.sql"
+printf '[client]\nprotocol=socket\nuser=root\npassword=%s\nsocket=%s/mysql.sock\n' \
+    "$root_password" "$work" > "$ROWFRAME_MYSQL_TEST_ADMIN_CNF"
+mysql=("$MYSQL_BIN" --defaults-file="$ROWFRAME_MYSQL_TEST_ADMIN_CNF")
+"$mysqld_bin" --no-defaults --initialize-insecure --datadir="$work/data" > "$work/mysql-init.log" 2>&1 ||
+    { cat "$work/mysql-init.log" >&2; exit 1; }
+"$mysqld_bin" --no-defaults --datadir="$work/data" --socket="$work/mysql.sock" --log-error="$work/mysql.log" \
+    --pid-file="$work/mysql.pid" --bind-address="$ROWFRAME_MYSQL_HOST" --port="$ROWFRAME_MYSQL_PORT" \
+    --mysqlx=OFF --skip-name-resolve --local-infile=OFF --ssl-ca="$ROWFRAME_MYSQL_CA" \
+    --ssl-cert="$work/tls/server-cert.pem" --ssl-key="$work/tls/server-key.pem" --init-file="$work/init.sql" &
+database_pid=$!
+for ((attempt = 0; attempt < 80; attempt++)); do
+    if "${mysql[@]}" --execute='SELECT 1' >/dev/null 2>&1; then break; fi
+    if ! kill -0 "$database_pid" 2>/dev/null; then tail -20 "$work/mysql.log" >&2; exit 1; fi
+    sleep 0.25
+done
+"${mysql[@]}" < Database/fixture.sql
+"${mysql[@]}" < Database/migrations/001-scope-saved-reports.sql
+"${mysql[@]}" <<SQL
+CREATE USER 'rowframe_query'@'127.0.0.1' IDENTIFIED BY '$(< "$ROWFRAME_MYSQL_QUERY_PASSWORD_FILE")' REQUIRE SSL;
+CREATE USER 'rowframe_report_store'@'127.0.0.1' IDENTIFIED BY '$(< "$ROWFRAME_MYSQL_REPORT_PASSWORD_FILE")' REQUIRE SSL;
+GRANT SELECT ON rowframe_fixture.approved_order_lines TO 'rowframe_query'@'127.0.0.1';
+GRANT SELECT, INSERT, UPDATE ON rowframe_reports.saved_reports TO 'rowframe_report_store'@'127.0.0.1';
+CREATE SCHEMA rowframe_fixture_test;
+CREATE SQL SECURITY DEFINER VIEW rowframe_fixture_test.approved_order_lines AS
+    SELECT * FROM rowframe_fixture.approved_order_lines WHERE region_id = 9007199254740995;
+GRANT SELECT ON rowframe_fixture_test.approved_order_lines TO 'rowframe_query'@'127.0.0.1';
+CREATE SCHEMA rowframe_fixture_rf15;
+CREATE SQL SECURITY DEFINER VIEW rowframe_fixture_rf15.approved_order_lines AS
+    SELECT * FROM rowframe_fixture.approved_order_lines WHERE order_line_id <> 1;
+GRANT SELECT ON rowframe_fixture_rf15.approved_order_lines TO 'rowframe_query'@'127.0.0.1';
+SQL
+rm "$work/init.sql" "$work/root-password"
+
+node --input-type=module - "$work" <<'JS'
+import { writeFileSync } from "node:fs";
+const work = process.argv[2];
+const target = { port: Number(process.env.ROWFRAME_MYSQL_PORT), address: "127.0.0.1" };
+writeFileSync(process.env.ROWFRAME_MYSQL_NETWORK_POLICY_FILE, JSON.stringify([
+  { host: "127.0.0.1", ...target },
+  { host: "wrong-name.example", ...target },
+  { host: "localhost", ...target, workspaceProfiles: {
+    fixture: [{ tlsTrust: "rf13-trusted", secretRef: "rf14-development-only" }],
+    "fixture-test": ["rf13-trusted", "rf13-untrusted"].map((tlsTrust) => ({ tlsTrust, secretRef: "rf13-reporting" })),
+  } },
+]));
+const reader = { username: "rowframe_query", passwordFile: process.env.ROWFRAME_MYSQL_QUERY_PASSWORD_FILE };
+writeFileSync(process.env.ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE, JSON.stringify({
+  secrets: { "rf13-reporting": reader, "rf14-development-only": reader },
+  trust: { "rf13-trusted": process.env.ROWFRAME_MYSQL_CA, "rf13-untrusted": work + "/other/ca.pem" },
+}));
+JS
+
+node Identity/provider.mjs > "$work/provider.log" 2>&1 &
+provider_pid=$!
+"$verifier" serve --log trace > "$work/service.log" 2>&1 &
+service_pid=$!
+curl_tls=(curl -fsS --cacert "$NODE_EXTRA_CA_CERTS" --retry 8 --retry-connrefused --retry-delay 1 --connect-timeout 2 --max-time 5)
+for port in 8444 8445; do
+    "${curl_tls[@]}" "https://127.0.0.1:$port/.well-known/openid-configuration" -o /dev/null
+done
+"${curl_tls[@]}" https://127.0.0.1:8443/api/v1/openapi.yaml | cmp - Service/Sources/RowFrameService/Resources/openapi.yaml
+kill -0 "$provider_pid" "$service_pid"
+
+node Identity/check-sign-in.mjs
+bash Database/check-local.sh
+node Database/check-pivots.mjs
+node Database/check-reports.mjs
+node Database/check-connection-profiles.mjs
+node Database/check-connection-setup.mjs
+node Database/check-row-permissions.mjs --saved-profile
+
+if [[ ${1:-} == --browser ]]; then
+    printf '\nBrowser fixture running at https://127.0.0.1:8443/\n'
+    printf 'export MYSQL_BIN=%q\nexport ROWFRAME_MYSQL_TEST_ADMIN_CNF=%q\n' "$MYSQL_BIN" "$ROWFRAME_MYSQL_TEST_ADMIN_CNF"
+    read -rp 'Press Enter when browser verification is complete. '
+fi
+
+node --input-type=module - "$work/service.log" <<'JS'
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+const log = readFileSync(process.argv[2], "utf8");
+for (const key of ["ROWFRAME_MYSQL_QUERY_PASSWORD_FILE", "ROWFRAME_MYSQL_REPORT_PASSWORD_FILE"]) {
+  assert.ok(!log.includes(readFileSync(process.env[key], "utf8").trim()), "The service trace included a database credential.");
+}
+console.log("Verified the HTTPS contract and credential-free service trace.");
+JS

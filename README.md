@@ -363,3 +363,8 @@ Target the current stable Safari on macOS and the current stable Microsoft
 Edge on macOS, Windows, and supported Linux distributions. The
 [RF08 verification record](docs/rf08-verification.md) contains the browser
 matrix, SQL baselines, and steps to repeat the check.
+
+Run `bash Database/check-workspace-workflow.sh` after building RowFrame and
+configuring local HTTPS to verify sign-in, permissions, and connection setup
+against a disposable MySQL fixture. The [RF15 verification record](docs/rf15-verification.md)
+lists the checks, browser results, and steps for repeating the desktop run.
