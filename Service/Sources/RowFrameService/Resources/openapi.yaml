@@ -39,7 +39,7 @@ paths:
       summary: Read the current browser session and workspace membership
       responses:
         '200':
-          description: Current session. An authenticated response includes the session's CSRF token.
+          description: Current session. An authenticated response includes the identity issuer and session CSRF token.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SessionStatus' }
@@ -49,7 +49,7 @@ paths:
                 signedIn:
                   value:
                     status: signedIn
-                    user: { id: example-analyst, displayName: Example analyst }
+                    user: { id: example-analyst, displayName: Example analyst, issuer: 'https://identity.example.com' }
                     workspace: { id: example-development, label: Example development workspace, environment: development }
                     csrfToken: abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG
 
@@ -424,7 +424,7 @@ components:
             access:
               value: { code: dataset_forbidden, message: This account cannot read the dataset. }
     AuthenticationRequired:
-      description: A valid browser session is required.
+      description: A valid browser session is required. Authenticated reads may send the session CSRF token to bind the request to that session.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ApiError' }
@@ -516,10 +516,13 @@ components:
             user:
               type: object
               additionalProperties: false
-              required: [id, displayName]
+              required: [id, displayName, issuer]
               properties:
-                id: { $ref: '#/components/schemas/Identifier' }
+                id:
+                  description: The authenticated subject within this issuer.
+                  $ref: '#/components/schemas/Identifier'
                 displayName: { type: string }
+                issuer: { type: string, format: uri }
             workspace: { $ref: '#/components/schemas/WorkspaceSummary' }
             csrfToken: { $ref: '#/components/schemas/CSRFToken' }
     Identifier:

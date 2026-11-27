@@ -257,8 +257,11 @@ export interface components {
             /** @constant */
             status: "signedIn";
             user: {
+                /** @description The authenticated subject within this issuer. */
                 id: components["schemas"]["Identifier"];
                 displayName: string;
+                /** Format: uri */
+                issuer: string;
             };
             workspace: components["schemas"]["WorkspaceSummary"];
             csrfToken: components["schemas"]["CSRFToken"];
@@ -491,7 +494,7 @@ export interface components {
                 "application/json": components["schemas"]["ApiError"];
             };
         };
-        /** @description A valid browser session is required. */
+        /** @description A valid browser session is required. Authenticated reads may send the session CSRF token to bind the request to that session. */
         AuthenticationRequired: {
             headers: {
                 [name: string]: unknown;
@@ -699,7 +702,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Current session. An authenticated response includes the session's CSRF token. */
+            /** @description Current session. An authenticated response includes the identity issuer and session CSRF token. */
             200: {
                 headers: {
                     [name: string]: unknown;

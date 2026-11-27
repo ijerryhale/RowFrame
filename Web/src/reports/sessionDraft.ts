@@ -1,0 +1,99 @@
+import type { Dataset, Session } from "../api/client";
+import type { DraftValue, ReportDraft } from "./state";
+
+export interface SessionDraft {
+  draft: ReportDraft;
+  name: string;
+  savedId?: string;
+}
+
+const storageKey = "rowframe:unsaved-report:v1";
+
+export function sessionDraftScope(session: Extract<Session, { status: "signedIn" }>): string {
+  return JSON.stringify([session.user.issuer, session.user.id, session.workspace.id]);
+}
+
+function tabStorage(): Storage | undefined {
+  try {
+    return window.sessionStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+export function clearSessionDraft(storage = tabStorage()) {
+  try {
+    storage?.removeItem(storageKey);
+  } catch {
+    // Storage may be disabled by the browser.
+  }
+}
+
+export function writeSessionDraft(scope: string, draft: SessionDraft | undefined, storage = tabStorage()) {
+  if (!draft) {
+    clearSessionDraft(storage);
+    return;
+  }
+  try {
+    const { name, savedId } = draft;
+    storage?.setItem(storageKey, JSON.stringify({ scope, draft: draft.draft, name, savedId }));
+  } catch {
+    // Avoid leaving an older snapshot if this edit cannot be stored.
+    clearSessionDraft(storage);
+  }
+}
+
+export function readSessionDraft(scope: string, storage = tabStorage()): SessionDraft | undefined {
+  try {
+    const raw = storage?.getItem(storageKey);
+    if (!raw) return;
+    const saved: Partial<SessionDraft> & { scope?: string } = JSON.parse(raw);
+    if (saved?.scope === scope && typeof saved.name === "string" && typeof saved.draft?.datasetId === "string" &&
+        (saved.savedId === undefined || typeof saved.savedId === "string")) {
+      return { name: saved.name, draft: saved.draft, savedId: saved.savedId };
+    }
+  } catch {
+    // Treat missing or invalid browser storage as an empty draft.
+  }
+  clearSessionDraft(storage);
+}
+
+function hasValueType(value: DraftValue | null, expected?: DraftValue["type"]): boolean {
+  if (!value) return value === null;
+  if (expected && value.type !== expected) return false;
+  switch (value.type) {
+    case "boolean": return typeof value.selected === "boolean" || value.selected === null;
+    case "member": return typeof value.memberId === "string" || value.memberId === null;
+    case "text":
+    case "decimal":
+    case "integer":
+    case "date": return typeof value.text === "string";
+    default: return false;
+  }
+}
+
+export function canRestoreDraft(draft: ReportDraft, dataset: Dataset): boolean {
+  if (draft.datasetId !== dataset.id || !Array.isArray(draft.measures) ||
+      !Array.isArray(draft.filters) || !Array.isArray(draft.inputs)) return false;
+  const fields = new Map(dataset.fields.map((field) => [field.id, field]));
+  for (const axis of ["rows", "columns"] as const) {
+    if (!Array.isArray(draft[axis]) || !draft[axis].every((id) => fields.get(id)?.allowedPlacements.includes(axis))) return false;
+  }
+  if (!draft.measures.every((id) => dataset.measures.some((measure) =>
+    measure.id === id && (measure.aggregation === "rowCount" || fields.has(measure.fieldId))))) return false;
+  for (const filter of draft.filters) {
+    if (!filter) return false;
+    const field = filter.fieldId === null ? undefined : fields.get(filter.fieldId);
+    if (filter.fieldId !== null && !field?.allowedPlacements.includes("filters")) return false;
+    if (filter.operator === "equals") {
+      if (!hasValueType(filter.value, field?.valueType)) return false;
+    } else if (filter.operator !== "oneOf" || !Array.isArray(filter.values) ||
+        !filter.values.every((value: DraftValue) => value !== null && hasValueType(value, field?.valueType))) {
+      return false;
+    }
+  }
+  if (!draft.inputs.every((input) => input && dataset.inputs.some(({ id, valueType }) =>
+    id === input.inputId && input.value !== null && hasValueType(input.value, valueType)))) return false;
+  return ["label", "id", "both"].includes(draft.display?.memberLabels) &&
+    ["rows", "columns"].includes(draft.display?.measureAxis) && typeof draft.display?.excludeZeros === "boolean";
+}

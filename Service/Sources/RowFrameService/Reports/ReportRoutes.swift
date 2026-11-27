@@ -59,16 +59,18 @@ struct ReportRoutes: Sendable {
         let reports = try await withStore { store in
             try await store.list(owner: session.account.rawValue, dataset: dataset.rawValue, on: request.eventLoop, logger: request.logger)
         }
+        try session.requireActive()
         return ReportList(reports: reports)
     }
 
     private func open(_ request: Request) async throws -> SavedReport {
         _ = try FixtureWorkspace.authorizedDataset(FixtureWorkspace.dataset.id.rawValue, for: request)
-        let owner = try request.auth.require(BrowserSession.self).account.rawValue
+        let session = try request.auth.require(BrowserSession.self)
         let id = try request.parameters.require("reportId")
         let report = try await withStore { store in
-            try await store.find(id: id, owner: owner, on: request.eventLoop, logger: request.logger)
+            try await store.find(id: id, owner: session.account.rawValue, on: request.eventLoop, logger: request.logger)
         }
+        try session.requireActive()
         _ = try FixtureWorkspace.authorizedDataset(report.definition.pivot.datasetId, for: request)
         return report
     }

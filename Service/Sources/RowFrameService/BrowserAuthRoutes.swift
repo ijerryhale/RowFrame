@@ -11,11 +11,16 @@ struct BrowserAuthRoutes: Sendable {
     }
 
     let providers: [FixtureWorkspace: DevelopmentOIDC]
-    private let sessions = BrowserSessions()
-    private let pivots = PivotRoutes()
+    private let sessions: BrowserSessions
+    private let pivots: PivotRoutes
+    private let sessionLifetime: Int
 
-    init(providers: [FixtureWorkspace: DevelopmentOIDC]) {
+    init(providers: [FixtureWorkspace: DevelopmentOIDC], sessionLifetime: Int) {
+        let pivots = PivotRoutes()
         self.providers = providers
+        self.pivots = pivots
+        self.sessionLifetime = sessionLifetime
+        sessions = BrowserSessions(jobs: pivots.jobs, lifetime: sessionLifetime)
     }
 
     func register(on app: Application, v1: any RoutesBuilder) {
@@ -36,8 +41,7 @@ struct BrowserAuthRoutes: Sendable {
         ReportRoutes(pivots: pivots).register(on: signedIn)
         signedIn.grouped(RequireCSRF()).post("session", "sign-out") { request -> Response in
             let session = try request.auth.require(BrowserSession.self)
-            await sessions.signOut(id: session.id)
-            await pivots.jobs.cancelAll(owner: session.id)
+            await sessions.endSession(id: session.id)
             let response = Response(status: .noContent)
             response.cookies[AuthCookie.session] = AuthCookie.value("", maxAge: 0)
             return response
@@ -96,10 +100,9 @@ struct BrowserAuthRoutes: Sendable {
             return complete(request, to: SignInFailure.denied.returnLocation(workspace: workspace))
         }
         let previous = request.cookies[AuthCookie.session]?.string
-        let session = await sessions.startSession(account: account, workspace: workspace, replacing: previous)
-        if let previous { await pivots.jobs.cancelAll(owner: previous) }
+        let session = await sessions.startSession(identity: identity, account: account, workspace: workspace, replacing: previous)
         let response = complete(request, to: "/")
-        response.cookies[AuthCookie.session] = AuthCookie.value(session.id, maxAge: BrowserSessions.sessionLifetime)
+        response.cookies[AuthCookie.session] = AuthCookie.value(session.id, maxAge: sessionLifetime)
         return response
     }
 
@@ -125,6 +128,7 @@ private struct SessionStatus: Content {
     struct User: Content {
         let id: String
         let displayName: String
+        let issuer: String
     }
 
     let status: String
@@ -134,7 +138,7 @@ private struct SessionStatus: Content {
 
     init(session: BrowserSession?) {
         status = session == nil ? "signedOut" : "signedIn"
-        user = session.map { User(id: $0.account.rawValue, displayName: $0.account.displayName) }
+        user = session.map { User(id: $0.identity.subject, displayName: $0.account.displayName, issuer: $0.identity.issuer) }
         workspace = session?.workspace.summary
         csrfToken = session?.csrfToken
     }

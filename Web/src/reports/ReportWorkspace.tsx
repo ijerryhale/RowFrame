@@ -1,18 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import {
-  listDatasets, listReports, pivotTransport, readDataset, readReport, saveReport,
-  type Dataset, type DatasetSummary, type ReportSummary, type SavedReport,
-} from "../api/client";
+import type { Dataset, DatasetSummary, ReportApi, ReportSummary, SavedReport } from "../api/client";
 import { createPivotRunner, PivotRequestError } from "./pivotRun";
 import { PivotTable } from "./PivotTable";
+import { canRestoreDraft, clearSessionDraft, readSessionDraft, writeSessionDraft, type SessionDraft } from "./sessionDraft";
 import { newDraft, pivotDefinition, restoreDraft, type DraftValue, type PivotGridState, type ReportDraft } from "./state";
 
 type Placement = "rows" | "columns" | "measures";
 type Option = { id: string; label: string };
 type Runner = ReturnType<typeof createPivotRunner>;
 type Resource<T> = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; value: T };
-type Editor = { draft: ReportDraft; name: string; savedId?: string; dirty: boolean; openedId?: string };
+type Editor = SessionDraft & { dirty: boolean; openedId?: string };
 type SaveState = { status: "idle" | "saving" | "saved" } | { status: "error"; message: string; details?: PivotRequestError["details"] };
+type Recovery = { message: string; dataset?: Dataset };
 
 const placements = [
   { key: "rows", title: "Rows", action: "Add row field" },
@@ -233,36 +232,46 @@ function ReportBuilder({ dataset, editor, runner, grid, disabled, onEdit, onRefr
   );
 }
 
-function SelectedDataset({ id, ...builder }: Omit<Parameters<typeof ReportBuilder>[0], "dataset"> & { id: string }) {
+function SelectedDataset({ id, api, recoveredDataset, ...builder }: Omit<Parameters<typeof ReportBuilder>[0], "dataset"> & {
+  id: string;
+  api: ReportApi;
+  recoveredDataset?: Dataset;
+}) {
   const [state, setState] = useState<Resource<Dataset>>({ status: "loading" });
   useEffect(() => {
+    if (recoveredDataset) return;
     const controller = new AbortController();
-    void readDataset(id, controller.signal).then(
+    const signal = AbortSignal.any([controller.signal, api.signal]);
+    void api.readDataset(id, signal).then(
       (value) => {
-        if (!controller.signal.aborted) setState({ status: "ready", value });
+        if (!signal.aborted) setState({ status: "ready", value });
       },
       (error: Error) => {
-        if (!controller.signal.aborted) setState({ status: "error", message: error.message });
+        if (!signal.aborted) setState({ status: "error", message: error.message });
       },
     );
     return () => controller.abort();
-  }, [id]);
+  }, [api, id, recoveredDataset]);
 
+  if (recoveredDataset) return <ReportBuilder key={builder.editor.openedId} dataset={recoveredDataset} {...builder} />;
   if (state.status === "loading") return <p role="status">Loading dataset fields…</p>;
   if (state.status === "error") return <p className="report-error" role="alert">{state.message}</p>;
   return <ReportBuilder key={builder.editor.openedId} dataset={state.value} {...builder} />;
 }
 
-export function ReportWorkspace({ csrfToken }: { csrfToken: string }) {
+export function ReportWorkspace({ api, draftScope }: { api: ReportApi; draftScope: string }) {
   const [catalog, setCatalog] = useState<Resource<DatasetSummary[]>>({ status: "loading" });
   const [reports, setReports] = useState<Resource<ReportSummary[]>>({ status: "loading" });
   const [editor, setEditor] = useState<Editor>();
   const [openingId, setOpeningId] = useState<string>();
   const [openError, setOpenError] = useState<string>();
   const [saveState, setSaveState] = useState<SaveState>({ status: "idle" });
+  const [recovery, setRecovery] = useState<Recovery>();
   const openRequest = useRef<AbortController | null>(null);
   const [grid, setGrid] = useState<PivotGridState>({ status: "idle" });
-  const [runner] = useState(() => createPivotRunner(pivotTransport(csrfToken), setGrid));
+  const [runner] = useState(() => createPivotRunner(api.pivotTransport(), (value) => {
+    if (!api.signal.aborted) setGrid(value);
+  }));
 
   useEffect(() => () => {
     runner.dispose();
@@ -270,35 +279,68 @@ export function ReportWorkspace({ csrfToken }: { csrfToken: string }) {
   }, [runner]);
   useEffect(() => {
     const controller = new AbortController();
-    void listDatasets(controller.signal).then(
+    const signal = AbortSignal.any([controller.signal, api.signal]);
+    const pending = readSessionDraft(draftScope);
+    const reports = api.listReports(signal);
+    void reports.then(
       (value) => {
-        if (!controller.signal.aborted) setCatalog({ status: "ready", value });
+        if (!signal.aborted) setReports({ status: "ready", value });
       },
       (error: Error) => {
-        if (!controller.signal.aborted) setCatalog({ status: "error", message: error.message });
+        if (!signal.aborted) setReports({ status: "error", message: error.message });
       },
     );
-    void listReports(controller.signal).then(
-      (value) => {
-        if (!controller.signal.aborted) setReports({ status: "ready", value });
-      },
-      (error: Error) => {
-        if (!controller.signal.aborted) setReports({ status: "error", message: error.message });
-      },
-    );
+
+    async function restorePending(available: DatasetSummary[]) {
+      if (!pending) return;
+      const { datasetId } = pending.draft;
+      const dataset = available.some(({ id }) => id === datasetId) ? await api.readDataset(datasetId, signal) : undefined;
+      if (signal.aborted) return;
+      if (!dataset || !canRestoreDraft(pending.draft, dataset)) {
+        clearSessionDraft();
+        setRecovery({ message: "The draft could not be restored because its dataset or fields are unavailable." });
+        return;
+      }
+
+      const savedId = pending.savedId;
+      const availableReports = savedId ? await reports.catch(() => []) : [];
+      if (signal.aborted) return;
+      const canUpdate = availableReports.some(({ id, datasetId }) => id === savedId && datasetId === dataset.id);
+      setEditor({ ...pending, dirty: true, savedId: canUpdate ? savedId : undefined });
+      setRecovery({
+        dataset,
+        message: savedId && !canUpdate ? "Unsaved draft restored as a new report." : "Unsaved draft restored.",
+      });
+    }
+
+    void api.listDatasets(signal).then(async (value) => {
+      if (signal.aborted) return;
+      await restorePending(value);
+      if (!signal.aborted) setCatalog({ status: "ready", value });
+    }).catch((error: Error) => {
+      if (!signal.aborted) setCatalog({ status: "error", message: error.message });
+    });
     return () => controller.abort();
-  }, []);
+  }, [api, draftScope]);
+
+  function updateEditor(next?: Editor) {
+    if (api.signal.aborted) return;
+    writeSessionDraft(draftScope, next?.dirty ? next : undefined);
+    setEditor(next);
+  }
 
   function newReport(datasetId?: string) {
     runner.clear();
+    setRecovery(undefined);
     setOpenError(undefined);
     setSaveState({ status: "idle" });
-    setEditor(datasetId ? { draft: newDraft(datasetId), name: "", dirty: false } : undefined);
+    updateEditor(datasetId ? { draft: newDraft(datasetId), name: "", dirty: false } : undefined);
   }
 
   function applyReport(report: SavedReport, openedId?: string) {
+    if (api.signal.aborted) return;
     const { id, name, updatedAt, definition } = report;
-    setEditor({
+    updateEditor({
       draft: restoreDraft(definition),
       name,
       savedId: id,
@@ -322,14 +364,18 @@ export function ReportWorkspace({ csrfToken }: { csrfToken: string }) {
     setSaveState({ status: "idle" });
     setOpeningId(reportId);
     const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, api.signal]);
     openRequest.current = controller;
     try {
-      const report = await readReport(reportId, controller.signal);
-      if (!controller.signal.aborted) applyReport(report, report.id);
+      const report = await api.readReport(reportId, signal);
+      if (!signal.aborted) {
+        setRecovery(undefined);
+        applyReport(report, report.id);
+      }
     } catch (error) {
-      if (!controller.signal.aborted) setOpenError(error instanceof Error ? error.message : "Could not open the report.");
+      if (!signal.aborted) setOpenError(error instanceof Error ? error.message : "Could not open the report.");
     } finally {
-      if (!controller.signal.aborted) {
+      if (!signal.aborted) {
         openRequest.current = null;
         setOpeningId(undefined);
       }
@@ -341,13 +387,15 @@ export function ReportWorkspace({ csrfToken }: { csrfToken: string }) {
     if (!editor) return;
     setSaveState({ status: "saving" });
     try {
-      const report = await saveReport({
+      const report = await api.saveReport({
         name: editor.name,
         definition: { formatVersion: 1, pivot: pivotDefinition(editor.draft), display: editor.draft.display },
-      }, csrfToken, editor.savedId);
+      }, editor.savedId);
+      if (api.signal.aborted) return;
       applyReport(report, editor.openedId);
       setSaveState({ status: "saved" });
     } catch (error) {
+      if (api.signal.aborted) return;
       setSaveState({
         status: "error",
         message: error instanceof Error ? error.message : "Could not save the report.",
@@ -358,12 +406,16 @@ export function ReportWorkspace({ csrfToken }: { csrfToken: string }) {
 
   if (catalog.status === "loading") return <p role="status">Loading datasets…</p>;
   if (catalog.status === "error") return <p className="report-error" role="alert">{catalog.message}</p>;
-  if (catalog.value.length === 0) return <p>This account has no dataset access.</p>;
+  if (catalog.value.length === 0) return <>
+    {recovery && <p role="status">{recovery.message}</p>}
+    <p>This account has no dataset access.</p>
+  </>;
   const selected = catalog.value.find(({ id }) => id === editor?.draft.datasetId);
   const busy = openingId !== undefined || saveState.status === "saving";
 
   return (
     <>
+      {recovery && <p role="status">{recovery.message}</p>}
       <div className="dataset-picker">
         <div className="report-pickers">
           <div>
@@ -398,7 +450,7 @@ export function ReportWorkspace({ csrfToken }: { csrfToken: string }) {
               <label>
                 Report name
                 <input type="text" required value={editor.name} disabled={busy || grid.status === "loading"} onChange={({ target }) => {
-                  setEditor({ ...editor, name: target.value, dirty: true });
+                  updateEditor({ ...editor, name: target.value, dirty: true });
                   setSaveState({ status: "idle" });
                 }} />
               </label>
@@ -412,10 +464,11 @@ export function ReportWorkspace({ csrfToken }: { csrfToken: string }) {
             {saveState.status === "saved" && <p className="status" role="status">Report saved.</p>}
             {editor.savedId && editor.dirty && <p className="status">Save changes to enable refresh.</p>}
           </form>
-          <SelectedDataset key={editor.draft.datasetId} id={editor.draft.datasetId} runner={runner} grid={grid}
+          <SelectedDataset key={editor.draft.datasetId} id={editor.draft.datasetId} api={api} runner={runner} grid={grid}
+            recoveredDataset={recovery?.dataset}
             editor={editor} disabled={busy}
             onEdit={(draft) => {
-              setEditor({ ...editor, draft, dirty: true });
+              updateEditor({ ...editor, draft, dirty: true });
               setSaveState({ status: "idle" });
             }}
             onRefresh={() => {

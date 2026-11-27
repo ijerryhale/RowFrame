@@ -55,7 +55,8 @@ enum RowFrameService {
 
         let v1 = app.grouped("api", "v1")
         let providers = try DevelopmentOIDC.configure(app, certificatePath: certificatePath)
-        BrowserAuthRoutes(providers: providers).register(on: app, v1: v1)
+        let sessionLifetime = try BrowserSessions.configuredLifetime(for: app.environment)
+        BrowserAuthRoutes(providers: providers, sessionLifetime: sessionLifetime).register(on: app, v1: v1)
         v1.get("health") { _ in
             HealthResponse(status: "ok", service: RowFrameCore.productName)
         }

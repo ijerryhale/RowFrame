@@ -62,6 +62,20 @@ for Development and `https://127.0.0.1:8445` for Test. Fixture accounts use
 a passwordless account picker. RowFrame sessions expire after one hour or
 when Vapor restarts.
 
+To verify session recovery, start Vapor with a shorter development session:
+
+```sh
+ROWFRAME_SESSION_LIFETIME_SECONDS=30 swift run --package-path Service --skip-build RowFrameService serve
+```
+
+Open a Development report, make an unsaved edit, and wait for the session
+to expire. Try to run the pivot, cancel the first attempt to sign in again,
+then retry as the same account in the same workspace. The draft returns
+after RowFrame checks dataset and field access. Use **Switch workspace** to
+leave for another workspace. The prior draft and results are cleared on
+successful sign-in to a different account or workspace. **Sign out** clears
+the draft immediately.
+
 The service defaults to `Web/dist`, `.tls/localhost.pem`, and
 `.tls/localhost-key.pem` relative to its working directory. Override these with
 `ROWFRAME_WEB_ROOT`, `ROWFRAME_TLS_CERT`, and `ROWFRAME_TLS_KEY` if needed.

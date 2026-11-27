@@ -18,11 +18,14 @@ actor PivotJobs {
     }
 
     private var entries: [String: Entry] = [:]
+    private var searches: [UUID: (owner: String, work: MySQLReadControl)] = [:]
     private var activeReads = 0
 
     func start(
-        _ plan: MySQLPivotPlan, owner: String, database: MySQLFixtureDatabase, on loop: any EventLoop, logger: Logger
+        _ plan: MySQLPivotPlan, session: BrowserSession, database: MySQLFixtureDatabase, on loop: any EventLoop, logger: Logger
     ) throws -> PivotJobStatus {
+        try session.requireActive()
+        let owner = session.id
         prune()
         try admit()
         cancelAll(owner: owner)
@@ -41,21 +44,32 @@ actor PivotJobs {
     }
 
     func search(
-        _ plan: MySQLMemberSearch, database: MySQLFixtureDatabase, on loop: any EventLoop, logger: Logger
+        _ plan: MySQLMemberSearch, session: BrowserSession, database: MySQLFixtureDatabase, on loop: any EventLoop, logger: Logger
     ) async throws -> MemberPage {
+        try session.requireActive()
         try admit()
-        defer { activeReads -= 1 }
-        return try await database.search(plan, on: loop, logger: logger)
+        let id = UUID()
+        let work = MySQLReadControl()
+        searches[id] = (session.id, work)
+        defer {
+            searches.removeValue(forKey: id)
+            activeReads -= 1
+        }
+        let page = try await database.search(plan, on: loop, logger: logger, control: work)
+        try session.requireActive()
+        return page
     }
 
-    func state(_ id: String, owner: String) throws -> PivotJobStatus {
+    func state(_ id: String, session: BrowserSession) throws -> PivotJobStatus {
+        try session.requireActive()
         prune()
-        return try entry(id, owner: owner).response
+        return try entry(id, owner: session.id).response
     }
 
-    func cancel(_ id: String, owner: String) throws {
+    func cancel(_ id: String, session: BrowserSession) throws {
+        try session.requireActive()
         prune()
-        switch try entry(id, owner: owner).response.status {
+        switch try entry(id, owner: session.id).response.status {
         case .queued, .running:
             terminate(id, status: .cancelled)
         case .cancelled:
@@ -65,7 +79,17 @@ actor PivotJobs {
         }
     }
 
-    func cancelAll(owner: String) {
+    func endSession(owner: String) {
+        for (id, entry) in entries where entry.owner == owner {
+            terminate(id, status: .cancelled)
+            entries.removeValue(forKey: id)
+        }
+        for search in searches.values where search.owner == owner {
+            Task { await search.work.cancel() }
+        }
+    }
+
+    private func cancelAll(owner: String) {
         for (id, entry) in entries where entry.owner == owner && entry.finishedAt == nil {
             terminate(id, status: .cancelled)
         }

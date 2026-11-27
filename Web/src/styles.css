@@ -73,6 +73,12 @@ h1 {
   gap: 1rem;
 }
 
+.workspace-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
 .sign-in,
 .workspace-header button,
 .report-actions button {

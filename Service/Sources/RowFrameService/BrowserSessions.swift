@@ -44,19 +44,44 @@ struct LoginAttempt: Sendable {
 }
 
 struct BrowserSession: Authenticatable, Sendable {
-    let id = AuthToken.random()
+    let id: String
     let csrfToken = AuthToken.random()
+    let identity: OIDCIdentity
     let account: FixtureAccount
     let workspace: FixtureWorkspace
-    let expiresAt: Date
+    let expiresAt: ContinuousClock.Instant
+    let expiry: Task<Void, Never>
+
+    var isActive: Bool { !expiry.isCancelled && ContinuousClock.now < expiresAt }
+
+    func requireActive() throws {
+        guard isActive else { throw APIProblem.authenticationRequired }
+    }
 }
 
 actor BrowserSessions {
     static let loginLifetime = 5 * 60
-    static let sessionLifetime = 60 * 60
+    private static let defaultLifetime = 60 * 60
 
+    private let jobs: PivotJobs
+    private let lifetime: Int
     private var logins: [String: LoginAttempt] = [:]
     private var sessions: [String: BrowserSession] = [:]
+
+    init(jobs: PivotJobs, lifetime: Int) {
+        self.jobs = jobs
+        self.lifetime = lifetime
+    }
+
+    static func configuredLifetime(for environment: Environment) throws -> Int {
+        guard environment == .development, let value = Environment.get("ROWFRAME_SESSION_LIFETIME_SECONDS") else {
+            return defaultLifetime
+        }
+        guard let seconds = Int(value), (1 ... defaultLifetime).contains(seconds) else {
+            throw StartupError("ROWFRAME_SESSION_LIFETIME_SECONDS must be between 1 and \(defaultLifetime).")
+        }
+        return seconds
+    }
 
     func beginLogin(workspace: FixtureWorkspace, issuer: String, replacing previous: String?) -> (String, LoginAttempt) {
         let now = Date()
@@ -77,29 +102,40 @@ actor BrowserSessions {
         return attempt.expiresAt > Date() ? attempt : nil
     }
 
-    func startSession(account: FixtureAccount, workspace: FixtureWorkspace, replacing previous: String?) -> BrowserSession {
-        let now = Date()
-        sessions = sessions.filter { $0.value.expiresAt > now }
-        if let previous { sessions.removeValue(forKey: previous) }
+    func startSession(
+        identity: OIDCIdentity, account: FixtureAccount, workspace: FixtureWorkspace, replacing previous: String?
+    ) async -> BrowserSession {
+        let id = AuthToken.random()
+        let expiresAt = ContinuousClock.now.advanced(by: .seconds(lifetime))
+        let expiry = Task { [weak self] in
+            do {
+                try await Task.sleep(until: expiresAt, clock: .continuous)
+            } catch {
+                return
+            }
+            await self?.endSession(id: id)
+        }
         let session = BrowserSession(
-            account: account, workspace: workspace,
-            expiresAt: now.addingTimeInterval(TimeInterval(Self.sessionLifetime))
+            id: id, identity: identity, account: account, workspace: workspace, expiresAt: expiresAt, expiry: expiry
         )
-        sessions[session.id] = session
+        sessions[id] = session
+        if let previous { await endSession(id: previous) }
         return session
     }
 
-    func session(id: String?) -> BrowserSession? {
+    func session(id: String?) async -> BrowserSession? {
         guard let id, let session = sessions[id] else { return nil }
-        guard session.expiresAt > Date() else {
-            sessions.removeValue(forKey: id)
+        guard session.isActive else {
+            await endSession(id: id)
             return nil
         }
         return session
     }
 
-    func signOut(id: String) {
-        sessions.removeValue(forKey: id)
+    func endSession(id: String) async {
+        guard let session = sessions.removeValue(forKey: id) else { return }
+        session.expiry.cancel()
+        await jobs.endSession(owner: id)
     }
 }
 
@@ -108,7 +144,12 @@ struct RequireBrowserSession: AsyncMiddleware {
 
     func respond(to request: Request, chainingTo next: any AsyncResponder) async throws -> Response {
         guard let session = await sessions.session(id: request.cookies[AuthCookie.session]?.string) else {
-            throw APIProblem(.unauthorized, code: "authentication_required", message: "Sign in to continue.")
+            throw APIProblem.authenticationRequired
+        }
+        // Browser reads can assert the editor's current session even when another tab replaces the cookie.
+        let tokens = request.headers["X-CSRF-Token"]
+        if request.method == .GET, !tokens.isEmpty, !session.matchesCSRF(tokens) {
+            throw APIProblem.authenticationRequired
         }
         request.auth.login(session)
         return try await next.respond(to: request)
@@ -119,16 +160,22 @@ struct RequireCSRF: AsyncMiddleware {
     func respond(to request: Request, chainingTo next: any AsyncResponder) async throws -> Response {
         let session = try request.auth.require(BrowserSession.self)
         let tokens = request.headers["X-CSRF-Token"]
-        guard request.headers.first(name: .origin) == DevelopmentOIDC.appOrigin,
-              tokens.count == 1, tokens[0].utf8.count == 43,
-              AuthToken.matches(tokens[0], session.csrfToken) else {
+        guard request.headers.first(name: .origin) == DevelopmentOIDC.appOrigin, session.matchesCSRF(tokens) else {
             throw APIProblem(.forbidden, code: "csrf_invalid", message: "The request could not be verified.")
         }
         return try await next.respond(to: request)
     }
 }
 
+private extension BrowserSession {
+    func matchesCSRF(_ tokens: [String]) -> Bool {
+        tokens.count == 1 && tokens[0].utf8.count == 43 && AuthToken.matches(tokens[0], csrfToken)
+    }
+}
+
 struct APIProblem: Error {
+    static let authenticationRequired = APIProblem(.unauthorized, code: "authentication_required", message: "Sign in to continue.")
+
     let status: HTTPResponseStatus
     let code: String
     let message: String

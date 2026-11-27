@@ -83,8 +83,8 @@ struct MySQLFixtureDatabase: Sendable {
         return try plan.result(from: rows)
     }
 
-    func search(_ plan: MySQLMemberSearch, on eventLoop: any EventLoop, logger: Logger) async throws -> MemberPage {
-        let rows = try await query(plan.sql, binds: plan.binds, on: eventLoop, logger: logger, control: MySQLReadControl())
+    func search(_ plan: MySQLMemberSearch, on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl) async throws -> MemberPage {
+        let rows = try await query(plan.sql, binds: plan.binds, on: eventLoop, logger: logger, control: control)
         return try plan.page(from: rows)
     }
 

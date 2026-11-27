@@ -142,6 +142,35 @@ test("refresh uses the shared query loop and applies only the active saved snaps
   assert.equal(states.at(-1).status, "ready");
 });
 
+test("disposing the prior session drops a delayed refresh receipt and pending pivot result", async () => {
+  const pendingRefresh = Promise.withResolvers();
+  const received = [];
+  const first = setup({ refresh: () => pendingRefresh.promise });
+  first.runner.refresh("saved", (report) => received.push(report));
+  await setImmediate();
+  first.runner.dispose();
+  pendingRefresh.resolve({ ...accepted("refresh"), report: { id: "saved" } });
+
+  const pendingPoll = Promise.withResolvers();
+  let signal;
+  const second = setup({ read: (_id, pollSignal) => {
+    signal = pollSignal;
+    return pendingPoll.promise;
+  } });
+  second.runner.run(definition);
+  await setImmediate();
+  second.runner.dispose();
+  pendingPoll.resolve(completed("first"));
+  await setImmediate();
+
+  assert.deepEqual(received, []);
+  assert.deepEqual(first.cancellations, ["refresh"]);
+  assert.deepEqual(first.states.map(({ status }) => status), ["loading"]);
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(second.cancellations, ["first"]);
+  assert.deepEqual(second.states.map(({ status }) => status), ["loading"]);
+});
+
 test("saved definitions restore placements, exact typed values, input order, and display options", () => {
   const saved = {
     formatVersion: 1,

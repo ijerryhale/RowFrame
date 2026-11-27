@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setTimeout as pause } from "node:timers/promises";
 import { app, issuer, testIssuer, FixtureBrowser, authorize, finishSignIn, redirectTarget, signIn } from "./fixture-browser.mjs";
 
 const datasetsPath = "/api/v1/datasets";
@@ -41,6 +42,7 @@ const oldCookie = await finishSignIn(analyst, authorization);
 const session = await (await analyst.request(sessionPath)).json();
 assert.equal(session.status, "signedIn");
 assert.equal(session.user.id, "fixture-analyst");
+assert.equal(session.user.issuer, issuer);
 assert.deepEqual(session.workspace, development);
 assert.deepEqual(Object.keys(session).sort(), ["csrfToken", "status", "user", "workspace"]);
 assert.match(session.csrfToken, /^[A-Za-z0-9_-]{43}$/);
@@ -104,14 +106,37 @@ for (const callbackIssuer of [issuer, null]) {
   await expectFailure(retry, callback, "failed");
 }
 
-await signIn(retry, "fixture-analyst", test.id);
+const testCookie = await signIn(retry, "fixture-analyst", test.id);
 const testSession = await (await retry.request(sessionPath)).json();
 assert.equal(testSession.status, "signedIn");
 assert.equal(testSession.user.id, "fixture-analyst");
+assert.equal(testSession.user.issuer, testIssuer);
 assert.deepEqual(testSession.workspace, test);
 assert.deepEqual(await (await retry.request(datasetsPath)).json(), { datasets: [] });
 assert.equal((await retry.request(datasetPath)).status, 403);
 assert.deepEqual(await (await retry.request("/api/v1/reports")).json(), { reports: [] });
 assert.equal((await retry.request("/api/v1/reports/outside-workspace")).status, 403);
+
+const replacement = await signIn(retry, "fixture-analyst", development.id);
+assert.notEqual(replacement, testCookie);
+assert.equal((await signedOut.request(sessionPath, { headers: { Cookie: testCookie } })).status, 200);
+assert.deepEqual(await (await signedOut.request(sessionPath, { headers: { Cookie: testCookie } })).json(), { status: "signedOut" });
+const expiredRead = await retry.request(datasetPath, { headers: { "X-CSRF-Token": testSession.csrfToken } });
+assert.equal(expiredRead.status, 401);
+assert.equal((await expiredRead.json()).code, "authentication_required");
+assert.equal((await retry.request(datasetPath)).status, 200);
+
+const lifetime = Number(process.env.ROWFRAME_SESSION_LIFETIME_SECONDS);
+if (Number.isInteger(lifetime) && lifetime >= 1 && lifetime <= 30) {
+  await pause(lifetime * 1000 + 150);
+  const expired = await signedOut.request(datasetPath, { headers: { Cookie: replacement } });
+  assert.equal(expired.status, 401);
+  assert.equal((await expired.json()).code, "authentication_required");
+  const canceledReauth = await authorize(retry, { workspace: development.id });
+  await expectFailure(retry, canceledReauth, "cancelled", development.id);
+  await signIn(retry, "fixture-analyst", development.id);
+  assert.equal((await retry.request(datasetPath)).status, 200);
+  console.log("Verified forced session expiry, rejection of the old cookie, and reauthentication retry.");
+}
 
 console.log("Verified both workspace OIDC issuers, cancellation and retry, invalid callbacks, membership, cookie protection, dataset access, CSRF, and sign-out.");

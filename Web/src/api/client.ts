@@ -34,84 +34,110 @@ export async function listWorkspaces(signal: AbortSignal): Promise<WorkspaceSumm
   return data.workspaces;
 }
 
-export async function listDatasets(signal: AbortSignal): Promise<DatasetSummary[]> {
-  const { data, error } = await api.GET("/api/v1/datasets", { signal });
-  if (!data) throw new Error(error?.message ?? "Could not read the dataset catalog.");
-  return data.datasets;
-}
+export type ReportApi = ReturnType<typeof createReportApi>;
 
-export async function readDataset(datasetId: string, signal: AbortSignal): Promise<Dataset> {
-  const { data, error } = await api.GET("/api/v1/datasets/{datasetId}", {
-    params: { path: { datasetId } },
-    signal,
-  });
-  if (!data) throw new Error(error?.message ?? "Could not read the dataset.");
-  return data;
-}
-
-export function pivotTransport(csrfToken: string): PivotTransport {
+export function createReportApi(
+  csrfToken: string, sessionSignal: AbortSignal, onSessionLost: (current?: Session) => void,
+) {
   const header = { "X-CSRF-Token": csrfToken };
-  return {
-    async start(body) {
-      const { data, error } = await api.POST("/api/v1/pivots", { params: { header }, body });
-      if (!data) throw new PivotRequestError(error?.message ?? "Could not start the pivot.", error?.details);
-      return data;
-    },
-    async refresh(reportId) {
-      const { data, error } = await api.POST("/api/v1/reports/{reportId}/refresh", {
-        params: { path: { reportId }, header },
-      });
-      if (!data) throw new PivotRequestError(error?.message ?? "Could not refresh the report.", error?.details);
-      return data;
-    },
-    async read(queryId, signal) {
-      const { data, error } = await api.GET("/api/v1/pivots/{queryId}", {
-        params: { path: { queryId } },
-        cache: "no-store",
-        signal,
-      });
-      if (!data) throw new PivotRequestError(error?.message ?? "Could not read the pivot.", error?.details);
-      return data;
-    },
-    async cancel(queryId) {
-      const { response, error } = await api.DELETE("/api/v1/pivots/{queryId}", {
-        params: { path: { queryId }, header },
-      });
-      if (!response.ok && !(response.status === 409 && error?.code === "query_finished")) {
-        throw new PivotRequestError(error?.message ?? "Could not cancel the pivot.", error?.details);
+  const api = createClient<paths>({
+    mode: "same-origin",
+    headers: header,
+    async fetch(request) {
+      const signal = AbortSignal.any([request.signal, sessionSignal]);
+      const response = await fetch(request, { signal });
+      signal.throwIfAborted();
+      if (response.status === 401) {
+        onSessionLost();
+      } else if (response.status === 403 && request.method !== "GET") {
+        // Keep the API's 403 for invalid CSRF proof. Check if this editor's cookie has changed.
+        const current = await readSession(signal).catch(() => undefined);
+        if (current && (current.status === "signedOut" || current.csrfToken !== csrfToken)) onSessionLost(current);
       }
+      signal.throwIfAborted();
+      return response;
     },
-  };
-}
-
-export async function listReports(signal: AbortSignal): Promise<ReportSummary[]> {
-  const { data, error } = await api.GET("/api/v1/reports", { cache: "no-store", signal });
-  if (!data) throw new Error(error?.message ?? "Could not list saved reports.");
-  return data.reports;
-}
-
-export async function readReport(reportId: string, signal: AbortSignal): Promise<SavedReport> {
-  const { data, error } = await api.GET("/api/v1/reports/{reportId}", {
-    params: { path: { reportId } },
-    cache: "no-store",
-    signal,
   });
-  if (!data) throw new Error(error?.message ?? "Could not open the report.");
-  return data;
-}
 
-export async function saveReport(body: SaveReportRequest, csrfToken: string, reportId?: string): Promise<SavedReport> {
-  const header = { "X-CSRF-Token": csrfToken };
-  const { data, error } = reportId
-    ? await api.PUT("/api/v1/reports/{reportId}", { params: { path: { reportId }, header }, body })
-    : await api.POST("/api/v1/reports", { params: { header }, body });
-  if (!data) throw new PivotRequestError(error?.message ?? "Could not save the report.", error?.details);
-  return data;
+  async function listDatasets(signal: AbortSignal): Promise<DatasetSummary[]> {
+    const { data, error } = await api.GET("/api/v1/datasets", { signal });
+    if (!data) throw new Error(error?.message ?? "Could not read the dataset catalog.");
+    return data.datasets;
+  }
+
+  async function readDataset(datasetId: string, signal: AbortSignal): Promise<Dataset> {
+    const { data, error } = await api.GET("/api/v1/datasets/{datasetId}", {
+      params: { path: { datasetId } },
+      signal,
+    });
+    if (!data) throw new Error(error?.message ?? "Could not read the dataset.");
+    return data;
+  }
+
+  function pivotTransport(): PivotTransport {
+    return {
+      async start(body) {
+        const { data, error } = await api.POST("/api/v1/pivots", { params: { header }, body });
+        if (!data) throw new PivotRequestError(error?.message ?? "Could not start the pivot.", error?.details);
+        return data;
+      },
+      async refresh(reportId) {
+        const { data, error } = await api.POST("/api/v1/reports/{reportId}/refresh", {
+          params: { path: { reportId }, header },
+        });
+        if (!data) throw new PivotRequestError(error?.message ?? "Could not refresh the report.", error?.details);
+        return data;
+      },
+      async read(queryId, signal) {
+        const { data, error } = await api.GET("/api/v1/pivots/{queryId}", {
+          params: { path: { queryId } },
+          cache: "no-store",
+          signal,
+        });
+        if (!data) throw new PivotRequestError(error?.message ?? "Could not read the pivot.", error?.details);
+        return data;
+      },
+      async cancel(queryId) {
+        const { response, error } = await api.DELETE("/api/v1/pivots/{queryId}", {
+          params: { path: { queryId }, header },
+        });
+        if (!response.ok && !(response.status === 409 && error?.code === "query_finished")) {
+          throw new PivotRequestError(error?.message ?? "Could not cancel the pivot.", error?.details);
+        }
+      },
+    };
+  }
+
+  async function listReports(signal: AbortSignal): Promise<ReportSummary[]> {
+    const { data, error } = await api.GET("/api/v1/reports", { cache: "no-store", signal });
+    if (!data) throw new Error(error?.message ?? "Could not list saved reports.");
+    return data.reports;
+  }
+
+  async function readReport(reportId: string, signal: AbortSignal): Promise<SavedReport> {
+    const { data, error } = await api.GET("/api/v1/reports/{reportId}", {
+      params: { path: { reportId } },
+      cache: "no-store",
+      signal,
+    });
+    if (!data) throw new Error(error?.message ?? "Could not open the report.");
+    return data;
+  }
+
+  async function saveReport(body: SaveReportRequest, reportId?: string): Promise<SavedReport> {
+    const { data, error } = reportId
+      ? await api.PUT("/api/v1/reports/{reportId}", { params: { path: { reportId }, header }, body })
+      : await api.POST("/api/v1/reports", { params: { header }, body });
+    if (!data) throw new PivotRequestError(error?.message ?? "Could not save the report.", error?.details);
+    return data;
+  }
+
+  return { signal: sessionSignal, listDatasets, readDataset, pivotTransport, listReports, readReport, saveReport };
 }
 
 export async function endSession(csrfToken: string): Promise<void> {
   const { response } = await api.POST("/api/v1/session/sign-out", {
     params: { header: { "X-CSRF-Token": csrfToken } },
   });
-  if (!response.ok) throw new Error("Could not sign out.");
+  if (!response.ok && response.status !== 401) throw new Error("Could not sign out.");
 }

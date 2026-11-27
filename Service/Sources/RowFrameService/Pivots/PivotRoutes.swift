@@ -28,8 +28,8 @@ struct PivotRoutes: Sendable {
 
     func start(_ input: PivotRequest, for request: Request) async throws -> PivotJobStatus {
         let plan = try Self.authorizedPlan(input, for: request)
-        let owner = try request.auth.require(BrowserSession.self).id
-        return try await jobs.start(plan, owner: owner, database: requireDatabase(), on: request.eventLoop, logger: request.logger)
+        let session = try request.auth.require(BrowserSession.self)
+        return try await jobs.start(plan, session: session, database: requireDatabase(), on: request.eventLoop, logger: request.logger)
     }
 
     static func authorizedPlan(_ input: PivotRequest, for request: Request) throws -> MySQLPivotPlan {
@@ -50,20 +50,20 @@ struct PivotRoutes: Sendable {
     }
 
     private func state(_ request: Request) async throws -> PivotJobStatus {
-        let (id, owner) = try queryIdentity(request)
-        return try await jobs.state(id, owner: owner)
+        let (id, session) = try queryIdentity(request)
+        return try await jobs.state(id, session: session)
     }
 
     private func cancel(_ request: Request) async throws -> HTTPStatus {
-        let (id, owner) = try queryIdentity(request)
-        try await jobs.cancel(id, owner: owner)
+        let (id, session) = try queryIdentity(request)
+        try await jobs.cancel(id, session: session)
         return .noContent
     }
 
-    private func queryIdentity(_ request: Request) throws -> (String, String) {
+    private func queryIdentity(_ request: Request) throws -> (String, BrowserSession) {
         _ = try FixtureWorkspace.authorizedDataset(FixtureWorkspace.dataset.id.rawValue, for: request)
         let session = try request.auth.require(BrowserSession.self)
-        return (try request.parameters.require("queryId"), session.id)
+        return (try request.parameters.require("queryId"), session)
     }
 
     private struct SearchParameters: Content {
@@ -73,6 +73,7 @@ struct PivotRoutes: Sendable {
     }
 
     private func members(_ request: Request) async throws -> MemberPage {
+        let session = try request.auth.require(BrowserSession.self)
         let catalog = try FixtureWorkspace.authorizedDataset(request.parameters.get("datasetId"), for: request)
         let field = FieldID(try request.parameters.require("fieldId"))
         guard catalog.fields.contains(where: { $0.id == field && $0.valueType == .member }),
@@ -87,12 +88,14 @@ struct PivotRoutes: Sendable {
             throw APIProblem(.badRequest, code: "invalid_member_search", message: "Check the search text, limit, and cursor.")
         }
         do {
-            return try await jobs.search(plan, database: requireDatabase(), on: request.eventLoop, logger: request.logger)
+            return try await jobs.search(plan, session: session, database: requireDatabase(), on: request.eventLoop, logger: request.logger)
         } catch let problem as APIProblem {
             throw problem
         } catch MySQLReadFailure.timedOut {
+            try session.requireActive()
             throw APIProblem(.gatewayTimeout, code: "query_timeout", message: "The member search exceeded its time limit.")
         } catch {
+            try session.requireActive()
             throw APIProblem(.serviceUnavailable, code: "query_failed", message: "The database could not complete the member search.")
         }
     }
