@@ -164,7 +164,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List the caller's saved reports */
+        /**
+         * List the caller's saved reports
+         * @description Lists owned reports for datasets the caller can currently read.
+         */
         get: operations["listReports"];
         put?: never;
         /** Save a new report definition */
@@ -180,7 +183,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                reportId: components["schemas"]["Identifier"];
+                reportId: components["parameters"]["ReportId"];
             };
             cookie?: never;
         };
@@ -189,6 +192,26 @@ export interface paths {
         /** Replace a report definition owned by the caller */
         put: operations["updateReport"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reports/{reportId}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rerun a report owned by the caller against current data
+         * @description Starts a regular pivot job using the current saved definition. Poll or cancel the returned query ID through the pivot endpoints.
+         */
+        post: operations["refreshReport"];
         delete?: never;
         options?: never;
         head?: never;
@@ -411,6 +434,12 @@ export interface components {
             updatedAt: string;
             definition: components["schemas"]["ReportDefinition"];
         };
+        ReportRefreshAccepted: {
+            queryId: components["schemas"]["Identifier"];
+            /** @constant */
+            status: "queued";
+            report: components["schemas"]["SavedReport"];
+        };
         ReportList: {
             reports: {
                 id: components["schemas"]["Identifier"];
@@ -535,6 +564,7 @@ export interface components {
         /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
         CSRFHeader: components["schemas"]["CSRFToken"];
         DatasetId: components["schemas"]["Identifier"];
+        ReportId: components["schemas"]["Identifier"];
     };
     requestBodies: {
         SaveReport: {
@@ -955,19 +985,27 @@ export interface operations {
                     "application/json": components["schemas"]["ReportList"];
                 };
             };
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["DatasetAccessDenied"];
             default: components["responses"]["Error"];
         };
     };
     createReport: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
+                "X-CSRF-Token": components["parameters"]["CSRFHeader"];
+            };
             path?: never;
             cookie?: never;
         };
         requestBody: components["requestBodies"]["SaveReport"];
         responses: {
             201: components["responses"]["SavedReport"];
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["PivotWriteDenied"];
+            404: components["responses"]["Error"];
             422: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
@@ -977,13 +1015,15 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                reportId: components["schemas"]["Identifier"];
+                reportId: components["parameters"]["ReportId"];
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
             200: components["responses"]["SavedReport"];
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["DatasetAccessDenied"];
             404: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
@@ -991,15 +1031,84 @@ export interface operations {
     updateReport: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
+                "X-CSRF-Token": components["parameters"]["CSRFHeader"];
+            };
             path: {
-                reportId: components["schemas"]["Identifier"];
+                reportId: components["parameters"]["ReportId"];
             };
             cookie?: never;
         };
         requestBody: components["requestBodies"]["SaveReport"];
         responses: {
             200: components["responses"]["SavedReport"];
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["PivotWriteDenied"];
+            404: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    refreshReport: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
+                "X-CSRF-Token": components["parameters"]["CSRFHeader"];
+            };
+            path: {
+                reportId: components["parameters"]["ReportId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The queued query and the saved report snapshot it will run. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "queryId": "query-1",
+                     *       "status": "queued",
+                     *       "report": {
+                     *         "id": "report-1",
+                     *         "name": "Inventory by stock state",
+                     *         "updatedAt": "2026-11-26T17:00:00Z",
+                     *         "definition": {
+                     *           "formatVersion": 1,
+                     *           "pivot": {
+                     *             "datasetId": "inventory",
+                     *             "rows": [
+                     *               "warehouse"
+                     *             ],
+                     *             "columns": [
+                     *               "stock-state"
+                     *             ],
+                     *             "measures": [
+                     *               "sum-quantity-on-hand",
+                     *               "row-count"
+                     *             ],
+                     *             "filters": [],
+                     *             "inputs": []
+                     *           },
+                     *           "display": {
+                     *             "memberLabels": "label",
+                     *             "measureAxis": "columns",
+                     *             "excludeZeros": false
+                     *           }
+                     *         }
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ReportRefreshAccepted"];
+                };
+            };
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["PivotWriteDenied"];
             404: components["responses"]["Error"];
             422: components["responses"]["Error"];
             default: components["responses"]["Error"];

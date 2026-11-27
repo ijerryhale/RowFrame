@@ -1,7 +1,6 @@
 import Foundation
 import MySQLKit
 import NIOCore
-import NIOSSL
 import Vapor
 
 struct MySQLFixtureReading: Encodable, Sendable {
@@ -15,37 +14,17 @@ struct MySQLFixtureReading: Encodable, Sendable {
 }
 
 struct MySQLFixtureDatabase: Sendable {
-    private let configuration: MySQLConfiguration
+    private let mysql: LocalMySQL
 
     init() throws {
-        let host = Environment.get("ROWFRAME_MYSQL_HOST") ?? "127.0.0.1"
-        let portText = Environment.get("ROWFRAME_MYSQL_PORT") ?? "3306"
-        guard let port = UInt16(portText), port > 0 else {
-            throw StartupError("ROWFRAME_MYSQL_PORT must be a valid TCP port.")
-        }
-        let passwordPath = Environment.get("ROWFRAME_MYSQL_QUERY_PASSWORD_FILE") ?? ".mysql/query-password"
-        let password = try String(contentsOfFile: passwordPath, encoding: .utf8).trimmingCharacters(in: .newlines)
-        guard !password.isEmpty else { throw StartupError("The MySQL query password file is empty.") }
-
-        let caPath = Environment.get("ROWFRAME_MYSQL_CA") ?? ".mysql/tls/ca.pem"
-        let anchors = try NIOSSLCertificate.fromPEMFile(caPath)
-        guard !anchors.isEmpty else { throw StartupError("The MySQL CA file contains no certificates.") }
-        var tls = TLSConfiguration.makeClientConfiguration()
-        tls.minimumTLSVersion = .tlsv12
-        tls.certificateVerification = .fullVerification
-        tls.trustRoots = .certificates(anchors)
-        configuration = MySQLConfiguration(
-            hostname: host,
-            port: Int(port),
-            username: "rowframe_query",
-            password: password,
-            database: "rowframe_fixture",
-            tlsConfiguration: tls
+        mysql = try LocalMySQL(
+            username: "rowframe_query", database: "rowframe_fixture",
+            passwordKey: "ROWFRAME_MYSQL_QUERY_PASSWORD_FILE", defaultPasswordPath: ".mysql/query-password"
         )
     }
 
     func verify(on eventLoop: any EventLoop, logger: Logger) async throws -> MySQLFixtureReading {
-        let connection = try await open(on: eventLoop, logger: logger)
+        let connection = try await mysql.open(on: eventLoop, logger: logger)
         do {
             let reading = try await readFixture(using: connection)
             try await connection.close().get()
@@ -113,7 +92,7 @@ struct MySQLFixtureDatabase: Sendable {
         _ sql: String, binds: [MySQLData], on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl
     ) async throws -> [MySQLRow] {
         try await control.check()
-        let connection = try await open(on: eventLoop, logger: logger)
+        let connection = try await mysql.open(on: eventLoop, logger: logger)
         do {
             let ids = try await connection.simpleQuery("SELECT CONNECTION_ID() AS connection_id").get()
             guard let id = ids.first?.column("connection_id")?.uint64 else { throw MySQLReadFailure.invalidPlan }
@@ -135,34 +114,11 @@ struct MySQLFixtureDatabase: Sendable {
         }
     }
 
-    private func open(on loop: any EventLoop, logger: Logger) async throws -> MySQLConnection {
-        try await loop.flatSubmit {
-            let completed = NIOLoopBoundBox(false, eventLoop: loop)
-            let result = loop.makePromise(of: MySQLConnection.self)
-            let timeout = loop.scheduleTask(in: .seconds(2)) {
-                completed.value = true
-                result.fail(MySQLReadFailure.timedOut)
-            }
-            MySQLConnectionSource(configuration: configuration).makeConnection(logger: logger, on: loop).whenComplete { outcome in
-                if completed.value {
-                    if case .success(let lateConnection) = outcome {
-                        lateConnection.close().whenComplete { _ in }
-                    }
-                    return
-                }
-                completed.value = true
-                timeout.cancel()
-                result.completeWith(outcome)
-            }
-            return result.futureResult
-        }.get()
-    }
-
     private func interrupt(_ work: MySQLConnection, id: UInt64, logger: Logger) async {
         // Keep the connection open until MySQLNIO handles the interruption and closes its prepared statement.
         // The ID comes only from CONNECTION_ID() on the live work connection.
         do {
-            let control = try await open(on: work.eventLoop, logger: logger)
+            let control = try await mysql.open(on: work.eventLoop, logger: logger)
             let timeout = control.eventLoop.scheduleTask(in: .seconds(1)) { control.close().whenComplete { _ in } }
             if !work.isClosed {
                 do {

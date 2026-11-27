@@ -266,6 +266,8 @@ paths:
     get:
       operationId: listReports
       summary: List the caller's saved reports
+      description: Lists owned reports for datasets the caller can currently read.
+      security: [{ SessionCookie: [] }]
       responses:
         '200':
           description: Saved report summaries.
@@ -275,35 +277,86 @@ paths:
               example:
                 reports:
                   - { id: report-1, name: Inventory by stock state, datasetId: inventory, updatedAt: '2026-11-26T17:00:00Z' }
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/DatasetAccessDenied' }
         default: { $ref: '#/components/responses/Error' }
     post:
       operationId: createReport
       summary: Save a new report definition
+      security: [{ SessionCookie: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/CSRFHeader' }
       requestBody: { $ref: '#/components/requestBodies/SaveReport' }
       responses:
         '201': { $ref: '#/components/responses/SavedReport' }
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/PivotWriteDenied' }
+        '404': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
 
   /api/v1/reports/{reportId}:
     parameters:
-      - name: reportId
-        in: path
-        required: true
-        schema: { $ref: '#/components/schemas/Identifier' }
+      - { $ref: '#/components/parameters/ReportId' }
     get:
       operationId: getReport
       summary: Open a report owned by the caller
+      security: [{ SessionCookie: [] }]
       responses:
         '200': { $ref: '#/components/responses/SavedReport' }
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/DatasetAccessDenied' }
         '404': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
     put:
       operationId: updateReport
       summary: Replace a report definition owned by the caller
+      security: [{ SessionCookie: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/CSRFHeader' }
       requestBody: { $ref: '#/components/requestBodies/SaveReport' }
       responses:
         '200': { $ref: '#/components/responses/SavedReport' }
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/PivotWriteDenied' }
+        '404': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /api/v1/reports/{reportId}/refresh:
+    post:
+      operationId: refreshReport
+      summary: Rerun a report owned by the caller against current data
+      description: Starts a regular pivot job using the current saved definition. Poll or cancel the returned query ID through the pivot endpoints.
+      security: [{ SessionCookie: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ReportId' }
+        - { $ref: '#/components/parameters/CSRFHeader' }
+      responses:
+        '202':
+          description: The queued query and the saved report snapshot it will run.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReportRefreshAccepted' }
+              example:
+                queryId: query-1
+                status: queued
+                report:
+                  id: report-1
+                  name: Inventory by stock state
+                  updatedAt: '2026-11-26T17:00:00Z'
+                  definition:
+                    formatVersion: 1
+                    pivot:
+                      datasetId: inventory
+                      rows: [warehouse]
+                      columns: [stock-state]
+                      measures: [sum-quantity-on-hand, row-count]
+                      filters: []
+                      inputs: []
+                    display: { memberLabels: label, measureAxis: columns, excludeZeros: false }
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/PivotWriteDenied' }
         '404': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
@@ -323,6 +376,11 @@ components:
       example: abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG
     DatasetId:
       name: datasetId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Identifier' }
+    ReportId:
+      name: reportId
       in: path
       required: true
       schema: { $ref: '#/components/schemas/Identifier' }
@@ -753,7 +811,7 @@ components:
       additionalProperties: false
       required: [name, definition]
       properties:
-        name: { type: string, minLength: 1 }
+        name: { type: string, minLength: 1, maxLength: 120 }
         definition: { $ref: '#/components/schemas/ReportDefinition' }
     SavedReport:
       type: object
@@ -764,6 +822,14 @@ components:
         name: { type: string, minLength: 1 }
         updatedAt: { type: string, format: date-time }
         definition: { $ref: '#/components/schemas/ReportDefinition' }
+    ReportRefreshAccepted:
+      type: object
+      additionalProperties: false
+      required: [queryId, status, report]
+      properties:
+        queryId: { $ref: '#/components/schemas/Identifier' }
+        status: { type: string, const: queued }
+        report: { $ref: '#/components/schemas/SavedReport' }
     ReportList:
       type: object
       additionalProperties: false

@@ -1,5 +1,5 @@
 import { Fragment, useMemo, type ReactNode } from "react";
-import { toGrid, type GridCell } from "./state";
+import { toGrid, type GridCell, type ReportDraft } from "./state";
 
 type Grid = ReturnType<typeof toGrid>;
 
@@ -16,8 +16,8 @@ function HeaderLabel({ header, total }: { header: Grid["rows"][number]; total: s
   ));
 }
 
-function resultCells(grid: Grid, cells: readonly GridCell[]) {
-  const count = grid.measures.length;
+function resultCells(grid: Grid, cells: readonly GridCell[], excludeZeros: boolean, measureIndex?: number) {
+  const count = measureIndex === undefined ? grid.measures.length : 1;
   const entries: ReactNode[] = [];
   let nextColumn = 0;
 
@@ -34,9 +34,12 @@ function resultCells(grid: Grid, cells: readonly GridCell[]) {
   for (const { column, values } of cells) {
     addGap(column);
     for (const [index, value] of values.entries()) {
+      if (measureIndex !== undefined && index !== measureIndex) continue;
       entries.push(
         <td key={`${grid.columns[column].key}-${grid.measures[index].id}`} className="number-cell">
-          {value.type === "null" ? <span className="null-value">NULL</span> : value.exact}
+          {value.type === "null"
+            ? <span className="null-value">NULL</span>
+            : excludeZeros && /^-?0+(?:\.0+)?$/.test(value.exact) ? "" : value.exact}
         </td>,
       );
     }
@@ -46,48 +49,66 @@ function resultCells(grid: Grid, cells: readonly GridCell[]) {
   return entries;
 }
 
-export function PivotTable({ result, rowAxis, columnAxis }: {
+export function PivotTable({ result, rowAxis, columnAxis, display }: {
   result: Parameters<typeof toGrid>[0];
   rowAxis: string;
   columnAxis: string;
+  display: ReportDraft["display"];
 }) {
-  const grid = useMemo(() => toGrid(result), [result]);
+  const grid = useMemo(() => toGrid(result, display.memberLabels), [result, display.memberLabels]);
   if (grid.rows.length === 0 || grid.columns.length === 0) return <p role="status">No matching data.</p>;
 
+  const measuresOnRows = display.measureAxis === "rows";
   return (
     <div className="table-scroll" role="region" aria-label="Pivot result table" tabIndex={0}>
       <table>
         <caption className="visually-hidden">Pivot results by {rowAxis} and {columnAxis}</caption>
         <colgroup span={1} />
-        {grid.columns.map((column) => <colgroup key={column.key} span={grid.measures.length} />)}
+        {measuresOnRows && <colgroup span={1} />}
+        {grid.columns.map((column) => <colgroup key={column.key} span={measuresOnRows ? 1 : grid.measures.length} />)}
         <thead>
           <tr>
-            <th rowSpan={2} scope="col">
+            <th className="axis-corner" rowSpan={measuresOnRows ? undefined : 2} scope="col">
               {rowAxis}
               <span className="column-axis">{columnAxis} →</span>
             </th>
+            {measuresOnRows && <th scope="col">Measure</th>}
             {grid.columns.map((column) => (
-              <th key={column.key} scope="colgroup" colSpan={grid.measures.length}>
+              <th key={column.key} scope={measuresOnRows ? "col" : "colgroup"} colSpan={measuresOnRows ? 1 : grid.measures.length}>
                 <HeaderLabel header={column} total="Total" />
               </th>
             ))}
           </tr>
-          <tr>
+          {!measuresOnRows && <tr>
             {grid.columns.map((column) => (
               <Fragment key={column.key}>
                 {grid.measures.map((measure) => <th key={measure.id} scope="col">{measure.label}</th>)}
               </Fragment>
             ))}
-          </tr>
+          </tr>}
         </thead>
-        <tbody>
-          {grid.rows.map((row, index) => (
-            <tr key={row.key}>
-              <th scope="row"><HeaderLabel header={row} total="Total" /></th>
-              {resultCells(grid, grid.cells[index])}
-            </tr>
-          ))}
-        </tbody>
+        {measuresOnRows
+          ? grid.rows.map((row, index) => (
+            <tbody key={row.key}>
+              {grid.measures.map((measure, measureIndex) => (
+                <tr key={measure.id}>
+                  {measureIndex === 0 && (
+                    <th scope="rowgroup" rowSpan={grid.measures.length}><HeaderLabel header={row} total="Total" /></th>
+                  )}
+                  <th scope="row" className="measure-row-label">{measure.label}</th>
+                  {resultCells(grid, grid.cells[index], display.excludeZeros, measureIndex)}
+                </tr>
+              ))}
+            </tbody>
+          ))
+          : <tbody>
+            {grid.rows.map((row, index) => (
+              <tr key={row.key}>
+                <th scope="row"><HeaderLabel header={row} total="Total" /></th>
+                {resultCells(grid, grid.cells[index], display.excludeZeros)}
+              </tr>
+            ))}
+          </tbody>}
       </table>
     </div>
   );

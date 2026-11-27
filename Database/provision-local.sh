@@ -31,6 +31,7 @@ cat >> "$statements" <<SQL
 CREATE USER IF NOT EXISTS 'rowframe_query'@'127.0.0.1' IDENTIFIED BY '$query_password' REQUIRE SSL;
 CREATE USER IF NOT EXISTS 'rowframe_report_store'@'127.0.0.1' IDENTIFIED BY '$report_password' REQUIRE SSL;
 GRANT SELECT ON rowframe_fixture.approved_order_lines TO 'rowframe_query'@'127.0.0.1';
+GRANT SELECT, INSERT, UPDATE ON rowframe_reports.saved_reports TO 'rowframe_report_store'@'127.0.0.1';
 SQL
 
 "$mysql_bin" --no-defaults --protocol=SOCKET --user=root --password --batch < "$statements"

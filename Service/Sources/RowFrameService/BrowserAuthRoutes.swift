@@ -22,6 +22,7 @@ struct BrowserAuthRoutes: Sendable {
         let signedIn = api.grouped(RequireBrowserSession(sessions: sessions))
         FixtureWorkspace.register(on: signedIn)
         pivots.register(on: signedIn)
+        ReportRoutes(pivots: pivots).register(on: signedIn)
         signedIn.grouped(RequireCSRF()).post("session", "sign-out") { request -> Response in
             let session = try request.auth.require(BrowserSession.self)
             await sessions.signOut(id: session.id)

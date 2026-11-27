@@ -83,10 +83,11 @@ bash Database/make-local-tls.sh .mysql/tls
 
 The seed creates one row per order line with region, channel, and exact line
 amount. The service query account can select only the approved view. A
-separate account and schema are reserved for the report store, with table
-grants to be added when the store is implemented. Both accounts are restricted
-to loopback and require TLS. Generated passwords are kept under the ignored
-`.mysql` directory.
+separate account can select, insert, and update only
+`rowframe_reports.saved_reports`. Both accounts are restricted to loopback
+and require TLS. Generated passwords are kept under the ignored `.mysql`
+directory. Rerun `Database/provision-local.sh` on an existing fixture to add
+the saved-report table and its grants.
 
 Place `ca.pem`, `server-cert.pem`, and `server-key.pem` in a private directory
 readable by the MySQL daemon. Use an absolute path in the MySQL admin session
@@ -118,14 +119,15 @@ boundaries.
 Use `ROWFRAME_MYSQL_HOST` and `ROWFRAME_MYSQL_PORT` to override
 `127.0.0.1:3306`, `ROWFRAME_MYSQL_CA` to select a different CA file, or
 `ROWFRAME_MYSQL_QUERY_PASSWORD_FILE` to select a different query password file.
+Use `ROWFRAME_MYSQL_REPORT_PASSWORD_FILE` to override `.mysql/report-password`.
 
 ## v1 API contract
 
 The [OpenAPI document](Service/Sources/RowFrameService/Resources/openapi.yaml)
 defines dataset discovery, member search, asynchronous pivots, and saved reports.
 The local service publishes it at `/api/v1/openapi.yaml`. Session, dataset,
-member search, and pivot endpoints are available. The public examples use a
-separate sample catalog. Saved report operations are specified for later slices.
+member search, pivot, and saved report endpoints are available. The public
+examples use a separate sample catalog.
 
 Run these commands from the repository root after changing the contract.
 
@@ -180,6 +182,31 @@ The script compares API cells to direct MySQL `GROUP BY` output. Set
 `ROWFRAME_MYSQL_TEST_ADMIN_CNF` to a private MySQL administrator option file to
 also verify cancellation, supersession, and timeout with a temporary lock on
 the local fixture table. The lock is released when that test connection closes.
+
+## Save, reopen, and refresh a report
+
+In the report builder, enter a **Report name** and choose **Save report**.
+Reload the page, then open that report from **Saved reports**. The builder
+restores the ordered fields and measures, saved filters and inputs, and display
+options. **Refresh saved report** runs the saved definition against current
+data. To use edited settings on refresh, save the changes first.
+
+RowFrame stores the v1 definition in MySQL and associates it with the signed-in
+account. Open, update, and refresh check ownership and current dataset access.
+The refresh endpoint returns a query ID that uses the usual pivot result and
+cancellation endpoints.
+
+With the service and identity provider running, run the saved-report
+integration check using a private local MySQL administrator option file.
+
+```sh
+ROWFRAME_MYSQL_TEST_ADMIN_CNF=/absolute/private/admin.cnf \
+  NODE_EXTRA_CA_CERTS=.tls/localhost.pem node Database/check-reports.mjs
+```
+
+The check compares the baseline and refreshed West/Direct cells with SQL,
+verifies owner and dataset access, and removes its temporary fixture rows and
+reports.
 
 ## Desktop browser targets
 

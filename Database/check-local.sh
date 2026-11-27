@@ -84,4 +84,7 @@ expect_denied() {
 expect_denied 'UPDATE rowframe_fixture.approved_order_lines SET line_amount = line_amount WHERE 1 = 0' "${mysql_query[@]}"
 expect_denied 'SELECT order_line_id FROM rowframe_fixture.order_lines LIMIT 0' "${mysql_query[@]}"
 expect_denied 'SELECT order_line_id FROM rowframe_fixture.approved_order_lines LIMIT 0' "${mysql_reports[@]}"
+expect_denied 'UPDATE rowframe_reports.saved_reports SET name = name WHERE 1 = 0' "${mysql_query[@]}"
+expect_denied "INSERT INTO rowframe_reports.saved_reports (id) SELECT '00000000-0000-0000-0000-000000000000' WHERE 1 = 0" "${mysql_query[@]}"
+"${mysql_reports[@]}" --execute='SELECT id FROM rowframe_reports.saved_reports LIMIT 0'
 printf 'Verified exact JSON values, certificate rejection, and both account boundaries.\n'

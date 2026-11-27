@@ -3,6 +3,7 @@ import type { PivotGridState } from "./state";
 
 type Schemas = components["schemas"];
 type PivotDefinition = Schemas["PivotDefinition"];
+type Accepted = Schemas["PivotAccepted"] | Schemas["ReportRefreshAccepted"];
 type ErrorDetails = Schemas["ApiError"]["details"];
 
 export class PivotRequestError extends Error {
@@ -16,12 +17,14 @@ export class PivotRequestError extends Error {
 
 export interface PivotTransport {
   start(definition: PivotDefinition): Promise<Schemas["PivotAccepted"]>;
+  refresh(reportId: string): Promise<Schemas["ReportRefreshAccepted"]>;
   read(queryId: string, signal: AbortSignal): Promise<Schemas["PivotQuery"]>;
   cancel(queryId: string): Promise<void>;
 }
 
 interface Run {
   poll: AbortController;
+  onReport?: (report: Schemas["SavedReport"]) => void;
   queryId?: string;
   cancelledAt?: number;
 }
@@ -50,7 +53,7 @@ export function createPivotRunner(api: PivotTransport, publish: (state: PivotGri
     if (run.queryId !== undefined) cancelQuery(run.queryId, run.cancelledAt);
   }
 
-  async function poll(run: Run, receipt: Promise<Schemas["PivotAccepted"] | undefined>) {
+  async function poll(run: Run, receipt: Promise<Accepted | undefined>) {
     try {
       const accepted = await receipt;
       if (!accepted) return;
@@ -61,6 +64,7 @@ export function createPivotRunner(api: PivotTransport, publish: (state: PivotGri
         return;
       }
 
+      if ("report" in accepted) run.onReport?.(accepted.report);
       while (active === run) {
         const query = await api.read(queryId, run.poll.signal);
         if (active !== run) return;
@@ -91,18 +95,25 @@ export function createPivotRunner(api: PivotTransport, publish: (state: PivotGri
     }
   }
 
+  function start(request: () => Promise<Accepted>, onReport?: Run["onReport"]) {
+    discard();
+    const run: Run = { poll: new AbortController(), onReport };
+    active = run;
+    publish({ status: "loading" });
+
+    // The service supersedes jobs in POST arrival order. Wait for the
+    // previous receipt and keep it available to cancel by ID if needed.
+    const receipt = starts.then(() => active === run ? request() : undefined);
+    starts = receipt.then(() => undefined, () => undefined);
+    void poll(run, receipt);
+  }
+
   return {
     run(definition: PivotDefinition) {
-      discard();
-      const run: Run = { poll: new AbortController() };
-      active = run;
-      publish({ status: "loading" });
-
-      // The service supersedes jobs in POST arrival order. Wait for the
-      // previous receipt and keep it available to cancel by ID if needed.
-      const receipt = starts.then(() => active === run ? api.start(definition) : undefined);
-      starts = receipt.then(() => undefined, () => undefined);
-      void poll(run, receipt);
+      start(() => api.start(definition));
+    },
+    refresh(reportId: string, onReport: NonNullable<Run["onReport"]>) {
+      start(() => api.refresh(reportId), onReport);
     },
     cancel() {
       if (!active) return;

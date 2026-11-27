@@ -1,6 +1,16 @@
 CREATE DATABASE IF NOT EXISTS rowframe_fixture;
 CREATE DATABASE IF NOT EXISTS rowframe_reports;
 
+CREATE TABLE IF NOT EXISTS rowframe_reports.saved_reports (
+    id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    owner_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    dataset_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    name VARCHAR(120) NOT NULL,
+    definition JSON NOT NULL,
+    updated_at DATETIME(6) NOT NULL,
+    INDEX reports_by_owner (owner_id, dataset_id, updated_at, id)
+) ENGINE = InnoDB DEFAULT CHARACTER SET utf8mb4;
+
 CREATE TABLE IF NOT EXISTS rowframe_fixture.regions (
     region_id BIGINT UNSIGNED PRIMARY KEY,
     region_label VARCHAR(64) NOT NULL

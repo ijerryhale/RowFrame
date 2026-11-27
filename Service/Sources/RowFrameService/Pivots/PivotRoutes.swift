@@ -20,11 +20,23 @@ struct PivotRoutes: Sendable {
         } catch {
             throw APIProblem(.unprocessableEntity, code: "invalid_pivot", message: "Check the pivot definition and value types.")
         }
+        let receipt = try await start(input, for: request)
+        let response = Response(status: .accepted)
+        try response.content.encode(receipt)
+        return response
+    }
+
+    func start(_ input: PivotRequest, for request: Request) async throws -> PivotJobStatus {
+        let plan = try Self.authorizedPlan(input, for: request)
+        let owner = try request.auth.require(BrowserSession.self).id
+        return try await jobs.start(plan, owner: owner, database: requireDatabase(), on: request.eventLoop, logger: request.logger)
+    }
+
+    static func authorizedPlan(_ input: PivotRequest, for request: Request) throws -> MySQLPivotPlan {
         let catalog = try FixtureWorkspace.authorizedDataset(input.datasetId, for: request)
         let definition = try input.definition()
-        let plan: MySQLPivotPlan
         do {
-            plan = try MySQLPivotPlan(definition, catalog: catalog)
+            return try MySQLPivotPlan(definition, catalog: catalog)
         } catch let error as PivotValidationError {
             throw Self.validationProblem(error, definition: definition)
         } catch MySQLReadFailure.invalidFilter(let field) {
@@ -35,11 +47,6 @@ struct PivotRoutes: Sendable {
             )
             throw APIProblem(.unprocessableEntity, code: "invalid_pivot", message: detail.message, details: [detail])
         }
-        let owner = try request.auth.require(BrowserSession.self).id
-        let receipt = try await jobs.start(plan, owner: owner, database: requireDatabase(), on: request.eventLoop, logger: request.logger)
-        let response = Response(status: .accepted)
-        try response.content.encode(receipt)
-        return response
     }
 
     private func state(_ request: Request) async throws -> PivotJobStatus {

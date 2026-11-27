@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
 import { createPivotRunner, PivotRequestError } from "../src/reports/pivotRun.ts";
-import { toGrid } from "../src/reports/state.ts";
+import { pivotDefinition, restoreDraft, toGrid } from "../src/reports/state.ts";
 
 const definition = {
   datasetId: "order-lines",
@@ -120,6 +120,52 @@ test("a rejected pivot preserves structured validation details", async () => {
   runner.run(definition);
   await setImmediate();
   assert.deepEqual(states.at(-1), { status: "error", message: "Invalid pivot.", details });
+});
+
+test("refresh uses the shared query loop and applies only the active saved snapshot", async () => {
+  const pending = Promise.withResolvers();
+  const received = [];
+  const draft = { formatVersion: 1, pivot: definition, display: {
+    memberLabels: "both", measureAxis: "rows", excludeZeros: true,
+  } };
+  const report = { id: "saved", name: "Example", updatedAt: "2026-11-27T12:00:00Z", definition: draft };
+  const { runner, states, cancellations } = setup({
+    refresh: (id) => id === "slow" ? pending.promise : Promise.resolve({ ...accepted("fresh"), report }),
+  });
+  runner.refresh("slow", (value) => received.push(value));
+  await setImmediate();
+  runner.refresh("saved", (value) => received.push(value));
+  pending.resolve({ ...accepted("old"), report: { ...report, name: "Stale" } });
+  await setImmediate();
+  assert.deepEqual(cancellations, ["old"]);
+  assert.deepEqual(received, [report]);
+  assert.equal(states.at(-1).status, "ready");
+});
+
+test("saved definitions restore placements, exact typed values, input order, and display options", () => {
+  const saved = {
+    formatVersion: 1,
+    pivot: {
+      ...definition,
+      rows: ["warehouse", "region"],
+      measures: ["row-count", "sum-line-amount"],
+      filters: [
+        { fieldId: "region", operator: "equals", value: { type: "member", value: "9007199254740993" } },
+        { fieldId: "line-amount", operator: "oneOf", values: [
+          { type: "decimal", value: "12345678901234567890.05" }, { type: "decimal", value: "0.10" },
+        ] },
+      ],
+      inputs: [
+        { inputId: "second", value: { type: "boolean", value: false } },
+        { inputId: "first", value: { type: "integer", value: "9007199254740993" } },
+        { inputId: "date", value: { type: "date", value: "2026-11-27" } },
+      ],
+    },
+    display: { memberLabels: "id", measureAxis: "rows", excludeZeros: true },
+  };
+  const draft = restoreDraft(saved);
+  assert.deepEqual(pivotDefinition(draft), saved.pivot);
+  assert.deepEqual(draft.display, saved.display);
 });
 
 test("the grid preserves axis and measure order, identity, and exact values", () => {

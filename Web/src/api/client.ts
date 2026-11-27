@@ -7,6 +7,9 @@ export const healthPath = "/api/v1/health";
 export type Session = components["schemas"]["SessionStatus"];
 export type Dataset = components["schemas"]["Dataset"];
 export type DatasetSummary = components["schemas"]["DatasetSummary"];
+export type SavedReport = components["schemas"]["SavedReport"];
+export type ReportSummary = components["schemas"]["ReportList"]["reports"][number];
+export type SaveReportRequest = components["schemas"]["SaveReportRequest"];
 
 export async function checkHealth(signal: AbortSignal): Promise<void> {
   const { data, response } = await api.GET(healthPath, { cache: "no-store", signal });
@@ -47,6 +50,13 @@ export function pivotTransport(csrfToken: string): PivotTransport {
       if (!data) throw new PivotRequestError(error?.message ?? "Could not start the pivot.", error?.details);
       return data;
     },
+    async refresh(reportId) {
+      const { data, error } = await api.POST("/api/v1/reports/{reportId}/refresh", {
+        params: { path: { reportId }, header },
+      });
+      if (!data) throw new PivotRequestError(error?.message ?? "Could not refresh the report.", error?.details);
+      return data;
+    },
     async read(queryId, signal) {
       const { data, error } = await api.GET("/api/v1/pivots/{queryId}", {
         params: { path: { queryId } },
@@ -65,6 +75,31 @@ export function pivotTransport(csrfToken: string): PivotTransport {
       }
     },
   };
+}
+
+export async function listReports(signal: AbortSignal): Promise<ReportSummary[]> {
+  const { data, error } = await api.GET("/api/v1/reports", { cache: "no-store", signal });
+  if (!data) throw new Error(error?.message ?? "Could not list saved reports.");
+  return data.reports;
+}
+
+export async function readReport(reportId: string, signal: AbortSignal): Promise<SavedReport> {
+  const { data, error } = await api.GET("/api/v1/reports/{reportId}", {
+    params: { path: { reportId } },
+    cache: "no-store",
+    signal,
+  });
+  if (!data) throw new Error(error?.message ?? "Could not open the report.");
+  return data;
+}
+
+export async function saveReport(body: SaveReportRequest, csrfToken: string, reportId?: string): Promise<SavedReport> {
+  const header = { "X-CSRF-Token": csrfToken };
+  const { data, error } = reportId
+    ? await api.PUT("/api/v1/reports/{reportId}", { params: { path: { reportId }, header }, body })
+    : await api.POST("/api/v1/reports", { params: { header }, body });
+  if (!data) throw new PivotRequestError(error?.message ?? "Could not save the report.", error?.details);
+  return data;
 }
 
 export async function endSession(csrfToken: string): Promise<void> {

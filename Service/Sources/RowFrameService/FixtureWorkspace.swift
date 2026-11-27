@@ -3,12 +3,14 @@ import Vapor
 
 enum FixtureAccount: String, Sendable {
     case analyst = "fixture-analyst"
+    case peer = "fixture-peer"
     case viewer = "fixture-viewer"
     case outsider = "fixture-outsider"
 
     var displayName: String {
         switch self {
         case .analyst: "Fixture analyst"
+        case .peer: "Fixture peer analyst"
         case .viewer: "Fixture viewer"
         case .outsider: "Fixture outsider"
         }
@@ -19,7 +21,7 @@ enum FixtureAccount: String, Sendable {
     }
 
     func canRead(_ datasetID: DatasetID) -> Bool {
-        self == .analyst && datasetID == FixtureWorkspace.dataset.id
+        (self == .analyst || self == .peer) && datasetID == FixtureWorkspace.dataset.id
     }
 }
 
@@ -63,7 +65,7 @@ enum FixtureWorkspace {
         return dataset
     }
 
-    private static func workspaceAccount(_ request: Request) throws -> FixtureAccount {
+    static func workspaceAccount(_ request: Request) throws -> FixtureAccount {
         let account = try request.auth.require(BrowserSession.self).account
         guard account.workspace != nil else {
             throw APIProblem(.forbidden, code: "workspace_forbidden", message: "This account has no workspace access.")
