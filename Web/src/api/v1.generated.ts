@@ -123,7 +123,7 @@ export interface paths {
         };
         /**
          * Search authorized members by ID or label
-         * @description Matches a literal substring and returns members in ascending member ID order.
+         * @description Matches a literal substring within the caller's permitted rows and returns members in ascending member ID order.
          */
         get: operations["searchMembers"];
         put?: never;
@@ -163,7 +163,10 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Get the caller's query state and completed result */
+        /**
+         * Get the caller's query state and completed result
+         * @description Available to the original browser session while the query's dataset and effective row permissions remain current.
+         */
         get: operations["getPivot"];
         put?: never;
         post?: never;
@@ -424,9 +427,21 @@ export interface components {
             row: number;
             /** @description Zero-based index into columns. */
             column: number;
-            /** @description One value per measure, in measures order, matching its valueType or null for a SQL NULL. */
-            values: (components["schemas"]["DecimalValue"] | components["schemas"]["IntegerValue"] | null)[];
+            values: components["schemas"]["PivotValues"];
         };
+        PivotTotal: {
+            /** @description Number of row-axis fields grouped. Zero rolls up the row axis. */
+            rowLevel: number;
+            /** @description Number of column-axis fields grouped. Zero rolls up the column axis. */
+            columnLevel: number;
+            /** @description Index into rows for a grouped row axis. Omitted at level zero. */
+            row?: number;
+            /** @description Index into columns for a grouped column axis. Omitted at level zero. */
+            column?: number;
+            values: components["schemas"]["PivotValues"];
+        };
+        /** @description One value per measure in measures order, matching its valueType or null for a SQL NULL. */
+        PivotValues: (components["schemas"]["DecimalValue"] | components["schemas"]["IntegerValue"] | null)[];
         PivotResult: {
             rows: components["schemas"]["AxisTuple"][];
             columns: components["schemas"]["AxisTuple"][];
@@ -434,6 +449,8 @@ export interface components {
             measures: components["schemas"]["ResultMeasure"][];
             /** @description At most one entry per row and column pair. An absent pair represents a missing intersection. */
             cells: components["schemas"]["PivotCell"][];
+            /** @description Additional groups for full row and column paths and the grand total. A grouping already represented by a detail cell is omitted from this array. With two axes, (0, 0) is the grand total. */
+            totals?: components["schemas"]["PivotTotal"][];
         };
         ReportDisplay: {
             /** @enum {string} */
@@ -485,6 +502,21 @@ export interface components {
         };
     };
     responses: {
+        /** @description Row permissions changed while the service was preparing the query. */
+        RowPermissionsChanged: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "code": "row_permissions_changed",
+                 *       "message": "Row permissions changed. Run the pivot again."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
         /** @description Invalid CSRF proof or insufficient workspace or dataset access. */
         PivotWriteDenied: {
             headers: {
@@ -890,7 +922,7 @@ export interface operations {
             query?: {
                 /** @example West */
                 q?: string;
-                /** @description Use the preceding page's cursor with the same field and search text. */
+                /** @description Use the preceding page's cursor with the original session, field, search text, and permissions. Start a new search when permissions change. */
                 cursor?: string;
                 /** @example 25 */
                 limit?: number;
@@ -968,6 +1000,7 @@ export interface operations {
             401: components["responses"]["AuthenticationRequired"];
             403: components["responses"]["PivotWriteDenied"];
             404: components["responses"]["Error"];
+            409: components["responses"]["RowPermissionsChanged"];
             422: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
@@ -1209,6 +1242,7 @@ export interface operations {
             401: components["responses"]["AuthenticationRequired"];
             403: components["responses"]["ReportWriteDenied"];
             404: components["responses"]["Error"];
+            409: components["responses"]["RowPermissionsChanged"];
             422: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };

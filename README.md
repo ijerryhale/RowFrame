@@ -59,8 +59,9 @@ synthetic dataset there with a separate set of saved reports.
 
 In Development, **Fixture analyst** and **Fixture peer analyst** can see
 Region, Channel, Line amount, and both measures. **Fixture restricted
-analyst** can use Region and Row count. **Workspace member without dataset
-access** can sign in and has an empty catalog.
+analyst** can use Region and Row count for the two distinct West member
+IDs. **Workspace member without dataset access** can sign in and has an
+empty catalog.
 
 The fixture provider process listens on loopback at `https://127.0.0.1:8444`
 for Development and `https://127.0.0.1:8445` for Test. Fixture accounts use
@@ -180,14 +181,24 @@ running to stop it and clear the result area.
 To run a pivot directly through the API, use the current session's CSRF token with
 `POST /api/v1/pivots`. Poll its ID with `GET /api/v1/pivots/{queryId}` or send
 `DELETE` with the session's CSRF token to cancel. A new pivot supersedes any
-queued or running pivot in that session. Lookup and cancellation are scoped to
-the session that started the query.
+queued or running pivot in that session. Lookup and cancellation use the
+session that started the query and its current effective permissions.
 
-The service accepts up to eight concurrent database reads, 500 result groups
-per pivot, and 100 members per page. It rejects an oversized result. The
-database applies a two-second statement limit and a two-second metadata-lock
-wait limit. Result cells contain exact strings for amounts and counts. Member
-search matches literal substrings of IDs and labels, with cursor paging by ID.
+The service accepts up to eight concurrent database reads, 500 result groups,
+100 paths per axis, and 10,000 logical measure cells per pivot, including
+totals. It returns up to 100 members per page. The database applies a
+two-second statement limit and a two-second metadata-lock wait limit. Result
+cells contain exact strings for amounts and counts. Member search matches
+literal substrings of IDs and labels within the permitted rows. Use the next
+cursor in the same session and search while permissions remain current.
+
+The v1 result keeps the sparse detail `cells` and adds a `totals` array with
+explicit `rowLevel` and `columnLevel` fields. Zero means the corresponding
+axis was rolled up. Row totals and column totals refer to existing axis
+indexes. A single-axis pivot already represents that axis's detail totals
+in `cells`. A pivot with both axes empty returns its grand total as the
+detail cell. Over an empty scope the SQL sum is null and row count is zero.
+Detail and totals use one MySQL statement over the same filtered row set.
 
 Cancellation marks the API result cancelled immediately. A second connection
 using the same query account sends `KILL QUERY` for the dedicated work
@@ -208,6 +219,16 @@ The script compares API cells to direct MySQL `GROUP BY` output. Set
 `ROWFRAME_MYSQL_TEST_ADMIN_CNF` to a private MySQL administrator option file to
 also verify cancellation, supersession, and timeout with a temporary lock on
 the local fixture table. The lock is released when that test connection closes.
+
+Run `node Database/check-row-permissions.mjs` with the same private fixture
+administrator file and trusted CA to check scoped member pages, Run, and
+saved-report refresh against MySQL. To exercise a live permission change,
+create a disposable JSON file containing `{}`. Start the development service
+with `ROWFRAME_FIXTURE_ROW_POLICY_FILE` pointing to it, then set
+`ROWFRAME_RF12_TEST_POLICY_FILE` to the same path when running the check.
+The file maps workspace IDs to account subjects and arrays of region IDs
+encoded as strings. An empty array grants zero rows. Overrides narrow the
+assigned scope and the check restores the file after exercising revocation.
 
 ## Save, reopen, and refresh a report
 

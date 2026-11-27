@@ -1,0 +1,186 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { setTimeout as pause } from "node:timers/promises";
+import { app, FixtureBrowser, signIn } from "../Identity/fixture-browser.mjs";
+
+const admin = process.env.ROWFRAME_MYSQL_TEST_ADMIN_CNF;
+assert.ok(admin, "Set ROWFRAME_MYSQL_TEST_ADMIN_CNF to a private fixture administrator option file.");
+const policyFile = process.env.ROWFRAME_RF12_TEST_POLICY_FILE;
+const originalPolicy = policyFile && readFileSync(policyFile, "utf8");
+if (policyFile) assert.deepEqual(JSON.parse(originalPolicy), {}, "Use a disposable policy file initialized to {}.");
+
+const queries = "/api/v1/pivots";
+const reports = "/api/v1/reports";
+const membersPath = "/api/v1/datasets/order-lines/fields/region/members";
+const west = ["9007199254740993", "9007199254740994"];
+const east = "9007199254740995";
+const assigned = `region_id IN (${west.join(", ")})`;
+const amounts = ["0.20", "12345678901234567890.05", "1.25", "2.50"];
+const amountFilter = `line_amount IN (${amounts.join(", ")})`;
+const broadPivot = {
+  datasetId: "order-lines", rows: ["region"], columns: ["channel"], measures: ["sum-line-amount", "row-count"],
+  filters: [{ fieldId: "line-amount", operator: "oneOf", values: amounts.map((value) => ({ type: "decimal", value })) }], inputs: [],
+};
+const restrictedPivot = { ...broadPivot, columns: [], measures: ["row-count"], filters: [] };
+const temporaryReports = [];
+
+function sql(statement) {
+  return execFileSync(process.env.MYSQL_BIN ?? "mysql", [
+    `--defaults-file=${admin}`, "--batch", "--skip-column-names", "--connect-timeout=3", "--execute", statement,
+  ], { encoding: "utf8", timeout: 5_000 }).trimEnd().split("\n").filter(Boolean).map((row) => row.split("\t"));
+}
+
+async function client(account, workspace) {
+  const browser = new FixtureBrowser();
+  await signIn(browser, account, workspace);
+  const { csrfToken } = await (await browser.request("/api/v1/session")).json();
+  assert.ok(csrfToken);
+  return {
+    get: (path) => browser.request(path),
+    post: (path, body) => browser.request(path, {
+      method: "POST", headers: { Origin: app, "X-CSRF-Token": csrfToken, "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+  };
+}
+
+async function json(response, status) {
+  const body = await response.json();
+  assert.equal(response.status, status, JSON.stringify(body));
+  return body;
+}
+
+async function result(caller, queryId) {
+  for (let attempt = 0; attempt < 80; attempt++) {
+    const query = await json(await caller.get(`${queries}/${queryId}`), 200);
+    if (query.status === "completed") return query.result;
+    assert.ok(["queued", "running"].includes(query.status), JSON.stringify(query));
+    await pause(100);
+  }
+  assert.fail("The query did not finish.");
+}
+
+function checkGroups(actual, pivot, predicate) {
+  assert.deepEqual(actual.measures.map(({ id }) => id), pivot.measures);
+  const amount = pivot.measures.includes("sum-line-amount");
+  const levels = pivot.columns.length ? [[1, 1], [1, 0], [0, 1], [0, 0]] : [[1, 0], [0, 0]];
+  const expected = levels.flatMap(([r, c]) => {
+    const dimensions = [...(r ? ["region_id", "region_label"] : []), ...(c ? ["channel_id", "channel_label"] : [])];
+    const rows = sql(`SELECT ${r ? "region_id, region_label" : "NULL, NULL"}, ${c ? "channel_id, channel_label" : "NULL, NULL"},
+      ${amount ? "SUM(line_amount)," : ""} COUNT(*) FROM rowframe_fixture.approved_order_lines
+      WHERE ${predicate} ${dimensions.length ? `GROUP BY ${dimensions.join(", ")}` : ""}`);
+    return rows.map(([rowId, rowLabel, columnId, columnLabel, ...values]) => [
+      r, c, r ? [rowId, rowLabel] : null, c ? [columnId, columnLabel] : null,
+      values.map((value, index) => value === "NULL" ? null : [amount && index === 0 ? "decimal" : "integer", value]),
+    ]);
+  });
+  function group(r, c, row, column, values) {
+    const member = (axis, index) => axis[index].members.map(({ memberId, label }) => [memberId, label])[0];
+    if (r === 0) assert.equal(row, undefined);
+    if (c === 0) assert.equal(column, undefined);
+    return [r, c, r ? member(actual.rows, row) : null, c ? member(actual.columns, column) : null,
+      values.map((value) => value === null ? null : [value.type, value.value])];
+  }
+  const observed = [
+    ...actual.cells.map(({ row, column, values }) => group(1, pivot.columns.length, row, pivot.columns.length ? column : undefined, values)),
+    ...actual.totals.map(({ rowLevel, columnLevel, row, column, values }) => group(rowLevel, columnLevel, row, column, values)),
+  ];
+  assert.deepEqual(observed.map((entry) => JSON.stringify(entry)).sort(), expected.map((entry) => JSON.stringify(entry)).sort());
+}
+
+async function checkRun(caller, pivot, predicate) {
+  const { queryId } = await json(await caller.post(queries, pivot), 202);
+  checkGroups(await result(caller, queryId), pivot, predicate);
+  return queryId;
+}
+
+async function checkRefresh(caller, pivot, predicate) {
+  const saved = await json(await caller.post(reports, { name: "RF12 scope verification", definition: {
+    formatVersion: 1, pivot, display: { memberLabels: "both", measureAxis: "columns", excludeZeros: false },
+  } }), 201);
+  assert.match(saved.id, /^[a-f0-9-]{36}$/);
+  temporaryReports.push(saved.id);
+  return { saved, queryId: await refresh(caller, saved, predicate) };
+}
+
+async function refresh(caller, saved, predicate) {
+  const { queryId, report } = await json(await caller.post(`${reports}/${saved.id}/refresh`), 202);
+  assert.deepEqual(report, saved);
+  checkGroups(await result(caller, queryId), saved.definition.pivot, predicate);
+  return queryId;
+}
+
+async function checkMemberPages(caller, predicate) {
+  const expected = sql(`SELECT DISTINCT region_id, region_label FROM rowframe_fixture.approved_order_lines
+    WHERE ${predicate} ORDER BY region_id`).map(([id, label]) => ({ id, label }));
+  const found = [];
+  let cursor;
+  let firstCursor;
+  do {
+    const parameters = new URLSearchParams({ limit: "1" });
+    if (cursor) parameters.set("cursor", cursor);
+    const page = await json(await caller.get(`${membersPath}?${parameters}`), 200);
+    found.push(...page.members);
+    assert.ok(found.length <= expected.length);
+    cursor = page.nextCursor;
+    firstCursor ??= cursor;
+  } while (cursor);
+  assert.deepEqual(found, expected);
+  return firstCursor;
+}
+
+function replacePolicy(content) {
+  const temporary = `${policyFile}.${randomUUID()}`;
+  writeFileSync(temporary, content, { mode: 0o600, flag: "wx" });
+  renameSync(temporary, policyFile);
+}
+
+let policyChanged = false;
+try {
+  const broad = await client("fixture-analyst");
+  const restricted = await client("fixture-restricted");
+  await checkMemberPages(broad, "TRUE");
+  const restrictedCursor = await checkMemberPages(restricted, assigned);
+  assert.ok(restrictedCursor, "Both West IDs must be present as distinct members.");
+  const cursorURL = `${membersPath}?limit=1&cursor=${encodeURIComponent(restrictedCursor)}`;
+  assert.equal((await (await client("fixture-restricted")).get(cursorURL)).status, 400);
+  assert.equal((await (await client("fixture-analyst", "fixture-test")).get(cursorURL)).status, 400);
+  const invalidCursor = Buffer.from(restrictedCursor, "base64");
+  invalidCursor[invalidCursor.length - 1] ^= 1;
+  assert.equal((await restricted.get(`${membersPath}?limit=1&cursor=${encodeURIComponent(invalidCursor.toString("base64"))}`)).status, 400);
+  for (const term of [east, "East"]) assert.deepEqual(await json(await restricted.get(`${membersPath}?q=${term}`), 200), { members: [] });
+
+  await checkRun(broad, broadPivot, amountFilter);
+  const broadReport = await checkRefresh(broad, broadPivot, amountFilter);
+  await checkRun(restricted, restrictedPivot, assigned);
+  const restrictedReport = await checkRefresh(restricted, restrictedPivot, assigned);
+  await checkRun(restricted, { ...restrictedPivot, filters: [
+    { fieldId: "region", operator: "equals", value: { type: "member", value: east } },
+  ] }, `${assigned} AND region_id = ${east}`);
+
+  if (policyFile) {
+    replacePolicy(JSON.stringify({ fixture: { "fixture-restricted": [west[0], east], "fixture-analyst": west } }));
+    policyChanged = true;
+    const previousQuery = `${queries}/${restrictedReport.queryId}`;
+    assert.equal((await json(await restricted.get(previousQuery), 404)).code, "query_not_found");
+    assert.equal((await restricted.get(cursorURL)).status, 400);
+    const narrowed = `region_id = ${west[0]}`;
+    await checkMemberPages(restricted, narrowed);
+    await checkRun(restricted, restrictedPivot, narrowed);
+    await refresh(restricted, restrictedReport.saved, narrowed);
+    await checkMemberPages(broad, assigned);
+    await checkRun(broad, broadPivot, `${assigned} AND ${amountFilter}`);
+    await refresh(broad, broadReport.saved, `${assigned} AND ${amountFilter}`);
+    replacePolicy(originalPolicy);
+    policyChanged = false;
+    assert.equal((await restricted.get(previousQuery)).status, 404);
+    assert.equal((await restricted.get(cursorURL)).status, 400);
+    console.log("Verified live scope changes invalidate completed results and signed cursors, and two-axis totals use the narrowed scope.");
+  }
+  console.log("Matched row-scoped member pages, detail, axis totals, and grand totals against MySQL on Run and refresh.");
+} finally {
+  if (policyChanged) replacePolicy(originalPolicy);
+  if (temporaryReports.length) sql(`DELETE FROM rowframe_reports.saved_reports WHERE id IN (${temporaryReports.map((id) => `'${id}'`).join(", ")})`);
+}

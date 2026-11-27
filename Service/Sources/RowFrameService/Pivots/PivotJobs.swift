@@ -12,19 +12,29 @@ struct PivotJobStatus: Content {
 actor PivotJobs {
     private struct Entry {
         let owner: String
+        let permissions: PivotPermissions
         let work: MySQLReadControl
         var response: PivotJobStatus
         var finishedAt: ContinuousClock.Instant?
     }
 
+    private let rowPolicy: FixtureRowPolicy
     private var entries: [String: Entry] = [:]
     private var searches: [UUID: (owner: String, work: MySQLReadControl)] = [:]
     private var activeReads = 0
 
+    init(rowPolicy: FixtureRowPolicy) {
+        self.rowPolicy = rowPolicy
+    }
+
     func start(
-        _ plan: MySQLPivotPlan, session: BrowserSession, database: MySQLFixtureDatabase, on loop: any EventLoop, logger: Logger
+        _ plan: MySQLPivotPlan, session: BrowserSession, access: WorkspaceAccess, database: MySQLFixtureDatabase,
+        on loop: any EventLoop, logger: Logger
     ) throws -> PivotJobStatus {
         try session.requireActive()
+        guard try isCurrent(plan.permissions, access: access) else {
+            throw APIProblem(.conflict, code: "row_permissions_changed", message: "Row permissions changed. Run the pivot again.")
+        }
         let owner = session.id
         prune()
         try admit()
@@ -38,15 +48,17 @@ actor PivotJobs {
         let id = UUID().uuidString.lowercased()
         let work = MySQLReadControl()
         let response = PivotJobStatus(queryId: id, status: .queued)
-        entries[id] = Entry(owner: owner, work: work, response: response)
+        entries[id] = Entry(owner: owner, permissions: plan.permissions, work: work, response: response)
         Task { await run(id, work: work, plan: plan, database: database, on: loop, logger: logger) }
         return response
     }
 
     func search(
-        _ plan: MySQLMemberSearch, session: BrowserSession, database: MySQLFixtureDatabase, on loop: any EventLoop, logger: Logger
+        _ plan: MySQLMemberSearch, session: BrowserSession, access: WorkspaceAccess, database: MySQLFixtureDatabase,
+        on loop: any EventLoop, logger: Logger
     ) async throws -> MemberPage {
         try session.requireActive()
+        try requireCurrentSearch(plan.permissions, access: access)
         try admit()
         let id = UUID()
         let work = MySQLReadControl()
@@ -57,19 +69,20 @@ actor PivotJobs {
         }
         let page = try await database.search(plan, on: loop, logger: logger, control: work)
         try session.requireActive()
+        try requireCurrentSearch(plan.permissions, access: access)
         return page
     }
 
-    func state(_ id: String, session: BrowserSession) throws -> PivotJobStatus {
+    func state(_ id: String, session: BrowserSession, access: WorkspaceAccess) throws -> PivotJobStatus {
         try session.requireActive()
         prune()
-        return try entry(id, owner: session.id).response
+        return try entry(id, owner: session.id, access: access).response
     }
 
-    func cancel(_ id: String, session: BrowserSession) throws {
+    func cancel(_ id: String, session: BrowserSession, access: WorkspaceAccess) throws {
         try session.requireActive()
         prune()
-        switch try entry(id, owner: session.id).response.status {
+        switch try entry(id, owner: session.id, access: access).response.status {
         case .queued, .running:
             terminate(id, status: .cancelled)
         case .cancelled:
@@ -119,9 +132,9 @@ actor PivotJobs {
             response = .init(queryId: id, status: .completed, result: result)
         } catch MySQLReadFailure.timedOut {
             response = .init(queryId: id, status: .failed, error: Self.timeout)
-        } catch MySQLReadFailure.tooManyGroups {
+        } catch MySQLReadFailure.resultTooLarge {
             response = .init(queryId: id, status: .failed, error: .init(
-                code: "result_too_large", message: "The pivot exceeds 500 groups. Add filters or remove an axis field."
+                code: "result_too_large", message: "The pivot exceeds the result limits. Add filters or remove an axis field."
             ))
         } catch {
             response = .init(queryId: id, status: .failed, error: .init(
@@ -147,9 +160,22 @@ actor PivotJobs {
         activeReads += 1
     }
 
-    private func entry(_ id: String, owner: String) throws -> Entry {
-        guard let entry = entries[id], entry.owner == owner else {
-            throw APIProblem(.notFound, code: "query_not_found", message: "Query not found.")
+    private func isCurrent(_ permissions: PivotPermissions, access: WorkspaceAccess) throws -> Bool {
+        try rowPolicy.permissions(for: access, dataset: permissions.dataset) == permissions
+    }
+
+    private func requireCurrentSearch(_ permissions: PivotPermissions, access: WorkspaceAccess) throws {
+        guard try isCurrent(permissions, access: access) else {
+            throw APIProblem(.badRequest, code: "invalid_member_search", message: "Row permissions changed. Start the search again.")
+        }
+    }
+
+    private func entry(_ id: String, owner: String, access: WorkspaceAccess) throws -> Entry {
+        guard let entry = entries[id], entry.owner == owner else { throw Self.notFound }
+        guard try isCurrent(entry.permissions, access: access) else {
+            terminate(id, status: .cancelled)
+            entries.removeValue(forKey: id)
+            throw Self.notFound
         }
         return entry
     }
@@ -160,4 +186,5 @@ actor PivotJobs {
     }
 
     private static let timeout = APIErrorBody(code: "query_timeout", message: "The query exceeded its time limit.")
+    private static let notFound = APIProblem(.notFound, code: "query_not_found", message: "Query not found.")
 }

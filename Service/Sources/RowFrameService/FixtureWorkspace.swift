@@ -19,7 +19,7 @@ enum FixtureAccount: String, Sendable {
     }
 }
 
-enum FixtureRole: Sendable {
+enum FixtureRole: String, Codable, Sendable {
     case broadAnalyst, restrictedAnalyst, viewer
 
     var datasets: [DatasetDefinition] {

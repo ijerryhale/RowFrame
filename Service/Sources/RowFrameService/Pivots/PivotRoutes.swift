@@ -2,8 +2,14 @@ import RowFrameCore
 import Vapor
 
 struct PivotRoutes: Sendable {
-    let jobs = PivotJobs()
+    let jobs: PivotJobs
+    private let rowPolicy: FixtureRowPolicy
     private let database = try? MySQLFixtureDatabase()
+
+    init(rowPolicy: FixtureRowPolicy) {
+        self.rowPolicy = rowPolicy
+        jobs = PivotJobs(rowPolicy: rowPolicy)
+    }
 
     func register(on signedIn: any RoutesBuilder) {
         signedIn.get("datasets", ":datasetId", "fields", ":fieldId", "members", use: members)
@@ -27,17 +33,18 @@ struct PivotRoutes: Sendable {
     }
 
     func start(_ input: PivotRequest, for request: Request) async throws -> PivotJobStatus {
-        let plan = try Self.authorizedPlan(input, for: request)
+        let access = try request.auth.require(WorkspaceAccess.self)
+        let plan = try authorizedPlan(input, access: access)
         let session = try request.auth.require(BrowserSession.self)
-        return try await jobs.start(plan, session: session, database: requireDatabase(), on: request.eventLoop, logger: request.logger)
+        return try await jobs.start(plan, session: session, access: access, database: requireDatabase(), on: request.eventLoop, logger: request.logger)
     }
 
-    static func authorizedPlan(_ input: PivotRequest, for request: Request) throws -> MySQLPivotPlan {
-        let access = try request.auth.require(WorkspaceAccess.self)
+    func authorizedPlan(_ input: PivotRequest, access: WorkspaceAccess) throws -> MySQLPivotPlan {
         let catalog = try access.dataset(input.datasetId)
         let definition = try input.definition()
         do {
-            return try MySQLPivotPlan(definition, catalog: catalog)
+            let permissions = try rowPolicy.permissions(for: access, dataset: input.datasetId)
+            return try MySQLPivotPlan(definition, catalog: catalog, permissions: permissions)
         } catch let error as PivotValidationError {
             throw Self.validationProblem(error, definition: definition)
         } catch MySQLReadFailure.invalidFilter(let field) {
@@ -51,21 +58,21 @@ struct PivotRoutes: Sendable {
     }
 
     private func state(_ request: Request) async throws -> PivotJobStatus {
-        let (id, session) = try queryIdentity(request)
-        return try await jobs.state(id, session: session)
+        let (id, session, access) = try queryIdentity(request)
+        return try await jobs.state(id, session: session, access: access)
     }
 
     private func cancel(_ request: Request) async throws -> HTTPStatus {
-        let (id, session) = try queryIdentity(request)
-        try await jobs.cancel(id, session: session)
+        let (id, session, access) = try queryIdentity(request)
+        try await jobs.cancel(id, session: session, access: access)
         return .noContent
     }
 
-    private func queryIdentity(_ request: Request) throws -> (String, BrowserSession) {
+    private func queryIdentity(_ request: Request) throws -> (String, BrowserSession, WorkspaceAccess) {
         let access = try request.auth.require(WorkspaceAccess.self)
         _ = try access.dataset(FixtureWorkspace.dataset.id.rawValue)
         let session = try request.auth.require(BrowserSession.self)
-        return (try request.parameters.require("queryId"), session)
+        return (try request.parameters.require("queryId"), session, access)
     }
 
     private struct SearchParameters: Content {
@@ -83,15 +90,17 @@ struct PivotRoutes: Sendable {
               MySQLMemberSearch.supports(field) else {
             throw APIProblem(.notFound, code: "field_not_found", message: "Searchable field not found.")
         }
+        let permissions = try rowPolicy.permissions(for: access, dataset: catalog.id.rawValue)
         let plan: MySQLMemberSearch
         do {
             let parameters = try request.query.decode(SearchParameters.self)
-            plan = try MySQLMemberSearch(field: field, query: parameters.q ?? "", cursor: parameters.cursor, limit: parameters.limit ?? 25)
+            plan = try MySQLMemberSearch(field: field, query: parameters.q ?? "", cursor: parameters.cursor,
+                                         limit: parameters.limit ?? 25, owner: session.id, permissions: permissions)
         } catch {
             throw APIProblem(.badRequest, code: "invalid_member_search", message: "Check the search text, limit, and cursor.")
         }
         do {
-            return try await jobs.search(plan, session: session, database: requireDatabase(), on: request.eventLoop, logger: request.logger)
+            return try await jobs.search(plan, session: session, access: access, database: requireDatabase(), on: request.eventLoop, logger: request.logger)
         } catch let problem as APIProblem {
             throw problem
         } catch MySQLReadFailure.timedOut {

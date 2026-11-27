@@ -132,7 +132,7 @@ struct ReportRoutes: Sendable {
         guard !name.isEmpty, name.unicodeScalars.count <= 120 else {
             throw APIProblem(.unprocessableEntity, code: "invalid_report", message: "Enter a report name of 1 to 120 characters.")
         }
-        _ = try PivotRoutes.authorizedPlan(input.definition.pivot, for: request)
+        _ = try pivots.authorizedPlan(input.definition.pivot, access: request.auth.require(WorkspaceAccess.self))
         return SaveReportRequest(name: name, definition: input.definition)
     }
 

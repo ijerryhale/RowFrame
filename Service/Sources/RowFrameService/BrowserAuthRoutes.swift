@@ -15,8 +15,8 @@ struct BrowserAuthRoutes: Sendable {
     private let pivots: PivotRoutes
     private let sessionLifetime: Int
 
-    init(providers: [FixtureWorkspace: DevelopmentOIDC], sessionLifetime: Int) {
-        let pivots = PivotRoutes()
+    init(providers: [FixtureWorkspace: DevelopmentOIDC], sessionLifetime: Int, rowPolicy: FixtureRowPolicy) {
+        let pivots = PivotRoutes(rowPolicy: rowPolicy)
         self.providers = providers
         self.pivots = pivots
         self.sessionLifetime = sessionLifetime

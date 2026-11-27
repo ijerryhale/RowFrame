@@ -115,11 +115,19 @@ struct PivotResult: Content {
         let column: Int
         let values: [Value?]
     }
+    struct Total: Codable, Sendable {
+        let rowLevel: Int
+        let columnLevel: Int
+        let row: Int?
+        let column: Int?
+        let values: [Value?]
+    }
 
     let rows: [Axis]
     let columns: [Axis]
     let measures: [Measure]
     let cells: [Cell]
+    let totals: [Total]
 }
 
 struct MemberPage: Content {
