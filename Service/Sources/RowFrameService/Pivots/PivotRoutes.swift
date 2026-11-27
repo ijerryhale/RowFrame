@@ -33,7 +33,8 @@ struct PivotRoutes: Sendable {
     }
 
     static func authorizedPlan(_ input: PivotRequest, for request: Request) throws -> MySQLPivotPlan {
-        let catalog = try FixtureWorkspace.authorizedDataset(input.datasetId, for: request)
+        let access = try request.auth.require(WorkspaceAccess.self)
+        let catalog = try access.dataset(input.datasetId)
         let definition = try input.definition()
         do {
             return try MySQLPivotPlan(definition, catalog: catalog)
@@ -61,7 +62,8 @@ struct PivotRoutes: Sendable {
     }
 
     private func queryIdentity(_ request: Request) throws -> (String, BrowserSession) {
-        _ = try FixtureWorkspace.authorizedDataset(FixtureWorkspace.dataset.id.rawValue, for: request)
+        let access = try request.auth.require(WorkspaceAccess.self)
+        _ = try access.dataset(FixtureWorkspace.dataset.id.rawValue)
         let session = try request.auth.require(BrowserSession.self)
         return (try request.parameters.require("queryId"), session)
     }
@@ -74,7 +76,8 @@ struct PivotRoutes: Sendable {
 
     private func members(_ request: Request) async throws -> MemberPage {
         let session = try request.auth.require(BrowserSession.self)
-        let catalog = try FixtureWorkspace.authorizedDataset(request.parameters.get("datasetId"), for: request)
+        let access = try request.auth.require(WorkspaceAccess.self)
+        let catalog = try access.dataset(request.parameters.get("datasetId"))
         let field = FieldID(try request.parameters.require("fieldId"))
         guard catalog.fields.contains(where: { $0.id == field && $0.valueType == .member }),
               MySQLMemberSearch.supports(field) else {

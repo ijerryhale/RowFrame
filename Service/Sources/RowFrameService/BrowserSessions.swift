@@ -47,7 +47,6 @@ struct BrowserSession: Authenticatable, Sendable {
     let id: String
     let csrfToken = AuthToken.random()
     let identity: OIDCIdentity
-    let account: FixtureAccount
     let workspace: FixtureWorkspace
     let expiresAt: ContinuousClock.Instant
     let expiry: Task<Void, Never>
@@ -103,7 +102,7 @@ actor BrowserSessions {
     }
 
     func startSession(
-        identity: OIDCIdentity, account: FixtureAccount, workspace: FixtureWorkspace, replacing previous: String?
+        identity: OIDCIdentity, workspace: FixtureWorkspace, replacing previous: String?
     ) async -> BrowserSession {
         let id = AuthToken.random()
         let expiresAt = ContinuousClock.now.advanced(by: .seconds(lifetime))
@@ -116,20 +115,20 @@ actor BrowserSessions {
             await self?.endSession(id: id)
         }
         let session = BrowserSession(
-            id: id, identity: identity, account: account, workspace: workspace, expiresAt: expiresAt, expiry: expiry
+            id: id, identity: identity, workspace: workspace, expiresAt: expiresAt, expiry: expiry
         )
         sessions[id] = session
         if let previous { await endSession(id: previous) }
         return session
     }
 
-    func session(id: String?) async -> BrowserSession? {
+    func session(id: String?) async -> (session: BrowserSession, access: WorkspaceAccess)? {
         guard let id, let session = sessions[id] else { return nil }
-        guard session.isActive else {
+        guard session.isActive, let access = session.workspace.access(for: session.identity) else {
             await endSession(id: id)
             return nil
         }
-        return session
+        return (session, access)
     }
 
     func endSession(id: String) async {
@@ -143,7 +142,7 @@ struct RequireBrowserSession: AsyncMiddleware {
     let sessions: BrowserSessions
 
     func respond(to request: Request, chainingTo next: any AsyncResponder) async throws -> Response {
-        guard let session = await sessions.session(id: request.cookies[AuthCookie.session]?.string) else {
+        guard let (session, access) = await sessions.session(id: request.cookies[AuthCookie.session]?.string) else {
             throw APIProblem.authenticationRequired
         }
         // Browser reads can assert the editor's current session even when another tab replaces the cookie.
@@ -152,6 +151,7 @@ struct RequireBrowserSession: AsyncMiddleware {
             throw APIProblem.authenticationRequired
         }
         request.auth.login(session)
+        request.auth.login(access)
         return try await next.respond(to: request)
     }
 }

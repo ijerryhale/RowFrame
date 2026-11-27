@@ -25,7 +25,7 @@ report_password=$(make_password "$private_dir/report-password")
 statements=$(mktemp "$private_dir/provision.XXXXXX")
 trap 'rm -f "$statements"' EXIT
 
-cat "$repo/Database/fixture.sql" > "$statements"
+cat "$repo/Database/fixture.sql" "$repo/Database/migrations/001-scope-saved-reports.sql" > "$statements"
 cat >> "$statements" <<SQL
 
 CREATE USER IF NOT EXISTS 'rowframe_query'@'127.0.0.1' IDENTIFIED BY '$query_password' REQUIRE SSL;

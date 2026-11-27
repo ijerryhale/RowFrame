@@ -12,10 +12,8 @@ const dataset = "/api/v1/datasets/order-lines";
 const region = "9007199254740993";
 const channel = "12";
 const testLine = BigInt(`0x${randomBytes(8).toString("hex")}`) | (1n << 63n);
-const revokedId = randomUUID();
-let savedId;
+const temporaryReports = [];
 let insertedLine = false;
-let insertedRevokedReport = false;
 
 function sql(statement) {
   return execFileSync(mysql, [
@@ -23,9 +21,9 @@ function sql(statement) {
   ], { encoding: "utf8", timeout: 5_000 }).trim();
 }
 
-async function session(account) {
+async function session(account, workspace) {
   const browser = new FixtureBrowser();
-  await signIn(browser, account);
+  await signIn(browser, account, workspace);
   const { csrfToken } = await (await browser.request("/api/v1/session")).json();
   assert.ok(csrfToken);
   return {
@@ -113,7 +111,8 @@ try {
 
   const created = await responseBody(await owner.write("POST", reports, draft), 201);
   assert.match(created.id, /^[a-f0-9-]{36}$/);
-  savedId = created.id;
+  const savedId = created.id;
+  temporaryReports.push(savedId);
   assert.deepEqual(created.definition, draft.definition);
   assert.equal(created.name, draft.name);
   const path = reports + "/" + savedId;
@@ -143,18 +142,60 @@ try {
   assert.equal((await peer.write("PUT", path, revised)).status, 404);
   assert.equal((await peer.write("POST", path + "/refresh")).status, 404);
 
-  sql(`
-    INSERT INTO rowframe_reports.saved_reports (id, owner_id, dataset_id, name, definition, updated_at)
-    SELECT '${revokedId}', 'fixture-viewer', dataset_id, name, definition, updated_at
-    FROM rowframe_reports.saved_reports WHERE id = '${savedId}'
-  `);
-  insertedRevokedReport = true;
+  const otherWorkspace = await session("fixture-analyst", "fixture-test");
+  assert.equal((await otherWorkspace.read(dataset)).status, 200);
+  assert.ok(!(await responseBody(await otherWorkspace.read(reports), 200)).reports.some(({ id }) => id === savedId));
+  assert.equal((await otherWorkspace.read(path)).status, 404);
+  assert.equal((await otherWorkspace.write("PUT", path, revised)).status, 404);
+  assert.equal((await otherWorkspace.write("POST", path + "/refresh")).status, 404);
+  const testReport = await responseBody(await otherWorkspace.write("POST", reports, draft), 201);
+  assert.match(testReport.id, /^[a-f0-9-]{36}$/);
+  temporaryReports.push(testReport.id);
+  assert.equal(sql(`SELECT workspace_id, owner_issuer, owner_id FROM rowframe_reports.saved_reports
+    WHERE id = '${testReport.id}'`), "fixture-test\thttps://127.0.0.1:8445\tfixture-analyst");
+  assert.equal((await owner.read(reports + "/" + testReport.id)).status, 404);
+
   const viewer = await session("fixture-viewer");
   assert.deepEqual(await responseBody(await viewer.read(reports), 200), { reports: [] });
   assert.equal((await viewer.write("POST", reports, draft)).status, 403);
-  assert.equal((await viewer.read(reports + "/" + revokedId)).status, 403);
-  assert.equal((await viewer.write("PUT", reports + "/" + revokedId, revised)).status, 403);
-  assert.equal((await viewer.write("POST", reports + "/" + revokedId + "/refresh")).status, 403);
+  const restricted = await session("fixture-restricted");
+  const allowedDraft = {
+    name: "RF11 permitted region counts",
+    definition: { ...draft.definition, pivot: {
+      ...draft.definition.pivot, columns: [], measures: ["row-count"], filters: [],
+    } },
+  };
+  assert.equal((await restricted.write("POST", reports, draft)).status, 422);
+  const allowedReport = await responseBody(await restricted.write("POST", reports, allowedDraft), 201);
+  assert.match(allowedReport.id, /^[a-f0-9-]{36}$/);
+  temporaryReports.push(allowedReport.id);
+  const allowedPath = reports + "/" + allowedReport.id;
+  assert.equal((await restricted.write("PUT", allowedPath, revised)).status, 422);
+  assert.deepEqual(await responseBody(await restricted.read(allowedPath), 200), allowedReport);
+  assert.deepEqual((await refresh(restricted, allowedPath, allowedReport)).measures.map(({ id }) => id), ["row-count"]);
+
+  for (const [account, caller] of [["fixture-viewer", viewer], ["fixture-restricted", restricted]]) {
+    const revokedId = randomUUID();
+    sql(`
+      INSERT INTO rowframe_reports.saved_reports (id, workspace_id, owner_issuer, owner_id, dataset_id, name, definition, updated_at)
+      SELECT '${revokedId}', workspace_id, owner_issuer, '${account}', dataset_id, name, definition, updated_at
+      FROM rowframe_reports.saved_reports WHERE id = '${savedId}'
+    `);
+    temporaryReports.push(revokedId);
+    const revokedPath = reports + "/" + revokedId;
+    const visible = await responseBody(await caller.read(reports), 200);
+    assert.ok(!visible.reports.some(({ id }) => id === revokedId));
+    if (caller === restricted) assert.ok(visible.reports.some(({ id }) => id === allowedReport.id));
+    for (const response of [
+      await caller.read(revokedPath),
+      await caller.write("PUT", revokedPath, allowedDraft),
+      await caller.write("POST", revokedPath + "/refresh"),
+    ]) {
+      assert.deepEqual(await responseBody(response, 403), {
+        code: "report_forbidden", message: "This account cannot access the saved report.",
+      });
+    }
+  }
 
   sql(`
     INSERT INTO rowframe_fixture.order_lines (order_line_id, region_id, channel_id, line_amount)
@@ -163,9 +204,8 @@ try {
   insertedLine = true;
   checkResult(await refresh(returning, path, saved), "0.35", "3");
   assert.deepEqual(await responseBody(await returning.read(path), 200), saved);
-  console.log("Verified report persistence across sign-ins, owner and dataset checks, CSRF, and the live refresh from 0.30 / 2 to 0.35 / 3.");
+  console.log("Verified workspace and owner isolation, saved-definition access checks, CSRF, and live refresh from 0.30 / 2 to 0.35 / 3.");
 } finally {
   if (insertedLine) sql(`DELETE FROM rowframe_fixture.order_lines WHERE order_line_id = ${testLine}`);
-  if (insertedRevokedReport) sql(`DELETE FROM rowframe_reports.saved_reports WHERE id = '${revokedId}' AND owner_id = 'fixture-viewer'`);
-  if (savedId) sql(`DELETE FROM rowframe_reports.saved_reports WHERE id = '${savedId}' AND owner_id = 'fixture-analyst'`);
+  if (temporaryReports.length) sql(`DELETE FROM rowframe_reports.saved_reports WHERE id IN (${temporaryReports.map((id) => `'${id}'`).join(", ")})`);
 }

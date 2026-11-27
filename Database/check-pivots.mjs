@@ -182,6 +182,7 @@ try {
   const owner = await client("fixture-analyst");
   const other = await client("fixture-analyst");
   const viewer = await client("fixture-viewer");
+  const restricted = await client("fixture-restricted");
   assert.equal((await viewer.start()).status, 403);
   assert.equal((await viewer.browser.request(memberPath)).status, 403);
   assert.equal((await owner.browser.request(queryPath, { method: "POST", headers: { Origin: app } })).status, 403);
@@ -215,7 +216,14 @@ try {
   assert.equal((await owner.browser.request(memberPath + `?q=east&cursor=${cursor}`)).status, 400);
   assert.equal((await owner.browser.request(memberPath + "?limit=101")).status, 400);
   assert.deepEqual(await (await owner.browser.request(memberPath + "?q=0994")).json(), second);
-  console.log(`Matched ${expected.length} GROUP BY cells and verified authorization, binding, CSRF, and member paging.`);
+
+  const allowedQuery = await start(restricted, { ...definition, columns: [], measures: ["row-count"] });
+  const allowedResult = await finalState(restricted, allowedQuery);
+  assert.equal(allowedResult.status, "completed");
+  assert.deepEqual(allowedResult.result.measures.map(({ id }) => id), ["row-count"]);
+  assert.deepEqual(await (await restricted.browser.request(memberPath + "?q=0994")).json(), second);
+  assert.equal((await restricted.browser.request(memberPath.replace("region", "channel"))).status, 404);
+  console.log(`Matched ${expected.length} GROUP BY cells and verified broad and restricted access, binding, CSRF, and member paging.`);
 
   const adminConfig = process.env.ROWFRAME_MYSQL_TEST_ADMIN_CNF;
   if (adminConfig) await verifyInterruption(owner, adminConfig, expected);

@@ -12,6 +12,7 @@ if (!/^[0-9a-f]{64}$/.test(clientSecret)) {
 
 const accounts = new Map([
   ["fixture-analyst", "Fixture analyst"],
+  ["fixture-restricted", "Fixture restricted analyst"],
   ["fixture-peer", "Fixture peer analyst"],
   ["fixture-viewer", "Workspace member without dataset access"],
   ["fixture-outsider", "Account outside the workspace"],

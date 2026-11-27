@@ -54,8 +54,13 @@ Open [https://127.0.0.1:8443](https://127.0.0.1:8443) and choose **Fixture
 workspace — Development**, then **Sign in**. Choose **Fixture analyst** at
 the provider. After consent, choose **Order lines** in the workspace's
 dataset selector. Use **Fixture verification workspace — Test** to verify
-sign-in against a second issuer. **Fixture analyst** has access there and
-the Test data catalog is empty.
+sign-in against a second issuer. **Fixture analyst** can use the same
+synthetic dataset there with a separate set of saved reports.
+
+In Development, **Fixture analyst** and **Fixture peer analyst** can see
+Region, Channel, Line amount, and both measures. **Fixture restricted
+analyst** can use Region and Row count. **Workspace member without dataset
+access** can sign in and has an empty catalog.
 
 The fixture provider process listens on loopback at `https://127.0.0.1:8444`
 for Development and `https://127.0.0.1:8445` for Test. Fixture accounts use
@@ -105,8 +110,10 @@ amount. The service query account can select only the approved view. A
 separate account can select, insert, and update only
 `rowframe_reports.saved_reports`. Both accounts are restricted to loopback
 and require TLS. Generated passwords are kept under the ignored `.mysql`
-directory. Rerun `Database/provision-local.sh` on an existing fixture to add
-the saved-report table and its grants.
+directory. For an existing fixture, stop RowFrame and rerun
+`Database/provision-local.sh` before starting the updated service. The
+saved-report migration assigns legacy rows to the Development workspace
+and its issuer. It preserves report IDs, owners, and format-v1 definitions.
 
 Place `ca.pem`, `server-cert.pem`, and `server-key.pem` in a private directory
 readable by the MySQL daemon. Use an absolute path in the MySQL admin session
@@ -210,10 +217,11 @@ restores the ordered fields and measures, saved filters and inputs, and display
 options. **Refresh saved report** runs the saved definition against current
 data. To use edited settings on refresh, save the changes first.
 
-RowFrame stores the v1 definition in MySQL and associates it with the signed-in
-account. Open, update, and refresh check ownership and current dataset access.
-The refresh endpoint returns a query ID that uses the usual pivot result and
-cancellation endpoints.
+RowFrame saves each v1 definition under its workspace and the owner's verified
+issuer and subject. Listing, opening, saving, and refreshing check the current
+catalog. A report that uses fields or measures outside that catalog is hidden
+from the list, and direct open, update, and refresh requests are denied.
+Refresh returns a query ID for the usual pivot result and cancellation endpoints.
 
 With the service and identity provider running, run the saved-report
 integration check using a private local MySQL administrator option file.
@@ -224,8 +232,8 @@ ROWFRAME_MYSQL_TEST_ADMIN_CNF=/absolute/private/admin.cnf \
 ```
 
 The check compares the baseline and refreshed West/Direct cells with SQL,
-verifies owner and dataset access, and removes its temporary fixture rows and
-reports.
+verifies workspace and owner isolation and field-level report access, and removes
+its temporary fixture rows and reports.
 
 ## Desktop browser targets
 

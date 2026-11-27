@@ -83,6 +83,31 @@ const forbiddenDataset = await viewer.request(datasetPath);
 assert.equal(forbiddenDataset.status, 403);
 assert.equal((await forbiddenDataset.json()).code, "dataset_forbidden");
 
+const restricted = new FixtureBrowser();
+await signIn(restricted, "fixture-restricted");
+const restrictedSession = await (await restricted.request(sessionPath)).json();
+const restrictedMetadata = await restricted.request(datasetPath);
+assert.equal(restrictedMetadata.status, 200);
+const restrictedDataset = await restrictedMetadata.json();
+assert.deepEqual(restrictedDataset.fields.map(({ id }) => id), ["region"]);
+assert.deepEqual(restrictedDataset.measures.map(({ id }) => id), ["row-count"]);
+assert.equal((await restricted.request(datasetPath + "/fields/channel/members")).status, 404);
+const permittedPivot = { datasetId: "order-lines", rows: ["region"], columns: [], measures: ["row-count"], filters: [], inputs: [] };
+for (const denied of [
+  { columns: ["channel"] },
+  { filters: [{ fieldId: "line-amount", operator: "equals", value: { type: "decimal", value: "0.10" } }] },
+  { measures: ["sum-line-amount"] },
+  { inputs: [{ inputId: "outside-catalog", value: { type: "text", value: "ignored" } }] },
+]) {
+  const response = await restricted.request("/api/v1/pivots", {
+    method: "POST",
+    headers: { Origin: app, "X-CSRF-Token": restrictedSession.csrfToken, "Content-Type": "application/json" },
+    body: JSON.stringify({ ...permittedPivot, ...denied }),
+  });
+  assert.equal(response.status, 422);
+  assert.equal((await response.json()).code, "invalid_pivot");
+}
+
 for (const [account, workspace] of [["fixture-outsider", development.id], ["fixture-peer", test.id]]) {
   const outsider = new FixtureBrowser();
   const callback = await authorize(outsider, { account, workspace });
@@ -112,10 +137,8 @@ assert.equal(testSession.status, "signedIn");
 assert.equal(testSession.user.id, "fixture-analyst");
 assert.equal(testSession.user.issuer, testIssuer);
 assert.deepEqual(testSession.workspace, test);
-assert.deepEqual(await (await retry.request(datasetsPath)).json(), { datasets: [] });
-assert.equal((await retry.request(datasetPath)).status, 403);
-assert.deepEqual(await (await retry.request("/api/v1/reports")).json(), { reports: [] });
-assert.equal((await retry.request("/api/v1/reports/outside-workspace")).status, 403);
+assert.deepEqual((await (await retry.request(datasetsPath)).json()).datasets.map(({ id }) => id), ["order-lines"]);
+assert.equal((await retry.request(datasetPath)).status, 200);
 
 const replacement = await signIn(retry, "fixture-analyst", development.id);
 assert.notEqual(replacement, testCookie);

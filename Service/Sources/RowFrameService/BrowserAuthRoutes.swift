@@ -32,8 +32,8 @@ struct BrowserAuthRoutes: Sendable {
         let workspaces = app.environment == .development ? FixtureWorkspace.allCases.map(\.summary) : []
         api.get("workspaces") { _ in WorkspaceList(workspaces: workspaces) }
         api.get("session") { request in
-            let session = await sessions.session(id: request.cookies[AuthCookie.session]?.string)
-            return SessionStatus(session: session)
+            let current = await sessions.session(id: request.cookies[AuthCookie.session]?.string)
+            return SessionStatus(session: current?.session, access: current?.access)
         }
         let signedIn = api.grouped(RequireBrowserSession(sessions: sessions))
         FixtureWorkspace.register(on: signedIn)
@@ -96,11 +96,11 @@ struct BrowserAuthRoutes: Sendable {
             request.logger.warning("Development OIDC callback failed.", metadata: ["errorType": .string(String(reflecting: type(of: error)))])
             return complete(request, to: failure)
         }
-        guard let account = workspace.account(for: identity) else {
+        guard workspace.access(for: identity) != nil else {
             return complete(request, to: SignInFailure.denied.returnLocation(workspace: workspace))
         }
         let previous = request.cookies[AuthCookie.session]?.string
-        let session = await sessions.startSession(identity: identity, account: account, workspace: workspace, replacing: previous)
+        let session = await sessions.startSession(identity: identity, workspace: workspace, replacing: previous)
         let response = complete(request, to: "/")
         response.cookies[AuthCookie.session] = AuthCookie.value(session.id, maxAge: sessionLifetime)
         return response
@@ -136,10 +136,10 @@ private struct SessionStatus: Content {
     let workspace: WorkspaceSummary?
     let csrfToken: String?
 
-    init(session: BrowserSession?) {
+    init(session: BrowserSession?, access: WorkspaceAccess?) {
         status = session == nil ? "signedOut" : "signedIn"
-        user = session.map { User(id: $0.identity.subject, displayName: $0.account.displayName, issuer: $0.identity.issuer) }
-        workspace = session?.workspace.summary
+        user = access.map { User(id: $0.identity.subject, displayName: $0.account.displayName, issuer: $0.identity.issuer) }
+        workspace = access?.workspace.summary
         csrfToken = session?.csrfToken
     }
 }

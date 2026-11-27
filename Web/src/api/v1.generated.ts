@@ -183,11 +183,11 @@ export interface paths {
         };
         /**
          * List the caller's saved reports
-         * @description Lists owned reports for datasets the caller can currently read.
+         * @description Lists reports owned by the caller in the current workspace whose definitions are permitted by the current catalog.
          */
         get: operations["listReports"];
         put?: never;
-        /** Save a new report definition */
+        /** Save a new report definition in the current workspace */
         post: operations["createReport"];
         delete?: never;
         options?: never;
@@ -204,9 +204,9 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Open a report owned by the caller */
+        /** Open a report owned by the caller in the current workspace */
         get: operations["getReport"];
-        /** Replace a report definition owned by the caller */
+        /** Replace a report definition owned by the caller in the current workspace */
         put: operations["updateReport"];
         post?: never;
         delete?: never;
@@ -226,7 +226,7 @@ export interface paths {
         put?: never;
         /**
          * Rerun a report owned by the caller against current data
-         * @description Starts a regular pivot job using the current saved definition. Poll or cancel the returned query ID through the pivot endpoints.
+         * @description Checks ownership in the current workspace and validates the saved definition against the current catalog before starting a pivot job. Poll or cancel the returned query ID through the pivot endpoints.
          */
         post: operations["refreshReport"];
         delete?: never;
@@ -521,6 +521,30 @@ export interface components {
                  *       "message": "This account cannot read the dataset."
                  *     }
                  */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
+        /** @description The saved report uses a dataset, field, input, or measure outside the caller's current catalog. */
+        ReportAccessDenied: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "code": "report_forbidden",
+                 *       "message": "This account cannot access the saved report."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
+        /** @description The CSRF proof is invalid or the saved report is outside the caller's current catalog. */
+        ReportWriteDenied: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
                 "application/json": components["schemas"]["ApiError"];
             };
         };
@@ -1047,7 +1071,6 @@ export interface operations {
                 };
             };
             401: components["responses"]["AuthenticationRequired"];
-            403: components["responses"]["DatasetAccessDenied"];
             default: components["responses"]["Error"];
         };
     };
@@ -1084,7 +1107,7 @@ export interface operations {
         responses: {
             200: components["responses"]["SavedReport"];
             401: components["responses"]["AuthenticationRequired"];
-            403: components["responses"]["DatasetAccessDenied"];
+            403: components["responses"]["ReportAccessDenied"];
             404: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
@@ -1105,8 +1128,23 @@ export interface operations {
         responses: {
             200: components["responses"]["SavedReport"];
             401: components["responses"]["AuthenticationRequired"];
-            403: components["responses"]["PivotWriteDenied"];
+            403: components["responses"]["ReportWriteDenied"];
             404: components["responses"]["Error"];
+            /** @description The report changed while the update was in progress. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "code": "report_changed",
+                     *       "message": "The saved report changed. Reopen it and try again."
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             422: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
@@ -1169,7 +1207,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["AuthenticationRequired"];
-            403: components["responses"]["PivotWriteDenied"];
+            403: components["responses"]["ReportWriteDenied"];
             404: components["responses"]["Error"];
             422: components["responses"]["Error"];
             default: components["responses"]["Error"];

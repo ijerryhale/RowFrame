@@ -276,7 +276,7 @@ paths:
     get:
       operationId: listReports
       summary: List the caller's saved reports
-      description: Lists owned reports for datasets the caller can currently read.
+      description: Lists reports owned by the caller in the current workspace whose definitions are permitted by the current catalog.
       security: [{ SessionCookie: [] }]
       responses:
         '200':
@@ -288,11 +288,10 @@ paths:
                 reports:
                   - { id: report-1, name: Inventory by stock state, datasetId: inventory, updatedAt: '2026-11-26T17:00:00Z' }
         '401': { $ref: '#/components/responses/AuthenticationRequired' }
-        '403': { $ref: '#/components/responses/DatasetAccessDenied' }
         default: { $ref: '#/components/responses/Error' }
     post:
       operationId: createReport
-      summary: Save a new report definition
+      summary: Save a new report definition in the current workspace
       security: [{ SessionCookie: [] }]
       parameters:
         - { $ref: '#/components/parameters/CSRFHeader' }
@@ -310,17 +309,17 @@ paths:
       - { $ref: '#/components/parameters/ReportId' }
     get:
       operationId: getReport
-      summary: Open a report owned by the caller
+      summary: Open a report owned by the caller in the current workspace
       security: [{ SessionCookie: [] }]
       responses:
         '200': { $ref: '#/components/responses/SavedReport' }
         '401': { $ref: '#/components/responses/AuthenticationRequired' }
-        '403': { $ref: '#/components/responses/DatasetAccessDenied' }
+        '403': { $ref: '#/components/responses/ReportAccessDenied' }
         '404': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
     put:
       operationId: updateReport
-      summary: Replace a report definition owned by the caller
+      summary: Replace a report definition owned by the caller in the current workspace
       security: [{ SessionCookie: [] }]
       parameters:
         - { $ref: '#/components/parameters/CSRFHeader' }
@@ -328,8 +327,14 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/SavedReport' }
         '401': { $ref: '#/components/responses/AuthenticationRequired' }
-        '403': { $ref: '#/components/responses/PivotWriteDenied' }
+        '403': { $ref: '#/components/responses/ReportWriteDenied' }
         '404': { $ref: '#/components/responses/Error' }
+        '409':
+          description: The report changed while the update was in progress.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+              example: { code: report_changed, message: The saved report changed. Reopen it and try again. }
         '422': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
 
@@ -337,7 +342,7 @@ paths:
     post:
       operationId: refreshReport
       summary: Rerun a report owned by the caller against current data
-      description: Starts a regular pivot job using the current saved definition. Poll or cancel the returned query ID through the pivot endpoints.
+      description: Checks ownership in the current workspace and validates the saved definition against the current catalog before starting a pivot job. Poll or cancel the returned query ID through the pivot endpoints.
       security: [{ SessionCookie: [] }]
       parameters:
         - { $ref: '#/components/parameters/ReportId' }
@@ -366,7 +371,7 @@ paths:
                       inputs: []
                     display: { memberLabels: label, measureAxis: columns, excludeZeros: false }
         '401': { $ref: '#/components/responses/AuthenticationRequired' }
-        '403': { $ref: '#/components/responses/PivotWriteDenied' }
+        '403': { $ref: '#/components/responses/ReportWriteDenied' }
         '404': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
@@ -435,6 +440,22 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ApiError' }
           example: { code: dataset_forbidden, message: This account cannot read the dataset. }
+    ReportAccessDenied:
+      description: The saved report uses a dataset, field, input, or measure outside the caller's current catalog.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+          example: { code: report_forbidden, message: This account cannot access the saved report. }
+    ReportWriteDenied:
+      description: The CSRF proof is invalid or the saved report is outside the caller's current catalog.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+          examples:
+            csrf:
+              value: { code: csrf_invalid, message: The request could not be verified. }
+            access:
+              value: { code: report_forbidden, message: This account cannot access the saved report. }
     Error:
       description: The request could not be completed.
       content:
