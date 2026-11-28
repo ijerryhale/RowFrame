@@ -429,6 +429,7 @@ paths:
                 label: Inventory checks
                 grain: One row per inventory check
                 revision: '1'
+                source: { schema: inventory, name: approved_checks }
                 fields:
                   - { id: warehouse, label: Warehouse, valueType: member, format: member, allowedPlacements: [rows, columns, filters] }
                   - { id: check-type, label: Check type, valueType: member, format: member, allowedPlacements: [rows, columns, filters] }
@@ -813,16 +814,19 @@ paths:
     get:
       operationId: getReport
       summary: Open a report owned by the caller in the current workspace
+      description: Checks the current dataset and saved references. An owned report with a repairable definition includes repairIssues when the dataset is still authorized.
       security: [{ SessionCookie: [] }]
       responses:
-        '200': { $ref: '#/components/responses/SavedReport' }
+        '200': { $ref: '#/components/responses/OpenedReport' }
         '401': { $ref: '#/components/responses/AuthenticationRequired' }
         '403': { $ref: '#/components/responses/ReportAccessDenied' }
         '404': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
     put:
       operationId: updateReport
       summary: Replace a report definition owned by the caller in the current workspace
+      description: A repair replaces the definition on the same report and dataset. The replacement must pass current catalog and permission checks.
       security: [{ SessionCookie: [] }]
       parameters:
         - { $ref: '#/components/parameters/CSRFHeader' }
@@ -1146,7 +1150,7 @@ components:
               - { path: /rows/0, message: Quantity on hand cannot be placed on rows. }
     SavedReport:
       description: The saved report and its versioned definition.
-      headers:
+      headers: &reportRevisionHeaders
         ETag:
           description: The exact report revision used for conditional writes.
           schema: { type: string }
@@ -1154,11 +1158,38 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/SavedReport' }
-          example:
+          example: &savedReportExample
             id: report-1
             name: Inventory by stock state
             updatedAt: '2026-11-26T17:00:00.000000Z'
             definition: *reportDefinition
+    OpenedReport:
+      description: The saved report and any issues that must be repaired before refresh.
+      headers: *reportRevisionHeaders
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/SavedReport' }
+          examples:
+            current:
+              value: *savedReportExample
+            repair:
+              value:
+                id: report-2
+                name: Inventory by location
+                updatedAt: '2026-11-26T17:00:00.000000Z'
+                definition:
+                  formatVersion: 2
+                  pivot:
+                    datasetId: inventory
+                    rows: [location-old]
+                    columns: []
+                    measures: [row-count]
+                    filters: []
+                    inputs: []
+                  display: { memberLabels: label, measureAxis: columns, excludeZeros: false }
+                  layout: { levels: [], showRowTotals: true, showColumnTotals: true, showGrandTotal: true }
+                repairIssues:
+                  - { path: /rows/0, message: A selected field is unavailable or no longer supports this placement. }
   examples:
     CuratedProposal:
       value:
@@ -1634,6 +1665,7 @@ components:
         grain: { type: string }
         revision: { type: string, minLength: 1, description: Published definition revision in this workspace. }
         kind: { type: string, enum: [discovered, curated] }
+        source: { $ref: '#/components/schemas/MySQLCatalogSourceName' }
         fields: { type: array, items: { $ref: '#/components/schemas/FieldDefinition' } }
         measures: { type: array, items: { $ref: '#/components/schemas/MeasureDefinition' } }
         inputs: { type: array, items: { $ref: '#/components/schemas/InputDefinition' } }
@@ -2232,6 +2264,11 @@ components:
         name: { type: string, minLength: 1 }
         updatedAt: { type: string, format: date-time }
         definition: { $ref: '#/components/schemas/ReportDefinition' }
+        repairIssues:
+          description: Issues found upon opening an owned report whose authorized dataset can still be used for repair.
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/ValidationIssue' }
     ReportRefreshAccepted:
       type: object
       additionalProperties: false
@@ -2265,10 +2302,11 @@ components:
         message: { type: string }
         details:
           type: array
-          items:
-            type: object
-            additionalProperties: false
-            required: [path, message]
-            properties:
-              path: { type: string, description: JSON Pointer to the validation issue. }
-              message: { type: string }
+          items: { $ref: '#/components/schemas/ValidationIssue' }
+    ValidationIssue:
+      type: object
+      additionalProperties: false
+      required: [path, message]
+      properties:
+        path: { type: string, description: JSON Pointer to the validation issue. }
+        message: { type: string }

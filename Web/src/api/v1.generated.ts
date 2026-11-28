@@ -371,9 +371,15 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Open a report owned by the caller in the current workspace */
+        /**
+         * Open a report owned by the caller in the current workspace
+         * @description Checks the current dataset and saved references. An owned report with a repairable definition includes repairIssues when the dataset is still authorized.
+         */
         get: operations["getReport"];
-        /** Replace a report definition owned by the caller in the current workspace */
+        /**
+         * Replace a report definition owned by the caller in the current workspace
+         * @description A repair replaces the definition on the same report and dataset. The replacement must pass current catalog and permission checks.
+         */
         put: operations["updateReport"];
         post?: never;
         /** Delete an owned report from the current workspace */
@@ -684,6 +690,7 @@ export interface components {
             revision: string;
             /** @enum {string} */
             kind?: "discovered" | "curated";
+            source?: components["schemas"]["MySQLCatalogSourceName"];
             fields: components["schemas"]["FieldDefinition"][];
             measures: components["schemas"]["MeasureDefinition"][];
             inputs: components["schemas"]["InputDefinition"][];
@@ -1080,6 +1087,8 @@ export interface components {
             /** Format: date-time */
             updatedAt: string;
             definition: components["schemas"]["ReportDefinition"];
+            /** @description Issues found upon opening an owned report whose authorized dataset can still be used for repair. */
+            repairIssues?: components["schemas"]["ValidationIssue"][];
         };
         ReportRefreshAccepted: {
             queryId: components["schemas"]["Identifier"];
@@ -1099,11 +1108,12 @@ export interface components {
         ApiError: {
             code: string;
             message: string;
-            details?: {
-                /** @description JSON Pointer to the validation issue. */
-                path: string;
-                message: string;
-            }[];
+            details?: components["schemas"]["ValidationIssue"][];
+        };
+        ValidationIssue: {
+            /** @description JSON Pointer to the validation issue. */
+            path: string;
+            message: string;
         };
     };
     responses: {
@@ -1425,6 +1435,20 @@ export interface components {
                  *       }
                  *     }
                  */
+                "application/json": components["schemas"]["SavedReport"];
+            };
+        };
+        /** @description The saved report and any issues that must be repaired before refresh. */
+        OpenedReport: {
+            headers: {
+                /**
+                 * @description The exact report revision used for conditional writes.
+                 * @example "2026-11-26T17:00:00.000000Z"
+                 */
+                ETag?: string;
+                [name: string]: unknown;
+            };
+            content: {
                 "application/json": components["schemas"]["SavedReport"];
             };
         };
@@ -2330,6 +2354,10 @@ export interface operations {
                      *       "label": "Inventory checks",
                      *       "grain": "One row per inventory check",
                      *       "revision": "1",
+                     *       "source": {
+                     *         "schema": "inventory",
+                     *         "name": "approved_checks"
+                     *       },
                      *       "fields": [
                      *         {
                      *           "id": "warehouse",
@@ -2721,10 +2749,11 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            200: components["responses"]["SavedReport"];
+            200: components["responses"]["OpenedReport"];
             401: components["responses"]["AuthenticationRequired"];
             403: components["responses"]["ReportAccessDenied"];
             404: components["responses"]["Error"];
+            422: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
     };

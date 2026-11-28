@@ -478,6 +478,65 @@ select,
   color: #fff;
 }
 
+.report-definition,
+.report-repair {
+  margin-block: 1rem;
+  padding: 0.8rem 1rem;
+  border: 1px solid #ccd9e0;
+  border-radius: 0.45rem;
+}
+
+.report-definition summary,
+.report-definition dt {
+  font-weight: 600;
+}
+
+.report-definition summary {
+  width: fit-content;
+  color: #065b79;
+  cursor: pointer;
+}
+
+.report-definition dt {
+  margin-block-start: 0.65rem;
+}
+
+.report-definition dd {
+  margin-inline-start: 0;
+  overflow-wrap: anywhere;
+}
+
+.report-definition dd :is(ol, ul) {
+  margin-block: 0.25rem;
+  padding-inline-start: 1.5rem;
+}
+
+.report-definition small {
+  color: #475b6e;
+}
+
+.report-repair {
+  background: #fbf5e5;
+}
+
+.report-repair fieldset {
+  margin: 0;
+}
+
+.report-repair-references {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.report-repair-references li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.8rem;
+  margin-block: 0.5rem;
+}
+
 .report-display {
   margin-bottom: 0.8rem;
 }

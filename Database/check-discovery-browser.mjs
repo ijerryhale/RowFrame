@@ -1019,6 +1019,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await compareGrid(inspectionSQL, 2, false);
     await save(reportName("discovered inspections"));
     let altered = false;
+    let inspectionGranted = true;
     sql("INSERT INTO rowframe_catalog.inspections (inspection_id, location_id, site_id, reading, reference) " +
       "VALUES (18446744073709551025, 11, 7, 4.375, 'West')");
     try {
@@ -1030,7 +1031,50 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
       await visible("reference · West");
       await button("Refresh saved report");
       await compareGrid(inspectionSQL, 2, false);
+
+      const removed = field("rf25_browser_group");
+      const repairName = reportName("RF34 repair");
+      await button("New report");
+      await addRow(removed);
+      await addMeasure("row-count");
+      await addMeasure("sum." + encode("rf25_browser_group"));
+      await select("[aria-label='Add filter field']", removed);
+      await choose("Operator", "isNull");
+      await button("Apply filter");
+      await displayIDs();
+      await save(repairName);
+      const repairId = sql(`SELECT id FROM rowframe_reports.saved_reports WHERE workspace_id = '${workspace}' AND name = '${repairName}'`);
+      assert.match(repairId, /^[a-f0-9-]{36}$/);
+      sql("ALTER TABLE rowframe_catalog.inspections DROP COLUMN rf25_browser_group");
+      altered = false;
+
+      await reopen(repairName);
+      await visible("Repair saved report");
+      await visible("Measure Sum of rf25_browser_group");
+      assert.equal(await evaluate(() => document.querySelector(".report-builder button[type=submit]").disabled), true);
+      const replacement = '[aria-label="Replace Row field rf25_browser_group"]';
+      assert.equal(await evaluate((selector, id) => [...document.querySelector(selector).options].some(({ value }) => value === id),
+        replacement, removed), false);
+      await select(replacement, field("inspection_id"));
+      await click('[data-repair-reference="measures/1"] button');
+      await click('[data-repair-reference="filters/0"] button');
+      await save(repairName);
+      assert.equal(sql(`SELECT id FROM rowframe_reports.saved_reports WHERE workspace_id = '${workspace}' AND name = '${repairName}'`), repairId);
+      assert.equal(await evaluate(() => !!document.querySelector(".report-repair")), false);
+      await button("Refresh saved report");
+      await compareGrid("SELECT inspection_id, COUNT(*) FROM rowframe_catalog.inspections GROUP BY inspection_id", 1, false);
+      await open("Report definition");
+      await waitFor(() => document.querySelector(".report-definition[open]").innerText.includes("inspection_id"));
+
+      await button("Browse datasets");
+      sql("REVOKE SELECT ON rowframe_catalog.inspections FROM 'rowframe_query'@'127.0.0.1'");
+      inspectionGranted = false;
+      await select(".report-pickers label select", repairId);
+      await visible("The source is no longer available.");
+      assert.equal(await evaluate(() => !!document.querySelector(".report-definition, .report-repair, .pivot-results table")), false);
+      console.log("Verified interactive same-ID repair, readable definitions, and cleared report content after source revocation.");
     } finally {
+      if (!inspectionGranted) sql("GRANT SELECT ON rowframe_catalog.inspections TO 'rowframe_query'@'127.0.0.1'");
       if (altered) sql("ALTER TABLE rowframe_catalog.inspections DROP COLUMN rf25_browser_group");
       sql("DELETE FROM rowframe_catalog.inspections WHERE inspection_id=18446744073709551025");
     }
@@ -1070,6 +1114,8 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await run();
     await compareGrid("SELECT inspection_id, SUM(reading), COUNT(*) FROM rowframe_catalog.inspections GROUP BY inspection_id", 2, false);
     await save(reportName("shared inspections"));
+    await open("Report definition");
+    await waitFor(() => document.querySelector(".report-definition[open]").innerText.includes("Inspection identifier"));
     await button("Browse datasets");
     await fill("Search datasets", "");
     await keyboardOpen("booking ranges", rangeLabel);

@@ -44,6 +44,7 @@ async function client(account, scope = workspace) {
   await signIn(browser, account, scope);
   const { csrfToken } = await (await browser.request("/api/v1/session")).json();
   return {
+    csrfToken,
     get: (path) => browser.request(path),
     write: (method, path, body, headers = { "X-CSRF-Token": csrfToken }) => browser.request(path, {
       method, headers: { Origin: app, "Content-Type": "application/json", ...headers },
@@ -227,12 +228,28 @@ try {
   }), 422, "invalid_dataset_definition");
   assert.deepEqual(await json(await operator.get(publication()), 200), { published: record });
   const renamed = await json(await operator.write("PUT", publication(), {
-    expectedRevision: record.revision, definition: { ...draft, label: "Renamed inspection readings" },
+    expectedRevision: record.revision, definition: { ...draft, label: "Renamed inspection readings",
+      fields: [{ fieldId: field, label: "Inspection number" }] },
   }), 200);
   assert.notEqual(renamed.revision, record.revision);
   await json(await operator.write("PUT", publication(), { ...proposal, expectedRevision: record.revision }), 409, "dataset_revision_changed");
   assert.deepEqual(await json(await analyst.get(`${reports}/${sharedReport.id}`), 200), sharedReport);
+  const currentLabels = await json(await analyst.get(`${datasets}/${curated}`), 200);
+  assert.equal(currentLabels.fields.find(({ id }) => id === field).label, "Inspection number");
   assert.equal((await run(analyst, undefined, `${reports}/${sharedReport.id}/refresh`)).totals.at(-1).values[0].value, "6.500");
+  await json(await operator.write("PUT", publication(), {
+    expectedRevision: renamed.revision, definition: { ...renamed.definition, inputs: [] },
+  }), 200);
+  const sharedPath = `${reports}/${sharedReport.id}`;
+  const oldInputResponse = await analyst.get(sharedPath);
+  const oldInputTag = oldInputResponse.headers.get("etag");
+  assert.deepEqual((await json(oldInputResponse, 200)).repairIssues.map(({ path }) => path), ["/inputs"]);
+  const repairedInput = await json(await analyst.write("PUT", sharedPath, body(sharedReport.name, { ...sharedPivot, inputs: [] }),
+    { "X-CSRF-Token": analyst.csrfToken, "If-Match": oldInputTag }), 200);
+  assert.equal(repairedInput.id, sharedReport.id);
+  assert.deepEqual(repairedInput.definition.pivot.inputs, []);
+  assert.equal((await run(analyst, undefined, sharedPath + "/refresh")).totals.at(-1).values[0].value,
+    sql("SELECT SUM(reading) FROM rowframe_catalog.inspections"));
 
   sql("ALTER TABLE rowframe_catalog.inspections ADD COLUMN rf18_group INT");
   extraColumn = true;
@@ -243,20 +260,46 @@ try {
   const refreshedAfterSchema = await run(analyst, undefined, `${reports}/${saved.id}/refresh`);
   compareSQL(refreshedAfterSchema);
   const stale = await save(analyst, "RF18 removable field", { ...pivot, rows: [fieldId("rf18_group")] });
+  const stalePath = `${reports}/${stale.id}`;
   sql("ALTER TABLE rowframe_catalog.inspections DROP COLUMN rf18_group");
   extraColumn = false;
   assert.ok((await json(await analyst.get(reports), 200)).reports.some(({ id }) => id === stale.id));
-  const staleError = await json(await analyst.write("POST", `${reports}/${stale.id}/refresh`), 422, "invalid_pivot");
+  const opening = await analyst.get(stalePath);
+  const tag = opening.headers.get("etag");
+  const repair = await json(opening, 200);
+  assert.equal(tag, `"${stale.updatedAt}"`);
+  assert.deepEqual(repair.definition, stale.definition);
+  assert.deepEqual(repair.repairIssues.map(({ path }) => path), ["/rows/0"]);
+  assert.match(repair.repairIssues[0].message, /selected field is unavailable/);
+  const staleError = await json(await analyst.write("POST", stalePath + "/refresh"), 422, "invalid_pivot");
   assert.match(staleError.message, /selected field is unavailable/);
+  const headers = { "X-CSRF-Token": analyst.csrfToken, "If-Match": tag };
+  await json(await analyst.write("PUT", stalePath, body(stale.name, stale.definition.pivot), headers), 422, "invalid_pivot");
+  await json(await analyst.write("PUT", stalePath, body(stale.name, { ...pivot, datasetId: view }), headers), 422, "invalid_report");
+  await json(await developmentAnalyst.write("PUT", stalePath, body(stale.name, pivot),
+    { ...headers, "X-CSRF-Token": developmentAnalyst.csrfToken }), 404, "report_not_found");
+  const repaired = await json(await analyst.write("PUT", stalePath, body(stale.name, pivot), headers), 200);
+  assert.equal(repaired.id, stale.id);
+  assert.ok(repaired.updatedAt > stale.updatedAt);
+  assert.deepEqual(repaired.definition.pivot, pivot);
+  assert.equal(repaired.repairIssues, undefined);
+  await json(await analyst.write("PUT", stalePath, body(stale.name, pivot), headers), 412, "report_changed");
+  compareSQL(await run(analyst, undefined, stalePath + "/refresh"));
 
   sql("REVOKE SELECT ON rowframe_catalog.inspections FROM 'rowframe_query'@'127.0.0.1'");
   granted = false;
   assert.ok(!(await json(await analyst.get(datasets), 200)).datasets.some(({ id }) => id === source || id === curated));
   await json(await analyst.get(members(source, field)), 404, "dataset_source_unavailable");
+  await json(await analyst.get(`${datasets}/${source}`), 404, "dataset_source_unavailable");
+  const revoked = await json(await analyst.get(stalePath), 404, "dataset_source_unavailable");
+  assert.equal(revoked.definition, undefined);
+  assert.equal(revoked.repairIssues, undefined);
+  await json(await analyst.write("PUT", stalePath, body(stale.name, { ...pivot, datasetId: view }),
+    { ...headers, "If-Match": `"${repaired.updatedAt}"` }), 404, "dataset_source_unavailable");
   await json(await analyst.get(`${pivots}/${refreshed.queryId}`), 404, "query_not_found");
   await json(await analyst.write("POST", `${reports}/${saved.id}/refresh`), 404, "dataset_source_unavailable");
 
-  console.log("Verified analyst-first table and view reports in both workspaces, exact SQL results, revisioned publication, and refresh after data and catalog changes.");
+  console.log("Verified analyst-first reports, label edits, same-ID repair and SQL refresh, and report access after source revocation.");
 } finally {
   writeFileSync(policy, "{}\n", { mode: 0o600 });
   if (!granted) sql("GRANT SELECT ON rowframe_catalog.inspections TO 'rowframe_query'@'127.0.0.1'");

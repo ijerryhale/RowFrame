@@ -559,6 +559,15 @@ Reload the page, then open that report from **Saved reports**. The builder
 restores the ordered fields and measures, typed filters and inputs, per-level
 sorting and subtotals, total visibility, and display options.
 **Refresh saved report** runs the saved definition against current data.
+Use **Report definition** to see the source, ordered placements, selections,
+sort settings, and display options using current catalog labels.
+
+RowFrame revalidates a saved report when you open it. If the source is still
+authorized and a reference has changed, **Repair saved report** lists
+unavailable placements and selections. Replace or remove fields and measures
+there, and use the builder to reselect filters or inputs. Save the repaired
+definition to enable refresh on the same report. The source and catalog must
+remain available to open or save the repair.
 
 Open a saved report to **Rename**, **Duplicate**, or **Delete** it. Duplicate
 copies the saved definition. The original editor stays open if it has unsaved

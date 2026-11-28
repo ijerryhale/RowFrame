@@ -57,6 +57,7 @@ struct SavedReport: Content {
     let name: String
     let updatedAt: String
     let definition: ReportDefinition
+    var repairIssues: [APIErrorBody.Detail]? = nil
 
     var entityTag: String { "\"\(updatedAt)\"" }
 
@@ -133,7 +134,7 @@ struct ReportRoutes: Sendable {
         return ReportList(reports: visible)
     }
 
-    private func open(_ request: Request) async throws -> SavedReport {
+    private func assess(_ request: Request) async throws -> (SavedReport, APIProblem?) {
         let access = try request.auth.require(WorkspaceAccess.self)
         guard pivots.datasets.hasDatasetGrant(access) else { throw Self.forbidden }
         let session = try request.auth.require(BrowserSession.self)
@@ -142,29 +143,48 @@ struct ReportRoutes: Sendable {
             try await store.find(id: id, owner: ReportOwner(access), on: request.eventLoop)
         }
         try session.requireActive()
+        let pivot = report.definition.pivot
+        let dynamic = DiscoveredDatasetID(pivot.datasetId) != nil
+        let dataset: AuthorizedDataset
         do {
-            try await pivots.validateReportPivot(report.definition.pivot, access: access, on: request.eventLoop)
-        } catch let problem as APIProblem where DiscoveredDatasetID(report.definition.pivot.datasetId) == nil &&
+            dataset = try await pivots.datasets.resolve(pivot.datasetId, for: access, on: request.eventLoop)
+        } catch let problem as APIProblem where !dynamic &&
             [.forbidden, .notFound, .unprocessableEntity].contains(problem.status) {
             throw Self.forbidden
         }
         try session.requireActive()
-        return report
+        do {
+            try pivots.validateReportPivot(pivot, dataset: dataset)
+            return (report, nil)
+        } catch let problem as APIProblem {
+            if dynamic && problem.status == .unprocessableEntity {
+                return (report, problem)
+            }
+            if !dynamic && [.forbidden, .notFound, .unprocessableEntity].contains(problem.status) {
+                throw Self.forbidden
+            }
+            throw problem
+        }
     }
 
     private func read(_ request: Request) async throws -> Response {
-        try await open(request).response()
+        var (report, problem) = try await assess(request)
+        if let problem {
+            report.repairIssues = problem.details ?? [.init(path: "", message: problem.message)]
+        }
+        return try report.response()
     }
 
-    private func currentForWrite(_ request: Request) async throws -> SavedReport {
-        let current = try await open(request)
+    private func currentForWrite(_ request: Request, allowRepair: Bool = false) async throws -> (SavedReport, APIProblem?) {
+        let (current, problem) = try await assess(request)
+        if let problem, !allowRepair { throw problem }
         let versions = request.headers["If-Match"]
         guard !versions.isEmpty else {
             throw APIProblem(.init(statusCode: 428), code: "report_revision_required",
                              message: "Reopen the saved report before changing it.")
         }
         guard versions == [current.entityTag] else { throw Self.changed }
-        return current
+        return (current, problem)
     }
 
     private func create(_ request: Request) async throws -> Response {
@@ -178,9 +198,9 @@ struct ReportRoutes: Sendable {
     }
 
     private func update(_ request: Request) async throws -> Response {
-        let current = try await currentForWrite(request)
+        let (current, problem) = try await currentForWrite(request, allowRepair: true)
         let owner = ReportOwner(try request.auth.require(WorkspaceAccess.self))
-        let input = try await validatedInput(request)
+        let input = try await validatedInput(request, repairingDataset: problem == nil ? nil : current.definition.pivot.datasetId)
         try request.auth.require(BrowserSession.self).requireActive()
         let report = try await withStore { store in
             try await store.update(input, replacing: current, owner: owner, on: request.eventLoop)
@@ -189,7 +209,7 @@ struct ReportRoutes: Sendable {
     }
 
     private func rename(_ request: Request) async throws -> Response {
-        let current = try await currentForWrite(request)
+        let (current, _) = try await currentForWrite(request)
         let owner = ReportOwner(try request.auth.require(WorkspaceAccess.self))
         let name = try decodeName(request)
         try request.auth.require(BrowserSession.self).requireActive()
@@ -200,7 +220,7 @@ struct ReportRoutes: Sendable {
     }
 
     private func duplicate(_ request: Request) async throws -> Response {
-        let current = try await currentForWrite(request)
+        let (current, _) = try await currentForWrite(request)
         let owner = ReportOwner(try request.auth.require(WorkspaceAccess.self))
         let name = try decodeName(request)
         try request.auth.require(BrowserSession.self).requireActive()
@@ -211,7 +231,7 @@ struct ReportRoutes: Sendable {
     }
 
     private func delete(_ request: Request) async throws -> HTTPStatus {
-        let current = try await currentForWrite(request)
+        let (current, _) = try await currentForWrite(request)
         let owner = ReportOwner(try request.auth.require(WorkspaceAccess.self))
         try request.auth.require(BrowserSession.self).requireActive()
         try await withStore { store in
@@ -227,17 +247,22 @@ struct ReportRoutes: Sendable {
     }
 
     private func refresh(_ request: Request) async throws -> Response {
-        let report = try await open(request)
+        let (report, problem) = try await assess(request)
+        if let problem { throw problem }
         let job = try await pivots.start(report.definition.pivot, for: request)
         let response = Response(status: .accepted)
         try response.content.encode(RefreshReceipt(queryId: job.queryId, status: job.status, report: report))
         return response
     }
 
-    private func validatedInput(_ request: Request) async throws -> SaveReportRequest {
+    private func validatedInput(_ request: Request, repairingDataset: String? = nil) async throws -> SaveReportRequest {
         guard let input = try? request.content.decode(SaveReportRequest.self),
               input.definition.isSupported else {
             throw APIProblem(.unprocessableEntity, code: "invalid_report", message: "Check the report definition and format version.")
+        }
+        if let repairingDataset, input.definition.pivot.datasetId != repairingDataset {
+            throw APIProblem(.unprocessableEntity, code: "invalid_report",
+                             message: "Repair the report using fields from its saved dataset.")
         }
         let name = try validatedName(input.name)
         try await pivots.validateReportPivot(input.definition.pivot, access: request.auth.require(WorkspaceAccess.self), on: request.eventLoop)

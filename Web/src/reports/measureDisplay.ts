@@ -4,7 +4,7 @@ import type { components } from "../api/v1.generated";
 type Measure = Dataset["measures"][number];
 type ResultMeasure = components["schemas"]["ResultMeasure"];
 
-const prefixes = {
+export const measurePrefixes = {
   sum: "Sum of",
   min: "Minimum of",
   max: "Maximum of",
@@ -15,7 +15,7 @@ const prefixes = {
 export function measureLabel(measure: Measure, curated = false): string {
   if (curated || measure.aggregation === "rowCount" || measure.aggregation === "weightedRatio") return measure.label;
   const label = measure.suggested === undefined ? measure.label.toLowerCase() : measure.label;
-  return `${prefixes[measure.aggregation]} ${label}`;
+  return `${measurePrefixes[measure.aggregation]} ${label}`;
 }
 
 export function formatMeasureValue(exact: string, measure: ResultMeasure): string {

@@ -51,6 +51,15 @@ export async function listWorkspaces(signal: AbortSignal): Promise<WorkspaceSumm
 
 export type WorkspaceApi = ReturnType<typeof createWorkspaceApi>;
 
+export class ReportAccessError extends Error {}
+
+function reportAccessLost(code?: string) {
+  return code !== undefined && [
+    "report_forbidden", "report_not_found", "dataset_forbidden", "dataset_not_found",
+    "dataset_source_unavailable", "dataset_definition_changed",
+  ].includes(code);
+}
+
 export function createWorkspaceApi(
   csrfToken: string, sessionSignal: AbortSignal, onSessionLost: (current?: Session) => void,
 ) {
@@ -91,7 +100,11 @@ export function createWorkspaceApi(
       params: { path: { datasetId } },
       signal,
     });
-    if (!data) throw new Error(error?.message ?? "Could not read the dataset.");
+    if (!data) {
+      const message = error?.message ?? "Could not read the dataset.";
+      if (reportAccessLost(error?.code)) throw new ReportAccessError(message);
+      throw new Error(message);
+    }
     return data;
   }
 
@@ -172,7 +185,11 @@ export function createWorkspaceApi(
       cache: "no-store",
       signal,
     });
-    if (!data) throw new Error(error?.message ?? "Could not open the report.");
+    if (!data) {
+      const message = error?.message ?? "Could not open the report.";
+      if (reportAccessLost(error?.code)) throw new ReportAccessError(message);
+      throw new Error(message);
+    }
     return data;
   }
 
@@ -184,7 +201,11 @@ export function createWorkspaceApi(
     const { data, error } = current
       ? await api.PUT("/api/v1/reports/{reportId}", { params: reportTarget(current), body })
       : await api.POST("/api/v1/reports", { params: { header }, body });
-    if (!data) throw new PivotRequestError(error?.message ?? "Could not save the report.", error?.details);
+    if (!data) {
+      const message = error?.message ?? "Could not save the report.";
+      if (reportAccessLost(error?.code)) throw new ReportAccessError(message);
+      throw new PivotRequestError(message, error?.details);
+    }
     return data;
   }
 
