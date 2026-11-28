@@ -90,6 +90,7 @@ struct CuratedDatasetDraft: Content {
     let fields: [Field]
     let measures: [Measure]
     let inputs: [Input]
+    let dateBuckets: DateBucketSettings?
 }
 
 struct CuratedDatasetRecord: Content {
@@ -162,7 +163,12 @@ struct DiscoveredDatasetFactory {
         let supported = source.columns.compactMap { column in
             field(column).map { (FieldID("field." + DiscoveredDatasetID.encode(column.name)), $0) }
         }
-        let fields = Dictionary(uniqueKeysWithValues: supported)
+        var fields = Dictionary(uniqueKeysWithValues: supported)
+        let dateBuckets = draft?.dateBuckets ?? .standard
+        guard dateBuckets.isValid else {
+            throw APIProblem(.unprocessableEntity, code: "invalid_dataset_definition",
+                             message: "Choose a valid reporting time zone and a fiscal start month from 1 through 12.")
+        }
         let currencyColumns = source.columns.map(\.name).filter(isCurrencyColumn)
         let candidates = [DatasetBinding.rowCount] + supported.flatMap { id, binding in
             let column = binding.valueColumn
@@ -230,9 +236,20 @@ struct DiscoveredDatasetFactory {
             }
         }
 
-        let definitions = supported.map { id, binding in
+        var definitions = supported.map { id, binding in
             FieldDefinition(id: id, label: labels[id] ?? binding.valueColumn, valueType: binding.valueType,
                             allowedPlacements: [.rows, .columns, .filters])
+        }
+        for column in source.columns {
+            guard let sourceType = MySQLDateBucket.SourceType(rawValue: column.dataType) else { continue }
+            let sourceID = FieldID("field." + DiscoveredDatasetID.encode(column.name))
+            for period in MySQLDateBucket.Period.allCases where !period.isFiscal || dateBuckets.fiscalYearStartMonth != nil {
+                let bucket = MySQLDateBucket(column: column.name, type: sourceType, period: period, settings: dateBuckets)
+                let id = FieldID(bucket.fieldID)
+                fields[id] = .dateBucket(bucket)
+                definitions.append(.init(id: id, label: "\(labels[sourceID] ?? column.name) (\(period.label))",
+                                         valueType: .member, allowedPlacements: [.rows, .columns, .filters]))
+            }
         }
         let grain = draft?.grain ?? Self.grain
         let title = draft?.label ?? "\(source.schema).\(source.name)"
@@ -242,7 +259,7 @@ struct DiscoveredDatasetFactory {
         for measure in measures {
             do { try definition.validateMeasure(measure) } catch { throw invalidDefinition }
         }
-        return DatasetBinding(definition: definition, revision: "rf20:\(revision ?? "discovered"):\(fingerprint)", viewName: source.name,
+        return DatasetBinding(definition: definition, revision: "rf22:\(revision ?? "discovered"):\(fingerprint)", viewName: source.name,
                               fields: fields, inputs: inputBindings, rowPolicy: .unrestricted,
                               fieldGrants: [.administrator: grants, .broadAnalyst: grants], schema: source.schema,
                               suggestedMeasures: draft == nil ? suggestions : Set(measures.map(\.id)))

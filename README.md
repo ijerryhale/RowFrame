@@ -260,6 +260,26 @@ rounded once to the configured 0–30 fractional digits, with ties away from
 zero. The API returns the quotient as an exact decimal string. The grid
 shifts the decimal point two places to display percentages.
 
+### Calendar and fiscal date buckets
+
+Discovered sources offer Gregorian month, quarter, and year for MySQL
+`DATE` and `TIMESTAMP` columns. A `DATE` keeps its stored calendar day.
+A `TIMESTAMP` represents an instant and uses UTC by default. In a shared
+dataset definition, use **Date buckets** to choose a reporting time zone
+and a fiscal year start month. Named zones use the MySQL server’s time zone
+tables. `DATETIME` columns do not have bucket fields in this slice because
+they carry no source time zone. [MySQL time zone support](https://dev.mysql.com/doc/refman/8.4/en/time-zone-support.html)
+
+Fiscal month, quarter, and year use the configured start month and label
+the fiscal year by the year it ends. With an April start, April 2024 is
+`FY2025 M01` and belongs to `FY2025 Q1`. Axis members and filter choices
+sort by their ISO period-start IDs. The NULL group sorts first and is a
+selectable filter choice. Rollups use a separate grouping level.
+
+Saving a report preserves its bucket field and period IDs. A label edit
+preserves those IDs. If a reporting time zone or fiscal start month
+changes, reselect any affected bucket fields and filters in saved reports.
+
 ### Field estimates and member filters
 
 In the report builder, open **Field estimates**, choose up to eight fields,

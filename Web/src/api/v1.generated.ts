@@ -139,7 +139,7 @@ export interface paths {
         get: operations["readCuratedDataset"];
         /**
          * Publish a shared definition for an authorized source
-         * @description A workspace administrator may publish one shared definition per source. Analysts can also use the discovered source directly.
+         * @description A workspace administrator may publish one shared definition per source. Analysts can also use the discovered source directly. A named reporting time zone for timestamp buckets must be available in MySQL.
          */
         put: operations["publishCuratedDataset"];
         post?: never;
@@ -217,7 +217,7 @@ export interface paths {
         };
         /**
          * Search authorized members by ID or label
-         * @description Matches a literal substring within the caller's permitted rows and returns members in ascending member ID order.
+         * @description Matches a literal substring within the caller's permitted rows and returns members in ascending member ID order. Date buckets return the NULL choice first, followed by period start dates.
          */
         get: operations["searchMembers"];
         put?: never;
@@ -503,6 +503,7 @@ export interface components {
         CuratedDatasetDraft: {
             label: string;
             grain: string;
+            dateBuckets?: components["schemas"]["DateBucketSettings"];
             /** @description Label overrides for readable source fields. Omitted fields retain their source labels. */
             fields: {
                 fieldId: components["schemas"]["Identifier"];
@@ -563,7 +564,28 @@ export interface components {
             label: string;
             valueType: components["schemas"]["ValueType"];
             format: components["schemas"]["DisplayFormat"];
+            dateBucket?: components["schemas"]["DateBucket"];
             allowedPlacements: ("rows" | "columns" | "filters")[];
+        };
+        /** @description Gregorian buckets use UTC by default. A fiscal start month adds fiscal month, quarter, and year. */
+        DateBucketSettings: {
+            /** @constant */
+            calendar: "gregorian";
+            /** @description Reporting IANA time zone for TIMESTAMP columns. DATE columns retain their stored calendar days. */
+            timeZone: string;
+            fiscalYearStartMonth?: number;
+        };
+        /** @description Members use an ISO period-start date as their ID. The search and filter ID for a NULL bucket is the string null. Pivot axes use a JSON null member ID for that bucket. */
+        DateBucket: {
+            /** @constant */
+            calendar: "gregorian";
+            sourceColumn: string;
+            /** @enum {string} */
+            sourceType: "date" | "timestamp";
+            /** @enum {string} */
+            period: "month" | "quarter" | "year" | "fiscalMonth" | "fiscalQuarter" | "fiscalYear";
+            timeZone?: string;
+            fiscalYearStartMonth?: number;
         };
         MeasureDefinition: {
             id: components["schemas"]["Identifier"];
@@ -1735,6 +1757,25 @@ export interface operations {
                      *             "columns",
                      *             "filters"
                      *           ]
+                     *         },
+                     *         {
+                     *           "id": "bucket.fiscalQuarter.Y2hlY2tlZF9hdA.QW1lcmljYS9OZXdfWW9yaw.4",
+                     *           "label": "Checked at (Fiscal quarter)",
+                     *           "valueType": "member",
+                     *           "format": "member",
+                     *           "allowedPlacements": [
+                     *             "rows",
+                     *             "columns",
+                     *             "filters"
+                     *           ],
+                     *           "dateBucket": {
+                     *             "sourceColumn": "checked_at",
+                     *             "sourceType": "timestamp",
+                     *             "calendar": "gregorian",
+                     *             "period": "fiscalQuarter",
+                     *             "timeZone": "America/New_York",
+                     *             "fiscalYearStartMonth": 4
+                     *           }
                      *         }
                      *       ],
                      *       "measures": [
@@ -1859,34 +1900,12 @@ export interface operations {
             };
         };
         responses: {
-            /** @description A page of distinct, non-null filter choices. */
+            /** @description A page of distinct filter choices. Date buckets also include a NULL choice when present. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "members": [
-                     *         {
-                     *           "id": "9007199254740993",
-                     *           "label": "West",
-                     *           "value": {
-                     *             "type": "member",
-                     *             "value": "9007199254740993"
-                     *           }
-                     *         },
-                     *         {
-                     *           "id": "9007199254740994",
-                     *           "label": "West",
-                     *           "value": {
-                     *             "type": "member",
-                     *             "value": "9007199254740994"
-                     *           }
-                     *         }
-                     *       ]
-                     *     }
-                     */
                     "application/json": components["schemas"]["MemberPage"];
                 };
             };

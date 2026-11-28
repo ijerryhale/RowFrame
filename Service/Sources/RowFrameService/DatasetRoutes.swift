@@ -45,7 +45,8 @@ struct DatasetRoutes: Sendable {
         let (access, session, id) = try publicationAccess(request)
         guard let input = try? request.content.decode(Publication.self) else { throw DiscoveredDatasetFactory.invalidDefinition }
         let (metadata, connection) = try await datasets.discoveredSource(id, for: access, on: request.eventLoop)
-        _ = try DiscoveredDatasetFactory.binding(for: metadata, id: id, draft: input.definition)
+        let binding = try DiscoveredDatasetFactory.binding(for: metadata, id: id, draft: input.definition)
+        try await datasets.requireBucketTimeZone(for: binding, connection: connection, on: request.eventLoop)
         return try await datasets.curated.publish(input.definition, replacing: input.expectedRevision, for: access.workspace, id: id) {
             try session.requireActive()
             try datasets.requireCurrent(connection, access: access)
@@ -94,12 +95,31 @@ struct DatasetSummary: Content {
 }
 
 private struct DatasetMetadata: Content {
+    struct DateBucket: Content {
+        let sourceColumn: String
+        let sourceType: MySQLDateBucket.SourceType
+        let period: MySQLDateBucket.Period
+        let calendar: DateBucketSettings.Calendar
+        let timeZone: String?
+        let fiscalYearStartMonth: Int?
+
+        init(_ bucket: MySQLDateBucket) {
+            sourceColumn = bucket.sourceColumn
+            sourceType = bucket.sourceType
+            period = bucket.period
+            calendar = bucket.calendar
+            timeZone = bucket.timeZone
+            fiscalYearStartMonth = bucket.fiscalYearStartMonth
+        }
+    }
+
     struct Field: Content {
         let id: String
         let label: String
         let valueType: String
         let format: String
         let allowedPlacements: [String]
+        let dateBucket: DateBucket?
     }
 
     struct Measure: Content {
@@ -163,13 +183,17 @@ private struct DatasetMetadata: Content {
         revision = dataset.published.revision
         kind = DiscoveredDatasetID(id).map { $0.kind == .curated ? "curated" : "discovered" }
         fields = definition.fields.map { field in
-            Field(
+            let bucket: DateBucket?
+            if case .dateBucket(let value) = dataset.published.fields[field.id] { bucket = DateBucket(value) }
+            else { bucket = nil }
+            return Field(
                 id: field.id.rawValue,
                 label: field.label,
                 valueType: field.valueType.rawValue,
                 format: field.format.rawValue,
                 allowedPlacements: [FieldPlacement.rows, .columns, .filters]
-                    .filter { field.allowedPlacements.contains($0) }.map(\.rawValue)
+                    .filter { field.allowedPlacements.contains($0) }.map(\.rawValue),
+                dateBucket: bucket
             )
         }
         measures = definition.measures.map {

@@ -14,9 +14,15 @@ function valueKey(value: DraftValue): string {
   return JSON.stringify(pivotValue(value));
 }
 
-function choiceLabel(choice: Choice): string {
+function choiceLabel(choice: Choice, field: Field): string {
+  if (field.dateBucket) return choice.label;
   // Member labels can repeat even across separate pages.
   return choice.value?.type === "member" ? `${choice.label} (${choice.id})` : choice.label || "Empty text";
+}
+
+function selectedLabel(value: DraftValue, field?: Field): string {
+  if (field?.dateBucket && value.type === "member" && value.memberId === "null") return "NULL";
+  return valueLabel(value) || "Empty text";
 }
 
 function FilterEditor({ datasetId, field, api, inputs, initial, maxValues, disabled, onApply, onCancel }: {
@@ -36,7 +42,7 @@ function FilterEditor({ datasetId, field, api, inputs, initial, maxValues, disab
   const [error, setError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const [selected, setSelected] = useState(() => new Map<string, Selection>(
-    initial.map((value) => [valueKey(value), { value, label: valueLabel(value) || "Empty text" }]),
+    initial.map((value) => [valueKey(value), { value, label: selectedLabel(value, field) }]),
   ));
   const activeSearch = useRef<AbortController | null>(null);
 
@@ -111,7 +117,7 @@ function FilterEditor({ datasetId, field, api, inputs, initial, maxValues, disab
         {page.members.map((member) => {
           if (!member.value) return null;
           const value = restoreValue(member.value);
-          const label = choiceLabel(member);
+          const label = choiceLabel(member, field);
           const checked = selected.has(valueKey(value));
           return (
             <li key={member.id}>
@@ -169,7 +175,7 @@ export function MemberFilters({ dataset, api, inputs, filters, disabled, onChang
             const field = fields.find(({ id }) => id === filter.fieldId);
             const label = field?.label ?? filter.fieldId ?? "Unavailable field";
             return <li key={index}>
-              <span>{label} · {filterValues(filter).map((value) => valueLabel(value) || "Empty text").join(", ")}</span>
+              <span>{label} · {filterValues(filter).map((value) => selectedLabel(value, field)).join(", ")}</span>
               <button type="button" disabled={!field || !inputs || !!editing}
                 aria-label={`Edit ${label} filter`} onClick={() => field && setEditing({ fieldId: field.id, index })}>Edit</button>
               <button type="button" disabled={!!editing} aria-label={`Remove ${label} filter`}

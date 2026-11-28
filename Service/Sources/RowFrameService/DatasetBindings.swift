@@ -8,11 +8,13 @@ enum MySQLFieldBinding: Sendable {
     case decimal(column: String, precision: Int, scale: Int)
     case text(column: String)
     case date(column: String)
+    case dateBucket(MySQLDateBucket)
 
     var valueColumn: String {
         switch self {
         case .unsignedMember(let id, _): id
         case .integer(let column, _), .decimal(let column, _, _), .text(let column), .date(let column): column
+        case .dateBucket(let bucket): bucket.sourceColumn
         }
     }
 
@@ -25,7 +27,7 @@ enum MySQLFieldBinding: Sendable {
 
     var valueType: ValueType {
         switch self {
-        case .unsignedMember: .member
+        case .unsignedMember, .dateBucket: .member
         case .integer: .integer
         case .decimal: .decimal
         case .text: .text
@@ -71,6 +73,13 @@ struct DatasetBinding: Sendable {
     var suggestedMeasures: Set<MeasureID> = []
 
     var id: String { definition.id.rawValue }
+
+    var namedBucketTimeZone: String? {
+        fields.values.lazy.compactMap { binding in
+            if case .dateBucket(let bucket) = binding { return bucket.namedTimeZone }
+            return nil
+        }.first
+    }
 
     func view(in schema: String) -> MySQLCatalogView {
         .init(schema: self.schema ?? schema, view: viewName)
@@ -268,6 +277,7 @@ struct WorkspaceDatasets: Sendable {
             } else {
                 binding = try DiscoveredDatasetFactory.binding(for: metadata, id: dynamic)
             }
+            try await requireBucketTimeZone(for: binding, connection: connection, on: loop)
             try requireCurrent(connection, access: access)
             guard let catalog = binding.catalog(for: access.role) else { throw Self.sourceUnavailable }
             let source = WorkspaceMySQLSource(connection: connection, view: binding.view(in: connection.profile.database))
@@ -284,6 +294,15 @@ struct WorkspaceDatasets: Sendable {
             }
         }
         return try authorize(published, catalog: catalog, profile: profile, access: access)
+    }
+
+    func requireBucketTimeZone(for dataset: DatasetBinding, connection: WorkspaceMySQLConnection,
+                               on loop: any EventLoop) async throws {
+        guard let zone = dataset.namedBucketTimeZone else { return }
+        guard try await discover(connection, { try await $0.supportsTimeZone(zone, on: loop) }) else {
+            throw APIProblem(.unprocessableEntity, code: "bucket_time_zone_unavailable",
+                             message: "MySQL does not have rules for this reporting time zone. Load its time zone data or use UTC.")
+        }
     }
 
     func discoveredSource(

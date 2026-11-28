@@ -99,6 +99,16 @@ struct MySQLCatalogDiscovery: Sendable {
     let mysql: LocalMySQL
     let profile: MySQLConnectionProfile
 
+    func supportsTimeZone(_ zone: String, on loop: any EventLoop) async throws -> Bool {
+        try await mysql.withMetadataConnection(on: loop) { connection in
+            let rows = try await connection.query("""
+                \(Self.select) CONVERT_TZ('2000-01-01 00:00:00', '+00:00', ?) IS NOT NULL AS supported
+                """, [.init(string: zone)]).get()
+            guard let supported = rows.first?.column("supported")?.int else { throw MetadataError.invalidRow }
+            return supported == 1
+        }
+    }
+
     func list(_ parameters: Parameters, excluding: [SourceName] = [], on loop: any EventLoop) async throws -> CandidatePage {
         let after = try Self.cursor(parameters)
         return try await mysql.withMetadataConnection(on: loop) { connection in

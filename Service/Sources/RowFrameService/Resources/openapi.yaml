@@ -229,7 +229,7 @@ paths:
     put:
       operationId: publishCuratedDataset
       summary: Publish a shared definition for an authorized source
-      description: A workspace administrator may publish one shared definition per source. Analysts can also use the discovered source directly.
+      description: A workspace administrator may publish one shared definition per source. Analysts can also use the discovered source directly. A named reporting time zone for timestamp buckets must be available in MySQL.
       security: [{ SessionCookie: [] }]
       parameters:
         - { $ref: '#/components/parameters/CSRFHeader' }
@@ -319,6 +319,12 @@ paths:
                 fields:
                   - { id: warehouse, label: Warehouse, valueType: member, format: member, allowedPlacements: [rows, columns, filters] }
                   - { id: check-type, label: Check type, valueType: member, format: member, allowedPlacements: [rows, columns, filters] }
+                  - id: bucket.fiscalQuarter.Y2hlY2tlZF9hdA.QW1lcmljYS9OZXdfWW9yaw.4
+                    label: Checked at (Fiscal quarter)
+                    valueType: member
+                    format: member
+                    allowedPlacements: [rows, columns, filters]
+                    dateBucket: { sourceColumn: checked_at, sourceType: timestamp, calendar: gregorian, period: fiscalQuarter, timeZone: America/New_York, fiscalYearStartMonth: 4 }
                 measures:
                   - id: row-count
                     label: Row count
@@ -350,7 +356,7 @@ paths:
     get:
       operationId: searchMembers
       summary: Search authorized members by ID or label
-      description: Matches a literal substring within the caller's permitted rows and returns members in ascending member ID order.
+      description: Matches a literal substring within the caller's permitted rows and returns members in ascending member ID order. Date buckets return the NULL choice first, followed by period start dates.
       security: [{ SessionCookie: [] }]
       parameters:
         - name: q
@@ -396,14 +402,21 @@ paths:
             example: { inputs: [], q: West, limit: 25 }
       responses:
         '200':
-          description: A page of distinct, non-null filter choices.
+          description: A page of distinct filter choices. Date buckets also include a NULL choice when present.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/MemberPage' }
-              example:
-                members:
-                  - { id: '9007199254740993', label: West, value: { type: member, value: '9007199254740993' } }
-                  - { id: '9007199254740994', label: West, value: { type: member, value: '9007199254740994' } }
+              examples:
+                labels:
+                  value:
+                    members:
+                      - { id: '9007199254740993', label: West, value: { type: member, value: '9007199254740993' } }
+                      - { id: '9007199254740994', label: West, value: { type: member, value: '9007199254740994' } }
+                dateBuckets:
+                  value:
+                    members:
+                      - { id: 'null', label: 'NULL', value: { type: member, value: 'null' } }
+                      - { id: '2024-04-01', label: 'FY2025 Q1', value: { type: member, value: '2024-04-01' } }
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/AuthenticationRequired' }
         '403': { $ref: '#/components/responses/PivotWriteDenied' }
@@ -892,6 +905,7 @@ components:
         definition: &curatedDraft
           label: Site inspections
           grain: One row per site inspection
+          dateBuckets: { calendar: gregorian, timeZone: America/New_York, fiscalYearStartMonth: 4 }
           fields:
             - { fieldId: field.c2l0ZV9pZA, label: Site }
           measures:
@@ -1188,6 +1202,7 @@ components:
       properties:
         label: { type: string, minLength: 1, maxLength: 120 }
         grain: { type: string, minLength: 1, maxLength: 240 }
+        dateBuckets: { $ref: '#/components/schemas/DateBucketSettings' }
         fields:
           type: array
           description: Label overrides for readable source fields. Omitted fields retain their source labels.
@@ -1282,10 +1297,37 @@ components:
         label: { type: string }
         valueType: { $ref: '#/components/schemas/ValueType' }
         format: { $ref: '#/components/schemas/DisplayFormat' }
+        dateBucket: { $ref: '#/components/schemas/DateBucket' }
         allowedPlacements:
           type: array
           uniqueItems: true
           items: { type: string, enum: [rows, columns, filters] }
+    DateBucketSettings:
+      type: object
+      additionalProperties: false
+      required: [calendar, timeZone]
+      description: Gregorian buckets use UTC by default. A fiscal start month adds fiscal month, quarter, and year.
+      properties:
+        calendar: { type: string, const: gregorian }
+        timeZone:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9_+/\-]+$'
+          description: Reporting IANA time zone for TIMESTAMP columns. DATE columns retain their stored calendar days.
+        fiscalYearStartMonth: { type: integer, minimum: 1, maximum: 12 }
+    DateBucket:
+      type: object
+      additionalProperties: false
+      required: [calendar, sourceColumn, sourceType, period]
+      description: Members use an ISO period-start date as their ID. The search and filter ID for a NULL bucket is the string null. Pivot axes use a JSON null member ID for that bucket.
+      properties:
+        calendar: { type: string, const: gregorian }
+        sourceColumn: { type: string }
+        sourceType: { type: string, enum: [date, timestamp] }
+        period: { type: string, enum: [month, quarter, year, fiscalMonth, fiscalQuarter, fiscalYear] }
+        timeZone: { type: string }
+        fiscalYearStartMonth: { type: integer, minimum: 1, maximum: 12 }
     MeasureDefinition:
       oneOf:
         - type: object

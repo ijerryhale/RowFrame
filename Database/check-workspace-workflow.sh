@@ -156,6 +156,11 @@ node Database/check-discovered-datasets.mjs
 node Database/check-field-profiles.mjs
 "${mysql[@]}" < Database/measure-fixture.sql
 node Database/check-aggregations.mjs
+tzinfo_bin=${MYSQL_TZINFO_TO_SQL_BIN:-"$(dirname "$(command -v "$mysqld_bin")")/mysql_tzinfo_to_sql"}
+zoneinfo_dir=${ROWFRAME_TEST_ZONEINFO_DIR:-/usr/share/zoneinfo}
+"$tzinfo_bin" "$zoneinfo_dir/America/New_York" America/New_York | "${mysql[@]}" mysql
+"${mysql[@]}" < Database/date-bucket-fixture.sql
+node Database/check-date-buckets.mjs
 
 if [[ ${1:-} == --browser ]]; then
     printf '\nBrowser fixture running at https://127.0.0.1:8443/\n'

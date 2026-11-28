@@ -6,6 +6,7 @@ type ConnectionApi = ReturnType<WorkspaceApi["connectionSetup"]>;
 type DraftMeasure = CuratedDatasetDraft["measures"][number];
 type RatioDraft = Extract<DraftMeasure, { weightedRatio: unknown }>;
 type SourceMeasureDraft = Exclude<DraftMeasure, RatioDraft>;
+const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 function initialDefinition(dataset: Dataset): CuratedDatasetDraft {
   return {
@@ -76,9 +77,14 @@ function SharedDefinitionForm({ dataset, initial, connection, onPublished }: {
   const [draft, setDraft] = useState(() => initial?.definition ?? initialDefinition(dataset));
   const [publishing, setPublishing] = useState(false);
   const [feedback, setFeedback] = useState<{ message: string; error?: boolean }>();
-  const fields = new Map(dataset.fields.map((field) => [field.id, field]));
+  const sourceFields = dataset.fields.filter(({ dateBucket }) => !dateBucket);
+  const fields = new Map(sourceFields.map((field) => [field.id, field]));
   const availableMeasures = new Map(dataset.measures.map((measure) => [measure.id, measure]));
-  const numericFields = dataset.fields.filter(({ valueType }) => valueType === "integer" || valueType === "decimal");
+  const numericFields = sourceFields.filter(({ valueType }) => valueType === "integer" || valueType === "decimal");
+  const dateBuckets: NonNullable<CuratedDatasetDraft["dateBuckets"]> =
+    draft.dateBuckets ?? { calendar: "gregorian", timeZone: "UTC" };
+  const hasDateBuckets = dataset.fields.some(({ dateBucket }) => dateBucket);
+  const hasTimestampBuckets = dataset.fields.some(({ dateBucket }) => dateBucket?.sourceType === "timestamp");
 
   function update(changes: Partial<CuratedDatasetDraft>) {
     setDraft((current) => ({ ...current, ...changes }));
@@ -122,10 +128,27 @@ function SharedDefinitionForm({ dataset, initial, connection, onPublished }: {
             <input required maxLength={240} value={draft.grain} onChange={({ target }) => update({ grain: target.value })} />
           </label>
         </div>
+        {hasDateBuckets && <details>
+          <summary>Date buckets</summary>
+          <div className="connection-fields">
+            {hasTimestampBuckets && <label>Reporting time zone
+              <input required maxLength={64} value={dateBuckets.timeZone} placeholder="America/New_York"
+                onChange={({ target }) => update({ dateBuckets: { ...dateBuckets, timeZone: target.value } })} />
+            </label>}
+            <label>Fiscal year starts in
+              <select value={dateBuckets.fiscalYearStartMonth ?? ""} onChange={({ target }) =>
+                update({ dateBuckets: { ...dateBuckets, fiscalYearStartMonth: target.value ? Number(target.value) : undefined } })}>
+                <option value="">Calendar periods only</option>
+                {months.map((month, index) => <option key={month} value={index + 1}>{month}</option>)}
+              </select>
+            </label>
+          </div>
+          <p>Calendar buckets use the Gregorian calendar. The reporting time zone applies to timestamp columns.</p>
+        </details>}
         <details>
           <summary>Field labels</summary>
           <div className="connection-fields">
-            {dataset.fields.map(({ id, label }) => (
+            {sourceFields.map(({ id, label }) => (
               <label key={id}>{label}
                 <input aria-label={`Label for ${label}`} placeholder={label} maxLength={120}
                   value={draft.fields.find(({ fieldId }) => fieldId === id)?.label ?? ""}
@@ -175,7 +198,7 @@ function SharedDefinitionForm({ dataset, initial, connection, onPublished }: {
                       currencyFieldId: target.value || undefined, normalizedCurrency: undefined,
                     })}>
                       <option value="">{inferred ? `Use ${inferred}` : "Use source defaults"}</option>
-                      {dataset.fields.filter(({ valueType }) => valueType === "text").map(({ id: fieldId, label }) =>
+                      {sourceFields.filter(({ valueType }) => valueType === "text").map(({ id: fieldId, label }) =>
                         <option value={fieldId} key={fieldId}>{label}</option>)}
                     </select>
                   </label>
@@ -217,7 +240,7 @@ function SharedDefinitionForm({ dataset, initial, connection, onPublished }: {
               if (field) update({ inputs: [...draft.inputs, { fieldId: field.id, label: field.label, required: true }] });
             }}>
               <option value="" disabled>Choose a field</option>
-              {dataset.fields.filter(({ id }) => !draft.inputs.some(({ fieldId }) => fieldId === id)).map(({ id, label, valueType }) => (
+              {sourceFields.filter(({ id }) => !draft.inputs.some(({ fieldId }) => fieldId === id)).map(({ id, label, valueType }) => (
                 <option key={id} value={id}>{label} ({valueType})</option>
               ))}
             </select>

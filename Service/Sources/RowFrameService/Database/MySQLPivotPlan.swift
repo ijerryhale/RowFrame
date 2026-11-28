@@ -39,6 +39,7 @@ enum MySQLPivotSQL {
             switch binding {
             case .unsignedMember(_, let label): return MySQLCatalogView.quote(label)
             case .text: return idColumn
+            case .dateBucket(let bucket): return bucket.labelSQL
             default: return "CAST(\(idColumn) AS CHAR CHARACTER SET utf8mb4)"
             }
         }
@@ -56,6 +57,9 @@ enum MySQLPivotSQL {
             switch binding {
             case .unsignedMember: id = try row.exactUnsigned(idAlias)
             case .text: id = "text." + DiscoveredDatasetID.encode(label)
+            case .dateBucket:
+                guard let key = raw.string else { throw MySQLReadFailure.invalidPlan }
+                return .init(fieldId: field, memberId: key.isEmpty ? nil : key, label: label)
             default: id = label
             }
             return .init(fieldId: field, memberId: id, label: label)
@@ -63,7 +67,7 @@ enum MySQLPivotSQL {
 
         func filterValue(_ id: String) -> PivotValue? {
             switch binding {
-            case .unsignedMember: return .member(MemberID(id))
+            case .unsignedMember, .dateBucket: return .member(MemberID(id))
             case .integer: return .integer(id)
             case .decimal: return .decimal(id)
             case .date: return .date(id)
@@ -145,6 +149,7 @@ enum MySQLPivotSQL {
     static func comparisonColumn(_ binding: MySQLFieldBinding) -> String {
         let column = MySQLCatalogView.quote(binding.valueColumn)
         if case .text = binding { return binaryText(column) }
+        if case .dateBucket(let bucket) = binding { return bucket.keySQL }
         return column
     }
 
@@ -174,6 +179,9 @@ enum MySQLPivotSQL {
             return (binaryText("?"), .init(string: text))
         case (.date, .date(let date)):
             return ("CAST(? AS DATE)", .init(string: date))
+        case (.dateBucket(let bucket), .member(let member)):
+            guard let key = bucket.sqlKey(for: member.rawValue) else { return nil }
+            return ("?", .init(string: key))
         default:
             return nil
         }
@@ -524,6 +532,8 @@ struct MySQLMemberSearch: Sendable {
             if case .text = dimension.binding, let (placeholder, bound) = dimension.cursorParameter(query) {
                 matches.append("\(id) = \(placeholder)")
                 parameters.append(bound)
+            } else if case .dateBucket = dimension.binding, query == MySQLDateBucket.nullMemberID {
+                matches.append("\(id) = ''")
             }
             predicates.append("(" + matches.joined(separator: " OR ") + ")", parameters)
         }
@@ -549,7 +559,10 @@ struct MySQLMemberSearch: Sendable {
     func page(from rows: [MySQLRow]) throws -> MemberPage {
         let members = try rows.prefix(limit).map { row in
             let member = try dimension.member(in: row)
-            guard let id = member.memberId else { throw MySQLReadFailure.invalidPlan }
+            let id: String
+            if let key = member.memberId { id = key }
+            else if case .dateBucket = dimension.binding { id = MySQLDateBucket.nullMemberID }
+            else { throw MySQLReadFailure.invalidPlan }
             let value = returnsFilterValues ? dimension.filterValue(id).map(PivotRequest.Value.init) : nil
             return MemberPage.Member(id: id, label: member.label, value: value)
         }
