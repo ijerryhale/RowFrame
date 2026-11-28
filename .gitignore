@@ -1,0 +1,11 @@
+.DS_Store
+/.mysql/
+/.tls/
+/API/node_modules/
+/Core/.build/
+/Core/.swiftpm/
+/Identity/node_modules/
+/Service/.build/
+/Service/.swiftpm/
+/Web/dist/
+/Web/node_modules/
