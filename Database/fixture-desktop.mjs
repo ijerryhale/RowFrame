@@ -34,7 +34,7 @@ async function loopbackPort() {
 export async function withDesktop(browser, certificate, exercise) {
   assert.equal(process.platform, "darwin", "The automated desktop fixture uses macOS.");
   assert.ok(["safari", "edge"].includes(browser), "Choose safari or edge.");
-  let child, socket, profile, evaluate, navigate, pressKey, typeText, dragBetween, endSession;
+  let child, socket, profile, evaluate, navigate, pressKey, typeText, clickAt, dragBetween, endSession;
   let launchError;
   function launch(command, args) {
     child = spawn(command, args, { stdio: "ignore" });
@@ -80,6 +80,10 @@ export async function withDesktop(browser, certificate, exercise) {
         return keys(withOption ? [optionDown, ...actions, optionUp] : actions);
       };
       typeText = (text) => keys([...text].flatMap(stroke));
+      clickAt = (point) => driver(path + "/actions", "POST", { actions: [{ type: "pointer", id: "mouse",
+        parameters: { pointerType: "mouse" }, actions: [
+          { type: "pointerMove", origin: "viewport", ...point }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 },
+        ] }] });
     } else {
       const app = process.env.ROWFRAME_EDGE_APP ?? "/Applications/Microsoft Edge.app";
       const key = execFileSync("openssl", ["x509", "-in", certificate, "-pubkey", "-noout"]);
@@ -135,17 +139,22 @@ export async function withDesktop(browser, certificate, exercise) {
       };
       pressKey = async (key) => {
         const letter = /^[a-z]$/.test(key) ? key.toUpperCase() : undefined;
-        const code = letter ? "Key" + letter : key;
-        const windowsVirtualKeyCode = letter?.charCodeAt(0) ?? { Tab: 9, Enter: 13 }[key];
-        const text = letter ? key : key === "Enter" ? "\r" : "";
+        const code = letter ? "Key" + letter : key === " " ? "Space" : key;
+        const windowsVirtualKeyCode = letter?.charCodeAt(0) ?? { Tab: 9, Enter: 13, " ": 32 }[key];
+        const text = letter || key === " " ? key : key === "Enter" ? "\r" : "";
         await send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key, code, windowsVirtualKeyCode, text });
         await send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode });
       };
       typeText = (text) => send("Input.insertText", { text });
+      const mouse = (type, point, buttons) => send("Input.dispatchMouseEvent", {
+        ...point, type, buttons, button: buttons || type === "mouseReleased" ? "left" : "none", clickCount: 1,
+      });
+      clickAt = async (point) => {
+        await mouse("mouseMoved", point, 0);
+        await mouse("mousePressed", point, 1);
+        await mouse("mouseReleased", point, 0);
+      };
       dragBetween = async (from, to) => {
-        const mouse = (type, point, buttons) => send("Input.dispatchMouseEvent", {
-          ...point, type, buttons, button: buttons || type === "mouseReleased" ? "left" : "none", clickCount: 1,
-        });
         await mouse("mouseMoved", from, 0);
         await mouse("mousePressed", from, 1);
         await mouse("mouseMoved", { x: from.x + (to.x < from.x ? -7 : 7), y: from.y }, 1);
@@ -157,7 +166,7 @@ export async function withDesktop(browser, certificate, exercise) {
       };
     }
     console.log("macOS", execFileSync("sw_vers", ["-productVersion"], { encoding: "utf8" }).trim());
-    await exercise({ evaluate, navigate, pressKey, typeText, dragBetween });
+    await exercise({ evaluate, navigate, pressKey, typeText, clickAt, dragBetween });
   } finally {
     await endSession?.().catch(() => {});
     socket?.close();

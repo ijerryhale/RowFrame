@@ -28,10 +28,6 @@ export function filterValues(filter: DraftFilter): readonly DraftValue[] {
   return "value" in filter && filter.value ? [filter.value] : [];
 }
 
-export function usesMemberEditor(filter: DraftFilter): boolean {
-  return filter.operator === "equals" || filter.operator === "oneOf";
-}
-
 export function remainingFilterValues(filters: readonly DraftFilter[], editingIndex?: number): number {
   return 128 - filters.reduce((total, filter, index) => total + (index === editingIndex ? 0 : filterValues(filter).length), 0);
 }
@@ -92,8 +88,8 @@ export function arrangeFields(draft: ReportDraft, catalog: Catalog, command: Pla
     }
     const existing = draft.filters.findIndex(({ fieldId }) => fieldId === field.id);
     if (existing >= 0) return { status: "filter", id: field.id, index: existing, existing: true };
-    if (draft.filters.length >= 16 || remainingFilterValues(draft.filters) <= 0) {
-      return { status: "invalid", message: `Remove a filter or some filter values before adding ${field.label} to Filters.` };
+    if (draft.filters.length >= 16) {
+      return { status: "invalid", message: `Remove a filter before adding ${field.label} to Filters.` };
     }
     const index = Math.max(0, Math.min(at ?? draft.filters.length, draft.filters.length));
     return { status: "filter", id: field.id, index, existing: false };

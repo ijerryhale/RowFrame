@@ -14,7 +14,7 @@ export type DraftFilter =
   | { fieldId: string | null; operator: "between"; lower: DraftValue; upper: DraftValue }
   | { fieldId: string | null; operator: "isNull" | "isBlank" };
 
-type DraftInput = { inputId: string } & (
+export type DraftInput = { inputId: string } & (
   | { value: DraftValue }
   | { values: readonly Extract<DraftValue, { type: "member" }>[] }
   | { lower: DraftValue; upper: DraftValue }

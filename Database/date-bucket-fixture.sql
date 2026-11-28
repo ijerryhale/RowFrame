@@ -5,7 +5,8 @@ CREATE TABLE rowframe_calendar.events (
     id INT PRIMARY KEY,
     booked_on DATE,
     occurred_at TIMESTAMP(6) NULL,
-    wall_clock DATETIME(6)
+    wall_clock DATETIME(6),
+    note VARCHAR(32)
 ) ENGINE = InnoDB;
 
 INSERT INTO rowframe_calendar.events (id, booked_on, occurred_at) VALUES
@@ -22,6 +23,9 @@ INSERT INTO rowframe_calendar.events (id, booked_on, occurred_at) VALUES
     (11, NULL, NULL),
     (12, NULL, '2025-04-01 04:00:00.000000'),
     (13, '2023-12-31', NULL);
+
+UPDATE rowframe_calendar.events SET note = '' WHERE id = 4;
+UPDATE rowframe_calendar.events SET note = ' ' WHERE id = 5;
 
 CREATE SQL SECURITY DEFINER VIEW rowframe_calendar.recent_events AS
     SELECT id, booked_on, occurred_at FROM rowframe_calendar.events WHERE id <= 6;

@@ -4,10 +4,12 @@ import { DatasetBrowser } from "./DatasetBrowser";
 import { FieldArrangement } from "./FieldArrangement";
 import { createPivotRunner, PivotRequestError } from "./pivotRun";
 import { FieldEstimates, type AvailableFieldProfile } from "./FieldEstimates";
+import { InputPanel } from "./InputPanel";
 import { measureLabel } from "./measureDisplay";
 import { PivotTable } from "./PivotTable";
 import { canRestoreDraft, clearSessionDraft, readSessionDraft, writeSessionDraft, type SessionDraft } from "./sessionDraft";
-import { newDraft, pivotDefinition, pivotInputs, restoreDraft, valueLabel, type DraftValue, type PivotGridState, type ReportDraft } from "./state";
+import { inputControlId, selectionControlId } from "./selections";
+import { newDraft, pivotDefinition, pivotInputs, restoreDraft, type PivotGridState, type ReportDraft } from "./state";
 
 type Runner = ReturnType<typeof createPivotRunner>;
 type Resource<T> = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; value: T };
@@ -15,80 +17,44 @@ type Editor = SessionDraft & { dirty: boolean; instance: number };
 type SaveState = { status: "idle" | "saving" | "saved" } | { status: "error"; message: string; details?: PivotRequestError["details"] };
 type Recovery = { message: string; dataset?: Dataset };
 
-function ReportError({ message, details }: { message: string; details?: PivotRequestError["details"] }) {
+function ReportError({ message, details, draft }: { message: string; details?: PivotRequestError["details"]; draft?: ReportDraft }) {
   return (
     <div className="report-error" role="alert">
       <p>{message}</p>
       {!!details?.length && (
         <ul>
-          {details.map(({ path, message }, index) => <li key={index}>{message} <code>{path}</code></li>)}
+          {details.map(({ path, message }, index) => {
+            const control = draft && selectionControlId(path, draft);
+            return <li key={index}>{control ? <a href={`#${control}`} onClick={(event) => {
+              const target = document.getElementById(control);
+              if (target) {
+                event.preventDefault();
+                const editable = target instanceof HTMLFieldSetElement ? target.querySelector<HTMLElement>("[aria-invalid='true']:not(:disabled)") : null;
+                (editable ?? target).focus();
+              }
+            }}>{message}</a> : <>{message} <code>{path}</code></>}</li>;
+          })}
         </ul>
       )}
     </div>
   );
 }
 
-function Results({ state, rowAxis, columnAxis, display, measureLabels }: {
+function Results({ state, rowAxis, columnAxis, draft, measureLabels }: {
   state: PivotGridState;
   rowAxis: string;
   columnAxis: string;
-  display: ReportDraft["display"];
+  draft: ReportDraft;
   measureLabels: ReadonlyMap<string, { label: string }>;
 }) {
   switch (state.status) {
     case "idle": return <p className="status">Run the report to see results.</p>;
     case "loading": return <p className="status" role="status">Running pivot…</p>;
     case "cancelled": return <p className="status" role="status">Pivot cancelled.</p>;
-    case "ready": return <PivotTable result={state.result} rowAxis={rowAxis} columnAxis={columnAxis} display={display}
+    case "ready": return <PivotTable result={state.result} rowAxis={rowAxis} columnAxis={columnAxis} display={draft.display}
       measureLabels={measureLabels} />;
-    case "error": return <ReportError {...state} />;
+    case "error": return <ReportError {...state} draft={draft} />;
   }
-}
-
-function MemberInput({ datasetId, fieldId, label, required, value, api, onChange }: {
-  datasetId: string;
-  fieldId: string;
-  label: string;
-  required: boolean;
-  value: string;
-  api: WorkspaceApi;
-  onChange: (id: string) => void;
-}) {
-  const [choices, setChoices] = useState<Resource<Awaited<ReturnType<WorkspaceApi["readMembers"]>>>>({ status: "loading" });
-  useEffect(() => {
-    const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, api.signal]);
-    void api.readMembers(datasetId, fieldId, signal).then(
-      (members) => {
-        if (!signal.aborted) setChoices({ status: "ready", value: members });
-      },
-      (error: Error) => {
-        if (!signal.aborted) setChoices({ status: "error", message: error.message });
-      },
-    );
-    return () => controller.abort();
-  }, [api, datasetId, fieldId]);
-
-  const members = choices.status === "ready" ? choices.value : [];
-  const labelCounts = new Map<string, number>();
-  for (const member of members) labelCounts.set(member.label, (labelCounts.get(member.label) ?? 0) + 1);
-
-  return (
-    <div>
-      <label>
-        {label}
-        <select required={required} value={value} onChange={({ target }) => onChange(target.value)}>
-          <option value="">{choices.status === "loading" ? "Loading choices…" : `Choose ${label.toLowerCase()}`}</option>
-          {value && !members.some(({ id }) => id === value) && <option value={value}>{value}</option>}
-          {members.map(({ id, label }) =>
-            <option key={id} value={id}>{(labelCounts.get(label) ?? 0) > 1 ? `${label} (${id})` : label}</option>
-          )}
-        </select>
-      </label>
-      {choices.status === "error" && <p className="report-error" role="alert">{choices.message}</p>}
-      {choices.status === "ready" && members.length === 0 && <p className="status">No available choices.</p>}
-    </div>
-  );
 }
 
 function DisplaySettings({ display, disabled, onChange }: {
@@ -130,26 +96,39 @@ function DisplaySettings({ display, disabled, onChange }: {
   );
 }
 
-function ReportBuilder({ dataset, api, editor, runner, grid, disabled, onEdit, onRefresh }: {
+function ReportBuilder({ dataset, api, editor, runner, grid, disabled, saveDetails, onEdit, onRefresh }: {
   dataset: Dataset;
   api: WorkspaceApi;
   editor: Editor;
   runner: Runner;
   grid: PivotGridState;
   disabled: boolean;
+  saveDetails?: PivotRequestError["details"];
   onEdit: (draft: ReportDraft) => void;
   onRefresh: () => void;
 }) {
   const { draft, savedId, dirty } = editor;
   const [validation, setValidation] = useState<string>();
+  const [showRequired, setShowRequired] = useState(false);
+  const missingInputs = useMemo(() => dataset.inputs.filter(({ id, required }) => required &&
+    !draft.inputs.some(({ inputId }) => inputId === id)), [dataset.inputs, draft.inputs]);
   const profileInputs = useMemo(() => {
-    if (dataset.inputs.some(({ id, required }) => required && !draft.inputs.some(({ inputId }) => inputId === id))) return undefined;
+    if (missingInputs.length) return undefined;
     try {
       return pivotInputs(draft.inputs);
     } catch {
       return undefined;
     }
-  }, [dataset.inputs, draft.inputs]);
+  }, [missingInputs, draft.inputs]);
+  const errors = new Map<string, string>();
+  const details = [...(grid.status === "error" ? grid.details ?? [] : []), ...(saveDetails ?? [])];
+  for (const { path, message } of details) {
+    const id = selectionControlId(path, draft);
+    if (id) errors.set(id, message);
+  }
+  if (showRequired || errors.has("report-inputs")) {
+    for (const { id } of missingInputs) errors.set(inputControlId(id), "Apply a selection for this required input.");
+  }
   const inputScope = JSON.stringify([dataset.id, dataset.revision, profileInputs]);
   const [estimates, setEstimates] = useState<{ inputScope: string; profile: AvailableFieldProfile }>();
   const profile = estimates?.inputScope === inputScope ? estimates.profile : undefined;
@@ -173,16 +152,14 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, onEdit, o
   const dimensions = [...dataset.fields].sort((left, right) => rank(left.id) - rank(right.id))
     .map((field) => ({ ...field, suggested: nativeFields && !candidateAmounts.has(field.id) }));
 
-  function updateInput(inputId: string, value?: DraftValue) {
-    runner.clear();
-    setValidation(undefined);
-    const inputs = draft.inputs.filter((input) => input.inputId !== inputId);
-    if (value) inputs.push({ inputId, value });
-    onEdit({ ...draft, inputs });
-  }
-
   function run(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (missingInputs.length) {
+      setShowRequired(true);
+      setValidation(undefined);
+      document.getElementById(inputControlId(missingInputs[0].id))?.focus();
+      return;
+    }
     try {
       const definition = pivotDefinition(draft);
       setValidation(undefined);
@@ -194,38 +171,20 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, onEdit, o
 
   return (
     <>
-      <form className="report-builder" onSubmit={run} aria-labelledby="builder-heading">
+      <form className="report-builder" noValidate onSubmit={run} aria-labelledby="builder-heading">
         <h3 id="builder-heading">Report builder</h3>
+        <InputPanel dataset={dataset} api={api} inputs={draft.inputs} disabled={disabled} errors={errors}
+          onChange={(inputs) => {
+            runner.clear();
+            setValidation(undefined);
+            onEdit({ ...draft, inputs });
+          }} />
         <FieldArrangement dataset={dataset} api={api} inputs={profileInputs} inputScope={inputScope} draft={draft}
-          fields={dimensions} measures={measures} isWide={isWide} disabled={disabled} onEdit={(next) => {
+          fields={dimensions} measures={measures} isWide={isWide} disabled={disabled} errors={errors} onEdit={(next) => {
             runner.clear();
             setValidation(undefined);
             onEdit(next);
           }} />
-        {dataset.inputs.length > 0 && (
-          <fieldset className="dataset-inputs placement" disabled={disabled}>
-            <legend>Inputs</legend>
-            {dataset.inputs.map(({ id, label, required, memberFieldId, valueType, kind }) => {
-              const selected = draft.inputs.find(({ inputId }) => inputId === id);
-              if (selected && "values" in selected) return <p key={id}>{label} · {selected.values.map(valueLabel).join(", ")}</p>;
-              if (selected && "lower" in selected) return <p key={id}>{label} · {valueLabel(selected.lower)} to {valueLabel(selected.upper)}</p>;
-              if (kind === "range") return <p key={id}>{label} · No range selected</p>;
-              const value = selected?.value;
-              if (memberFieldId) return <MemberInput key={id} api={api} datasetId={dataset.id} fieldId={memberFieldId} label={label}
-                  required={required} value={value?.type === "member" ? value.memberId ?? "" : ""}
-                  onChange={(memberId) => updateInput(id, memberId ? { type: "member", memberId } : undefined)} />;
-              if (valueType === "boolean" || valueType === "member") return null;
-              return <label key={id}>
-                {label}
-                <input required={required} type={valueType === "date" ? "date" : "text"}
-                  inputMode={valueType === "integer" ? "numeric" : valueType === "decimal" ? "decimal" : undefined}
-                  pattern={valueType === "integer" ? "-?[0-9]+" : valueType === "decimal" ? "-?[0-9]+(\\.[0-9]+)?" : undefined}
-                  value={value && "text" in value ? value.text : ""}
-                  onChange={({ target }) => updateInput(id, target.value ? { type: valueType, text: target.value } : undefined)} />
-              </label>;
-            })}
-          </fieldset>
-        )}
         {columns.some(({ id }) => isWide(id)) && (
           <p className="status" role="status">A column field exceeds the column limit in the sample. Filter it or move it to Rows.</p>
         )}
@@ -253,7 +212,7 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, onEdit, o
           state={grid}
           rowAxis={rows.map(({ label }) => label).join(" / ") || "All rows"}
           columnAxis={columns.map(({ label }) => label).join(" / ") || "All columns"}
-          display={draft.display}
+          draft={draft}
           measureLabels={measureOptions}
         />
       </section>
@@ -554,13 +513,13 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
                 </button>
               </div>
             </div>
-            {saveState.status === "error" && <ReportError {...saveState} />}
+            {saveState.status === "error" && <ReportError {...saveState} draft={editor.draft} />}
             {saveState.status === "saved" && <p className="status" role="status">Report saved.</p>}
             {editor.savedId && editor.dirty && <p className="status">Save changes to enable refresh.</p>}
           </form>
           <SelectedDataset key={`${editor.draft.datasetId}:${connectionRevision}`} id={editor.draft.datasetId} api={api} runner={runner} grid={grid}
             recoveredDataset={recovery?.dataset}
-            editor={editor} disabled={busy}
+            editor={editor} disabled={busy} saveDetails={saveState.status === "error" ? saveState.details : undefined}
             onEdit={(draft) => {
               updateEditor({ ...editor, draft, dirty: true });
               setSaveState({ status: "idle" });

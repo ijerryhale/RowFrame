@@ -336,10 +336,20 @@ distinct values actually observed, including a separate position for NULL.
 They are sample minimums for one field at a time. Run checks the actual
 pivot limits.
 
-Under **Filters**, choose a field and search its authorized members by ID
-or label. **Load more members** fetches the next page, and selections carry
-across pages and searches. **Apply filter** stores the selected typed values
-with the report. Repeated labels show their separate member IDs.
+Under **Inputs**, set or edit a selection using the control for its type.
+Required inputs need an applied selection before the report can run. In a
+shared definition, choose **Range** as the input type for a date or number
+field to give analysts separate start and end controls.
+
+Under **Filters**, choose an axis field or a background field, then choose an
+operator. For member selections, search authorized members by ID or label.
+**Load more members** fetches the next page and preserves selections across
+pages and searches. Repeated labels show their separate member IDs. Use
+**Is blank** to select empty text.
+
+**Apply** updates the report, **Clear** removes the active selection, and
+**Cancel** discards changes to the open editor. Run and Save use the applied
+values. Errors point to the selection or control that needs attention.
 
 The disposable workflow adds an East-only high-cardinality fixture to Order
 events. With the workflow running in browser mode, choose East to reproduce

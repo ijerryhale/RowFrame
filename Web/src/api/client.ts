@@ -94,13 +94,15 @@ export function createWorkspaceApi(
     return data;
   }
 
-  async function readMembers(datasetId: string, fieldId: string, signal: AbortSignal) {
+  async function searchInputMembers(
+    datasetId: string, fieldId: string, query: { q: string; cursor?: string; limit: number }, signal: AbortSignal,
+  ): Promise<MemberPage> {
     const { data, error } = await api.GET("/api/v1/datasets/{datasetId}/fields/{fieldId}/members", {
-      params: { path: { datasetId, fieldId }, query: { limit: 100 } },
+      params: { path: { datasetId, fieldId }, query },
       signal,
     });
     if (!data) throw new Error(error?.message ?? "Could not read the input choices.");
-    return data.members;
+    return data;
   }
 
   async function searchFilterMembers(
@@ -250,7 +252,7 @@ export function createWorkspaceApi(
     };
   }
 
-  return { signal: sessionSignal, listDatasets, readDataset, readMembers, searchFilterMembers, profileFields, pivotTransport, listReports, readReport,
+  return { signal: sessionSignal, listDatasets, readDataset, searchInputMembers, searchFilterMembers, profileFields, pivotTransport, listReports, readReport,
     saveReport, connectionSetup };
 }
 

@@ -143,8 +143,6 @@ h1 {
 
 .dataset-browser select,
 .dataset-search input,
-.dataset-inputs select,
-.dataset-inputs input,
 .save-report input {
   display: block;
   box-sizing: border-box;
@@ -152,9 +150,81 @@ h1 {
   margin-top: 0.4rem;
 }
 
-.dataset-inputs {
-  max-width: 24rem;
+.report-builder .dataset-inputs {
+  margin-block: 0.65rem 1rem;
+}
+
+.input-selections {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 0.55rem;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.input-selections li {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid #ccd9e0;
+  border-radius: 0.4rem;
+  background: #fff;
+  overflow-wrap: anywhere;
+}
+
+.selection-editor {
+  margin-top: 0.65rem;
+  max-width: 34rem;
+}
+
+.selection-editor > label,
+.selection-values label {
+  font-weight: 600;
+}
+
+.selection-values {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 0.65rem;
+  margin-block: 0.65rem;
+}
+
+.selection-values input,
+.selection-editor > label select {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 0.3rem;
+}
+
+.selection-editor .report-actions {
   margin-top: 0.75rem;
+}
+
+.selection-error {
+  margin-block: 0.35rem 0.15rem;
+  color: #851f2a;
+}
+
+.placement-error {
+  flex-basis: 100%;
+}
+
+.selection-trigger {
+  padding: 0.3rem 0.65rem;
+  border: 1px solid #859cac;
+  border-radius: 0.4rem;
+  background: #fff;
+  color: #065b79;
+  font: inherit;
+  cursor: pointer;
+}
+
+.report-builder [aria-invalid="true"] {
+  border-color: #a12833;
 }
 
 .dataset-browser h3,
@@ -243,7 +313,7 @@ h1 {
 
 .dataset-search input,
 .field-library input[type="search"],
-.member-filter input[type="search"] {
+.member-picker input[type="search"] {
   display: block;
   box-sizing: border-box;
   width: min(100%, 28rem);
@@ -270,8 +340,16 @@ h1 {
   margin-top: 0.3rem;
 }
 
+.member-picker .member-choices {
+  margin-block: 0.4rem;
+}
+
+.member-picker {
+  margin-top: 0.65rem;
+}
+
 select,
-.dataset-inputs input,
+.selection-values input,
 .save-report input,
 .connection-fields input,
 .connection-fields textarea {
@@ -400,7 +478,8 @@ select,
 }
 
 select:disabled,
-.report-actions button:disabled {
+.report-actions button:disabled,
+.selection-trigger:disabled {
   opacity: 0.6;
   cursor: default;
 }

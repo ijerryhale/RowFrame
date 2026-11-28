@@ -19,6 +19,8 @@ const source = "source." + inspections;
 const tableLabel = "rowframe_catalog.inspections";
 const viewLabel = "rowframe_catalog_views.inspection_summary";
 const sharedLabel = "RF25 shared inspections";
+const rangeLabel = "RF29 booking ranges";
+const calendar = "source." + encode("rowframe_calendar") + "." + encode("events");
 const pagingSchema = "rowframe_catalog_pages_" + browser;
 const field = (name) => "field." + encode(name);
 const reading = "sum." + encode("reading");
@@ -45,7 +47,7 @@ async function withLockedLines(exercise) {
   }
 }
 
-await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, typeText, dragBetween }) => {
+await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, typeText, clickAt, dragBetween }) => {
   const waitFor = (fn, ...args) => until(() => evaluate(fn, ...args), "Waiting for " + fn.toString());
   const visible = (text) => waitFor((text) => document.body?.innerText.includes(text), text);
   const click = (selector) => waitFor((selector) => {
@@ -69,8 +71,8 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
   }, selector, value);
   async function choose(label, value) {
     await waitFor((label, value) => {
-      const control = [...document.querySelectorAll("label")].find((item) => item.firstChild?.textContent?.trim() === label)
-        ?.querySelector("select");
+      const control = [...document.querySelectorAll("label")].find((item) => [...item.childNodes]
+        .filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("").trim() === label)?.control;
       if (!control || control.disabled || ![...control.options].some((option) => option.value === value)) return false;
       control.value = value;
       control.dispatchEvent(new Event("change", { bubbles: true }));
@@ -78,8 +80,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     }, label, value);
   }
   const fill = (label, value) => waitFor((label, value) => {
-    const element = [...document.querySelectorAll("label")].find((item) => item.firstChild?.textContent?.trim() === label)
-      ?.querySelector("input, textarea");
+    const element = [...document.querySelectorAll("label")].find((item) => item.firstChild?.textContent?.trim() === label)?.control;
     if (!element || element.disabled) return false;
     const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(prototype, "value").set.call(element, value);
@@ -187,7 +188,8 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
 
   const addRow = (id) => select("[aria-label='Add row field']", id);
   const addMeasure = (id) => select("[aria-label='Add measure']", id);
-  const run = () => click(".run-pivot");
+  const runSelector = ".report-builder button[type=submit]";
+  const run = () => click(runSelector);
   const zone = (name) => `[data-placement-zone="${name}"]`;
   const library = (id) => `[data-library-id="${id}"] > span`;
   const chip = (name, id) => `${zone(name)} [data-placement-id="${id}"]`;
@@ -210,6 +212,28 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
   async function chooseByKeyboard(selector, key) {
     await focus(selector);
     await pressKey(key);
+  }
+
+  async function pointerClick(selector) {
+    const point = await waitFor((selector) => {
+      const element = document.querySelector(selector);
+      if (!element || element.disabled) return false;
+      element.scrollIntoView({ block: "center", inline: "nearest" });
+      const box = element.getBoundingClientRect();
+      return { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
+    }, selector);
+    await clickAt(point);
+  }
+
+  async function chooseMember(label, keyboard = false) {
+    await waitFor((label, keyboard) => {
+      const match = [...document.querySelectorAll(".member-choices label")].find((item) => item.textContent === label);
+      if (!match || match.control.disabled) return false;
+      if (keyboard) match.control.focus();
+      else if (!match.control.checked) match.control.click();
+      return true;
+    }, label, keyboard);
+    if (keyboard) await pressKey(" ");
   }
 
   async function drag(from, to, before = false) {
@@ -332,6 +356,32 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     assert.equal(await evaluate(() => !!document.querySelector(".pivot-results table")), false);
     await button("Refresh saved report");
     await compareGrid(legacySQL, 2, true);
+    await button("Browse datasets");
+    await keyboardOpen("order events", "Order events");
+    await addRow("region");
+    await addMeasure("row-count");
+    await activate(runSelector);
+    await focusIs("#report-input-selected-region[aria-invalid='true']");
+    await visible("Apply a selection for this required input.");
+    await activate("#report-input-selected-region");
+    await fill("Search members by ID or label", "West");
+    await chooseMember("West (9007199254740993)", true);
+    await chooseMember("West (9007199254740994)");
+    await button("Apply input");
+    await focusIs("#report-input-selected-region[aria-invalid='false']");
+    assert.deepEqual((await draft()).inputs[0].values.map(({ memberId }) => memberId), ["9007199254740993", "9007199254740994"]);
+    await displayIDs();
+    await run();
+    await compareGrid("SELECT territory_id, COUNT(*) FROM rowframe_fixture.approved_order_events " +
+      "WHERE territory_id IN (9007199254740993, 9007199254740994) GROUP BY territory_id", 1, false);
+    await arrange("rows", "region", "filters");
+    await choose("Operator", "equals");
+    await chooseMember("West (9007199254740994)", true);
+    await button("Apply filter");
+    assert.equal((await draft()).filters[0].value.memberId, "9007199254740994");
+    await run();
+    await compareGrid("SELECT territory_id, COUNT(*) FROM rowframe_fixture.approved_order_events " +
+      "WHERE territory_id=9007199254740994 GROUP BY territory_id", 1, false);
     await button("Sign out");
     console.log("Verified ordered keyboard and drag placements, rejected moves, focus, the SQL transpose, and the legacy report workflow.");
 
@@ -343,7 +393,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await signIn(admin, workspace);
     await button("Connection setup");
     await fill("Database", "rowframe_catalog");
-    await fill("Approved schemas", "rowframe_catalog\n" + pagingSchema);
+    await fill("Approved schemas", ["rowframe_calendar", "rowframe_catalog", pagingSchema].join("\n"));
     await fill("Approved views", viewLabel);
     await button("Save connection");
     await visible("Connection saved and active for this workspace.");
@@ -351,7 +401,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await signIn("fixture-analyst", workspace);
     await waitFor((label) => [...document.querySelectorAll(".dataset-link")].some((button) => button.textContent === label), viewLabel);
     assert.deepEqual(await evaluate(() => [...document.querySelectorAll(".dataset-group h4")].map((heading) => heading.textContent)),
-      ["rowframe_catalog", pagingSchema, "rowframe_catalog_views"]);
+      ["rowframe_calendar", "rowframe_catalog", pagingSchema, "rowframe_catalog_views"]);
     const labels = await datasetLabels();
     assert.equal(labels.filter((label) => label.startsWith(pagingSchema + ".")).length, 50);
     assert.ok(!labels.some((label) => /write_only|outside_location|table_in_view_list/.test(label)));
@@ -441,9 +491,22 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await fill("inspection_id", "Inspection identifier");
     await button("Publish shared definition");
     await visible("Shared definition published.");
+    await select(".shared-datasets > label > select", calendar);
+    await fill("Dataset label", rangeLabel);
+    await open("Report inputs");
+    await choose("Add input field", field("booked_on"));
+    await choose("Input type for booked_on", "range");
+    await waitFor(() => {
+      const label = [...document.querySelectorAll(".shared-definition .shared-option label")].find((item) => item.textContent === "Required");
+      if (!label) return false;
+      if (label.control.checked) label.control.click();
+      return true;
+    });
+    await button("Publish shared definition");
+    await visible("Shared definition published.");
     await button("Sign out");
     await signIn("fixture-analyst", workspace);
-    await keyboardOpen("shared definition", sharedLabel);
+    await keyboardOpen("shared inspections", sharedLabel);
     await waitFor((id) => [...(document.querySelector("[aria-label='Add row field']")?.options ?? [])]
       .find(({ value }) => value === id)?.textContent === "Inspection identifier", field("inspection_id"));
     await addRow(field("inspection_id"));
@@ -452,6 +515,108 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await displayIDs();
     await run();
     await compareGrid("SELECT inspection_id, SUM(reading), COUNT(*) FROM rowframe_catalog.inspections GROUP BY inspection_id", 2, false);
+    await save(reportName("shared inspections"));
+    await button("Browse datasets");
+    await fill("Search datasets", "");
+    await keyboardOpen("booking ranges", rangeLabel);
+    const booked = field("booked_on");
+    const rangeInput = `[id="report-input-input.${encode("booked_on")}"]`;
+    const applyInput = "#report-inputs .selection-editor button.run-pivot";
+    const calendarSQL = "SELECT booked_on, COUNT(*) FROM rowframe_calendar.events";
+    const dateScope = " WHERE booked_on BETWEEN '2024-03-01' AND '2024-04-01'";
+    const grouped = " GROUP BY booked_on";
+    await addRow(booked);
+    await addMeasure("row-count");
+    await displayIDs();
+    await activate(rangeInput);
+    await fill("Start", "2024-04-01");
+    await fill("End", "2024-03-01");
+    await activate(applyInput);
+    await focusIs("input[type=date][aria-invalid=true]");
+    await waitFor(() => document.getElementById(document.activeElement.getAttribute("aria-describedby"))?.textContent ===
+      "Enter an end at or after the start.");
+    assert.deepEqual((await draft()).inputs, []);
+    await fill("Start", "2024-03-01");
+    await fill("End", "2024-04-01");
+    await activate(applyInput);
+    await focusIs(rangeInput);
+    await visible("2024-03-01 to 2024-04-01");
+    const dated = await draft();
+    await activate(rangeInput);
+    await fill("End", "10000-01-01");
+    await activate(runSelector);
+    await compareGrid(calendarSQL + dateScope + grouped, 1, false);
+    await button("Cancel input");
+    await focusIs(rangeInput);
+    assert.deepEqual(await draft(), dated);
+
+    const eventId = field("id");
+    await chooseByKeyboard("[aria-label='Add filter field']", "i");
+    await visible("Filter id");
+    await fill("Search members by ID or label", "11");
+    await visible("No matching members.");
+    await fill("Search members by ID or label", "2");
+    await chooseMember("2", true);
+    await button("Apply filter");
+    await visible("id · 2");
+    const combined = await draft();
+    const combinedSQL = calendarSQL + dateScope + " AND id=2" + grouped;
+    await evaluate(() => {
+      document.querySelector(".report-builder").addEventListener("submit", () => {
+        document.querySelector(".report-builder").dataset.submitted = String(Number(document.querySelector(".report-builder").dataset.submitted ?? 0) + 1);
+      });
+    });
+    await activate(runSelector);
+    await compareGrid(combinedSQL, 1, false);
+    await pointerClick(runSelector);
+    await waitFor(() => document.querySelector(".report-builder").dataset.submitted === "2");
+    await compareGrid(combinedSQL, 1, false);
+    assert.deepEqual(await draft(), combined);
+    await arrange("filters", eventId, "edit");
+    await button("Clear filter");
+    assert.deepEqual((await draft()).filters, []);
+
+    await arrange("rows", booked, "filters");
+    await choose("Operator", "between");
+    await fill("Start", "2024-03-10");
+    await fill("End", "2024-04-01");
+    await button("Apply filter");
+    await run();
+    await compareGrid(calendarSQL + dateScope + " AND booked_on >= '2024-03-10'" + grouped, 1, false);
+    const filteredRange = await draft();
+    await arrange("filters", booked, "edit");
+    await choose("Operator", "isNull");
+    await button("Cancel filter");
+    assert.deepEqual(await draft(), filteredRange);
+    await arrange("filters", booked, "edit");
+    await button("Clear filter");
+
+    await select("[aria-label='Add filter field']", eventId);
+    await choose("Operator", "greaterThan");
+    await fill("Value", "999999999999999999999999999999999999");
+    await button("Apply filter");
+    await run();
+    await click('.pivot-results a[href="#report-filter-0"]');
+    await focusIs("#report-filter-0[aria-invalid=true]");
+    await waitFor(() => document.getElementById(document.activeElement.getAttribute("aria-describedby"))?.textContent ===
+      "The value cannot be represented by the dataset field.");
+    await arrange("filters", eventId, "edit");
+    await button("Clear filter");
+
+    await select("[aria-label='Add filter field']", field("note"));
+    await choose("Operator", "isBlank");
+    await button("Apply filter");
+    await visible("note · Is blank");
+    await run();
+    await compareGrid(calendarSQL + dateScope + " AND OCTET_LENGTH(note)=0" + grouped, 1, false);
+    await arrange("filters", field("note"), "edit");
+    await button("Clear filter");
+    await activate(rangeInput);
+    await button("Clear input");
+    assert.deepEqual((await draft()).inputs, []);
+    await run();
+    await compareGrid(calendarSQL + grouped, 1, false);
+    console.log("Verified applied and pending typed controls, repeated member labels, validation focus, keyboard and mouse Run, and blank selection.");
     await button("Switch workspace");
     await select("#sign-in-workspace", otherWorkspace);
     await click(".sign-in-form button");

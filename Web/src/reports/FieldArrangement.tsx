@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import type { Dataset, PivotInput, WorkspaceApi } from "../api/client";
-import { arrangeFields, filterValues, remainingFilterValues, usesMemberEditor, zoneLabels, type Dimension, type Item, type Measure,
+import { arrangeFields, remainingFilterValues, zoneLabels, type Dimension, type Item, type Measure,
   type PlacementCommand, type PlacementOption, type Position, type Zone } from "./fieldPlacement";
 import { FilterEditor, filterSummary } from "./MemberFilters";
+import { filterControlId } from "./selections";
 import type { DraftFilter, ReportDraft } from "./state";
 
 const addLabels: Record<Zone, string> = {
@@ -31,7 +32,7 @@ function AddPlacement({ zone, options, disabled, onAdd }: {
   </select>;
 }
 
-export function FieldArrangement({ dataset, api, inputs, inputScope, draft, fields, measures, isWide, disabled, onEdit }: {
+export function FieldArrangement({ dataset, api, inputs, inputScope, draft, fields, measures, isWide, disabled, errors, onEdit }: {
   dataset: Dataset;
   api: WorkspaceApi;
   inputs: PivotInput[] | undefined;
@@ -41,6 +42,7 @@ export function FieldArrangement({ dataset, api, inputs, inputScope, draft, fiel
   measures: readonly Measure[];
   isWide: (id: string) => boolean;
   disabled: boolean;
+  errors: ReadonlyMap<string, string>;
   onEdit: (draft: ReportDraft) => void;
 }) {
   const [search, setSearch] = useState("");
@@ -55,7 +57,7 @@ export function FieldArrangement({ dataset, api, inputs, inputScope, draft, fiel
     measures: new Map(measures.map((measure) => [measure.id, measure])) };
   const filterFields = new Map(dataset.fields.map((field) => [field.id, field]));
   const used = new Set([...draft.rows, ...draft.columns]);
-  const filterFull = draft.filters.length >= 16 || remainingFilterValues(draft.filters) <= 0;
+  const filterFull = draft.filters.length >= 16;
   const editing = filterEdit?.filters === draft.filters && filterEdit.inputScope === inputScope ? filterEdit : undefined;
   const filterLocked = !!editing;
 
@@ -96,7 +98,6 @@ export function FieldArrangement({ dataset, api, inputs, inputScope, draft, fiel
       const label = catalog.fields.get(result.id)?.label ?? result.id;
       if (!inputs) setError(`Complete the required inputs before editing the ${label} filter.`);
       else if (filterLocked) setError(`Apply or cancel the current filter before editing the ${label} filter.`);
-      else if (result.existing && !usesMemberEditor(draft.filters[result.index])) setError(`The ${label} filter has a saved operator. Remove it to apply a member selection.`);
       else editFilter(result);
     } else if (result.status === "changed") {
       if (result.focus?.zone === "filters" && filterLocked) {
@@ -176,14 +177,17 @@ export function FieldArrangement({ dataset, api, inputs, inputScope, draft, fiel
     const locked = disabled || (zone === "filters" && filterLocked);
     const earlier = index > 0;
     const later = index + 1 < draft[zone].length;
-    const editable = !!filter && usesMemberEditor(filter) && !!inputs && field?.allowedPlacements.includes("filters");
+    const editable = !!filter && !!inputs && field?.allowedPlacements.includes("filters");
+    const controlId = filter ? filterControlId(index) : undefined;
+    const validation = controlId && errors.get(controlId);
     return <li key={zone === "filters" ? index : id} data-placement-index={index} data-placement-id={id}
       data-drop-before={dropTarget?.zone === zone && dropTarget.index === index || undefined}>
       <span draggable={!locked} onDragStart={(event) => startDrag(event, item)} onDragEnd={stopDrag}>
         {label}{filter && ` · ${filterSummary(filter, filterFields.get(id ?? ""))}`}
       </span>
       <div className="placement-controls">
-        <select value="" aria-label={`Arrange ${label} in ${zoneLabels[zone]}`}
+        <select id={controlId} value="" aria-label={`Arrange ${label} in ${zoneLabels[zone]}`}
+          aria-invalid={!!validation} aria-describedby={validation ? `${controlId}-error` : undefined}
           disabled={locked || !(earlier || later || destinations.length || editable)} onChange={({ target }) => {
             switch (target.value) {
               case "earlier": execute({ type: "place", item, to: zone, at: index - 1 }); break;
@@ -206,15 +210,18 @@ export function FieldArrangement({ dataset, api, inputs, inputScope, draft, fiel
         <button type="button" disabled={locked} aria-label={`Remove ${label} from ${zoneLabels[zone]}`}
           onClick={() => execute({ type: "remove", position })}>×</button>
       </div>
+      {validation && <p className="selection-error placement-error" role="alert" id={`${controlId}-error`}>{validation}</p>}
     </li>;
   }
 
-  function closeFilter(values?: DraftFilter) {
+  function closeFilter(value?: DraftFilter | null) {
     if (!editing) return;
-    focus.current = { zone: "filters", index: values || editing.existing ? editing.index : -1 };
-    if (values) {
+    const index = value === null ? Math.min(editing.index, draft.filters.length - 2) :
+      value || editing.existing ? editing.index : -1;
+    focus.current = { zone: "filters", index };
+    if (value !== undefined) {
       const filters = [...draft.filters];
-      filters.splice(editing.index, editing.existing ? 1 : 0, values);
+      filters.splice(editing.index, editing.existing ? 1 : 0, ...(value ? [value] : []));
       onEdit({ ...draft, filters });
     }
     setFilterEdit(undefined);
@@ -253,7 +260,7 @@ export function FieldArrangement({ dataset, api, inputs, inputScope, draft, fiel
             : fields.filter(({ id, allowedPlacements }) => allowedPlacements.includes(zone) &&
               (zone === "filters" ? !draft.filters.some(({ fieldId }) => fieldId === id) : !used.has(id)))
               .map((field) => zone === "columns" && isWide(field.id) ? { ...field, label: `${field.label} (wide in sample)` } : field);
-          return <fieldset key={zone} className="placement" data-placement-zone={zone} tabIndex={-1} disabled={disabled}
+          return <fieldset key={zone} id={zone === "filters" ? "report-filters" : undefined} className="placement" data-placement-zone={zone} tabIndex={-1} disabled={disabled}
             data-drop-end={dropTarget?.zone === zone && dropTarget.index === draft[zone].length || undefined}
             onDragOver={(event) => hover(event, zone)} onDrop={(event) => drop(event, zone)} onDragLeave={(event) => {
               if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropTarget(undefined);
@@ -263,6 +270,7 @@ export function FieldArrangement({ dataset, api, inputs, inputScope, draft, fiel
             <AddPlacement zone={zone} options={fieldsForZone} disabled={zone === "filters" && (!inputs || filterLocked || filterFull)}
               onAdd={(id) => execute({ type: "place", item: { placement: zone === "measures" ? "measure" : "field", id }, to: zone })} />
             {zone === "filters" && !inputs && <p className="status">Complete the required inputs to add filters.</p>}
+            {zone === "filters" && errors.has("report-filters") && <p className="selection-error" role="alert">{errors.get("report-filters")}</p>}
           </fieldset>;
         })}
       </div>
@@ -270,10 +278,9 @@ export function FieldArrangement({ dataset, api, inputs, inputScope, draft, fiel
       <p className="visually-hidden" role="status">{announcement}</p>
       {editing && editingField && inputs && <FilterEditor key={`${inputScope}:${editing.id}:${editing.index}`} api={api}
         datasetId={dataset.id} field={editingField} inputs={inputs} disabled={disabled}
-        initial={editing.existing ? filterValues(draft.filters[editing.index]) : []}
+        initial={editing.existing ? draft.filters[editing.index] : undefined}
         maxValues={remainingFilterValues(draft.filters, editing.existing ? editing.index : undefined)}
-        onCancel={() => closeFilter()}
-        onApply={(values) => closeFilter({ fieldId: editing.id, operator: "oneOf", values })} />}
+        onCancel={() => closeFilter()} onApply={closeFilter} onClear={editing.existing ? () => closeFilter(null) : undefined} />}
     </div>
   </div>;
 }

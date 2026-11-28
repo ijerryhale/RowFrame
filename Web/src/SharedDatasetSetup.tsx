@@ -3,6 +3,7 @@ import type { CuratedDatasetDraft, CuratedDatasetRecord, Dataset, DatasetSummary
 import { JoinPathReview } from "./JoinPathReview";
 import { JoinedFieldsSetup } from "./JoinedFieldsSetup";
 import { measureLabel } from "./reports/measureDisplay";
+import { isOrderedType } from "./reports/selections";
 
 type ConnectionApi = ReturnType<WorkspaceApi["connectionSetup"]>;
 type DraftMeasure = CuratedDatasetDraft["measures"][number];
@@ -249,7 +250,7 @@ function SharedDefinitionForm({ dataset, initial, connection, onPublished }: {
               ))}
             </select>
           </label>
-          {draft.inputs.map(({ fieldId, label, required }) => (
+          {draft.inputs.map(({ fieldId, label, required, kind }) => (
             <div key={fieldId} className="shared-option">
               <div className="connection-fields">
                 <label>Input label for {fields.get(fieldId)?.label ?? "unavailable field"}
@@ -257,6 +258,17 @@ function SharedDefinitionForm({ dataset, initial, connection, onPublished }: {
                     inputs: draft.inputs.map((input) => input.fieldId === fieldId ? { ...input, label: target.value } : input),
                   })} />
                 </label>
+                {isOrderedType(fields.get(fieldId)?.valueType) && (
+                  <label>Input type for {fields.get(fieldId)?.label}
+                    <select value={kind ?? "scalar"} onChange={({ target }) => update({
+                      inputs: draft.inputs.map((input) => input.fieldId === fieldId
+                        ? { ...input, kind: target.value === "range" ? "range" : undefined } : input),
+                    })}>
+                      <option value="scalar">Single value</option>
+                      <option value="range">Range</option>
+                    </select>
+                  </label>
+                )}
               </div>
               <label className="checkbox-label">
                 <input type="checkbox" checked={required} onChange={({ target }) => update({
