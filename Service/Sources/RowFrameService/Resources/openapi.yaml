@@ -374,6 +374,77 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
 
+    post:
+      operationId: searchFilterMembers
+      summary: Search filter choices using the current dataset inputs
+      description: Applies row permissions and the supplied inputs. Return the preceding page's cursor with the same search text and inputs. Each choice includes the typed value for the pivot filter.
+      security: [{ SessionCookie: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/CSRFHeader' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FilterMemberSearch' }
+            example: { inputs: [], q: West, limit: 25 }
+      responses:
+        '200':
+          description: A page of distinct, non-null filter choices.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MemberPage' }
+              example:
+                members:
+                  - { id: '9007199254740993', label: West, value: { type: member, value: '9007199254740993' } }
+                  - { id: '9007199254740994', label: West, value: { type: member, value: '9007199254740994' } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/PivotWriteDenied' }
+        '404': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /api/v1/datasets/{datasetId}/field-profile:
+    parameters:
+      - { $ref: '#/components/parameters/DatasetId' }
+    post:
+      operationId: profileFields
+      summary: Estimate field cardinality from a bounded sample
+      description: Samples up to 1000 rows after applying row permissions and dataset inputs. The sample follows the database read order. Estimates use observed distinct values, including NULL, without extrapolation. Column estimates are for each field used alone and exclude measures and totals. Run enforces actual result limits.
+      security: [{ SessionCookie: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/CSRFHeader' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FieldProfileRequest' }
+            example: { fieldIds: [warehouse, stock-state], inputs: [] }
+      responses:
+        '200':
+          description: Estimates from the bounded sample, or a status explaining why no sample was obtained.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FieldProfileResponse' }
+              examples:
+                sampled:
+                  value:
+                    status: available
+                    rowBudget: 1000
+                    sampleSize: 1000
+                    detailColumnLimit: 99
+                    fields:
+                      - { fieldId: warehouse, sampledDistinctCount: 142, estimatedColumns: 142 }
+                      - { fieldId: stock-state, sampledDistinctCount: 4, estimatedColumns: 4 }
+                exceededDeadline:
+                  value: { status: unavailable, rowBudget: 1000, reason: timeout }
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/PivotWriteDenied' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/RowPermissionsChanged' }
+        '422': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
   /api/v1/pivots:
     post:
       operationId: startPivot
@@ -1234,7 +1305,60 @@ components:
             properties:
               id: { $ref: '#/components/schemas/MemberId' }
               label: { type: string }
+              value:
+                description: The exact filter value returned by input-scoped search.
+                $ref: '#/components/schemas/PivotValue'
         nextCursor: { type: string, minLength: 1 }
+    FilterMemberSearch:
+      type: object
+      additionalProperties: false
+      required: [inputs]
+      properties:
+        inputs: { type: array, items: { $ref: '#/components/schemas/PivotInput' } }
+        q: { type: string, maxLength: 768 }
+        limit: { type: integer, minimum: 1, maximum: 100, default: 25 }
+        cursor: { type: string, minLength: 1, maxLength: 4096 }
+    FieldProfileRequest:
+      type: object
+      additionalProperties: false
+      required: [fieldIds, inputs]
+      properties:
+        fieldIds:
+          type: array
+          minItems: 1
+          maxItems: 8
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/Identifier' }
+        inputs: { type: array, items: { $ref: '#/components/schemas/PivotInput' } }
+    FieldProfileResponse:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [status, rowBudget, sampleSize, detailColumnLimit, fields]
+          properties:
+            status: { type: string, const: available }
+            rowBudget: { type: integer, minimum: 1 }
+            sampleSize: { type: integer, minimum: 0 }
+            detailColumnLimit: { type: integer, minimum: 1 }
+            fields:
+              type: array
+              minItems: 1
+              maxItems: 8
+              items:
+                type: object
+                additionalProperties: false
+                required: [fieldId, sampledDistinctCount]
+                properties:
+                  fieldId: { $ref: '#/components/schemas/Identifier' }
+                  sampledDistinctCount: { type: integer, minimum: 0 }
+                  estimatedColumns: { type: integer, minimum: 0 }
+        - type: object
+          additionalProperties: false
+          required: [status, rowBudget, reason]
+          properties:
+            status: { type: string, const: unavailable }
+            rowBudget: { type: integer, minimum: 1 }
+            reason: { type: string, enum: [timeout, busy, sourceUnavailable] }
     IntegerValue:
       type: object
       additionalProperties: false

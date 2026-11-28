@@ -15,6 +15,9 @@ export type ConnectionProfile = components["schemas"]["MySQLConnectionProfile"];
 export type ConnectionSettings = components["schemas"]["ConnectionSettings"];
 export type CuratedDatasetDraft = components["schemas"]["CuratedDatasetDraft"];
 export type CuratedDatasetRecord = components["schemas"]["CuratedDatasetRecord"];
+export type PivotInput = components["schemas"]["PivotInput"];
+export type FieldProfile = components["schemas"]["FieldProfileResponse"];
+export type MemberPage = components["schemas"]["MemberPage"];
 
 export async function checkHealth(signal: AbortSignal): Promise<void> {
   const { data, response } = await api.GET(healthPath, { cache: "no-store", signal });
@@ -91,6 +94,26 @@ export function createWorkspaceApi(
     });
     if (!data) throw new Error(error?.message ?? "Could not read the input choices.");
     return data.members;
+  }
+
+  async function searchFilterMembers(
+    datasetId: string, fieldId: string, body: components["schemas"]["FilterMemberSearch"], signal: AbortSignal,
+  ): Promise<MemberPage> {
+    const { data, error } = await api.POST("/api/v1/datasets/{datasetId}/fields/{fieldId}/members", {
+      params: { path: { datasetId, fieldId }, header }, body, signal,
+    });
+    if (!data) throw new Error(error?.message ?? "Could not search for members.");
+    return data;
+  }
+
+  async function profileFields(
+    datasetId: string, fieldIds: string[], inputs: PivotInput[], signal: AbortSignal,
+  ): Promise<FieldProfile> {
+    const { data, error } = await api.POST("/api/v1/datasets/{datasetId}/field-profile", {
+      params: { path: { datasetId }, header }, body: { fieldIds, inputs }, signal,
+    });
+    if (!data) throw new Error(error?.message ?? "Could not estimate the fields.");
+    return data;
   }
 
   function pivotTransport(): PivotTransport {
@@ -192,7 +215,7 @@ export function createWorkspaceApi(
     };
   }
 
-  return { signal: sessionSignal, listDatasets, readDataset, readMembers, pivotTransport, listReports, readReport,
+  return { signal: sessionSignal, listDatasets, readDataset, readMembers, searchFilterMembers, profileFields, pivotTransport, listReports, readReport,
     saveReport, connectionSetup };
 }
 

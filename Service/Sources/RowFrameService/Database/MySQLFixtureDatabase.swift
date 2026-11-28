@@ -82,8 +82,15 @@ struct MySQLFixtureDatabase: Sendable {
         return try plan.page(from: rows)
     }
 
+    func profile(_ plan: MySQLFieldProfile, on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl) async throws -> FieldProfileResponse {
+        let rows = try await query(plan.sql, binds: plan.binds, on: eventLoop, logger: logger, control: control,
+                                   statementMilliseconds: MySQLFieldProfile.statementMilliseconds)
+        return try plan.result(from: rows)
+    }
+
     private func query(
-        _ sql: String, binds: [MySQLData], on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl
+        _ sql: String, binds: [MySQLData], on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl,
+        statementMilliseconds: Int = 2_000
     ) async throws -> [MySQLRow] {
         try await control.check()
         let connection = try await mysql.open(on: eventLoop)
@@ -91,7 +98,10 @@ struct MySQLFixtureDatabase: Sendable {
             let ids = try await connection.simpleQuery("SELECT CONNECTION_ID() AS connection_id").get()
             guard let id = ids.first?.column("connection_id")?.uint64 else { throw MySQLReadFailure.invalidPlan }
             try await control.install { await interrupt(connection, id: id, logger: logger) }
-            _ = try await connection.simpleQuery("SET SESSION max_execution_time = 2000, SESSION lock_wait_timeout = 2").get()
+            let lockSeconds = (statementMilliseconds + 999) / 1000
+            _ = try await connection.simpleQuery(
+                "SET SESSION max_execution_time = \(statementMilliseconds), SESSION lock_wait_timeout = \(lockSeconds)"
+            ).get()
             try await control.check()
             let rows = try await connection.query(sql, binds).get()
             await control.finish()

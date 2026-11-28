@@ -223,6 +223,25 @@ approved views. To enable discovered-source report IDs in an existing local
 report store, run `Database/provision-local.sh` to apply the idempotent
 report-store migration.
 
+### Field estimates and member filters
+
+In the report builder, open **Field estimates**, choose up to eight fields,
+and select **Estimate fields**. Row permissions and the current dataset
+inputs scope the sample. The service samples at most 1,000 rows in database
+read order with a one-second query deadline. Column estimates use the
+distinct values actually observed, including a separate position for NULL.
+They are sample minimums for one field at a time. Run checks the actual
+pivot limits.
+
+Under **Filters**, choose a field and search its authorized members by ID
+or label. **Load more members** fetches the next page, and selections carry
+across pages and searches. **Apply filter** stores the selected typed values
+with the report. Repeated labels show their separate member IDs.
+
+The disposable workflow adds an East-only high-cardinality fixture to Order
+events. With the workflow running in browser mode, choose East to reproduce
+the wide estimate and try narrowing the pivot to a few event types.
+
 The default references resolve to the local MySQL CA and query password file
 configured above. To define other references, point
 `ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE` at a private operator-owned JSON file.

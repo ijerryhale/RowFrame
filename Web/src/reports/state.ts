@@ -8,7 +8,7 @@ export type DraftValue =
   | { type: "boolean"; selected: boolean | null }
   | { type: "member"; memberId: string | null };
 
-type DraftFilter =
+export type DraftFilter =
   | { fieldId: string | null; operator: "equals"; value: DraftValue | null }
   | { fieldId: string | null; operator: "oneOf"; values: readonly DraftValue[] };
 
@@ -38,7 +38,7 @@ export function newDraft(datasetId: string): ReportDraft {
   };
 }
 
-function restoreValue(value: Schemas["PivotValue"]): DraftValue {
+export function restoreValue(value: Schemas["PivotValue"]): DraftValue {
   switch (value.type) {
     case "boolean": return { type: "boolean", selected: value.value };
     case "member": return { type: "member", memberId: value.value };
@@ -60,7 +60,7 @@ export function restoreDraft({ pivot, display }: Schemas["ReportDefinition"]): R
   };
 }
 
-function pivotValue(value: DraftValue | null): Schemas["PivotValue"] {
+export function pivotValue(value: DraftValue | null): Schemas["PivotValue"] {
   if (value) {
     switch (value.type) {
       case "boolean":
@@ -76,6 +76,19 @@ function pivotValue(value: DraftValue | null): Schemas["PivotValue"] {
   throw new Error("Complete the filter and input values.");
 }
 
+export function pivotInputs(inputs: ReportDraft["inputs"]): Schemas["PivotInput"][] {
+  return inputs.map(({ inputId, value }) => ({ inputId, value: pivotValue(value) }));
+}
+
+export function valueLabel(value: DraftValue | null): string {
+  if (!value) return "";
+  switch (value.type) {
+    case "boolean": return String(value.selected ?? "");
+    case "member": return value.memberId ?? "";
+    default: return value.text;
+  }
+}
+
 export function pivotDefinition(draft: ReportDraft): Schemas["PivotDefinition"] {
   if (draft.measures.length === 0) throw new Error("Add at least one measure to Values.");
   return {
@@ -89,7 +102,7 @@ export function pivotDefinition(draft: ReportDraft): Schemas["PivotDefinition"] 
         ? { fieldId: filter.fieldId, operator: "equals", value: pivotValue(filter.value) }
         : { fieldId: filter.fieldId, operator: "oneOf", values: filter.values.map(pivotValue) };
     }),
-    inputs: draft.inputs.map(({ inputId, value }) => ({ inputId, value: pivotValue(value) })),
+    inputs: pivotInputs(draft.inputs),
   };
 }
 

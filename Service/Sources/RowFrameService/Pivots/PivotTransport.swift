@@ -5,6 +5,8 @@ struct PivotRequest: Content {
     struct Input: Codable, Sendable {
         let inputId: String
         let value: Value
+
+        var definition: PivotInput { PivotInput(inputID: InputID(inputId), value: value.scalar) }
     }
 
     struct Filter: Codable, Sendable {
@@ -31,6 +33,8 @@ struct PivotRequest: Content {
     struct Value: Codable, Sendable {
         enum CodingKeys: String, CodingKey { case type, value }
         let scalar: PivotValue
+
+        init(_ scalar: PivotValue) { self.scalar = scalar }
 
         init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -83,7 +87,7 @@ struct PivotRequest: Content {
                 columns: columns.map(FieldID.init),
                 measures: measures.map(MeasureID.init),
                 filters: filters.map { try $0.definition() },
-                inputs: inputs.map { PivotInput(inputID: InputID($0.inputId), value: $0.value.scalar) }
+                inputs: inputs.map(\.definition)
             )
         } catch {
             throw APIProblem(.unprocessableEntity, code: "invalid_pivot", message: "Check the filter operator and its values.")
@@ -141,6 +145,7 @@ struct MemberPage: Content {
     struct Member: Codable, Sendable {
         let id: String
         let label: String
+        let value: PivotRequest.Value?
     }
     let members: [Member]
     let nextCursor: String?

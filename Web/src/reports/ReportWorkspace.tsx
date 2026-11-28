@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Dataset, DatasetSummary, ReportSummary, SavedReport, WorkspaceApi } from "../api/client";
 import { createPivotRunner, PivotRequestError } from "./pivotRun";
+import { FieldEstimates, type AvailableFieldProfile } from "./FieldEstimates";
+import { MemberFilters } from "./MemberFilters";
 import { PivotTable } from "./PivotTable";
 import { canRestoreDraft, clearSessionDraft, readSessionDraft, writeSessionDraft, type SessionDraft } from "./sessionDraft";
-import { newDraft, pivotDefinition, restoreDraft, type DraftValue, type PivotGridState, type ReportDraft } from "./state";
+import { newDraft, pivotDefinition, pivotInputs, restoreDraft, type DraftValue, type PivotGridState, type ReportDraft } from "./state";
 
 type Placement = "rows" | "columns" | "measures";
 type Option = { id: string; label: string; suggested?: boolean };
@@ -80,15 +82,6 @@ function Results({ state, rowAxis, columnAxis, display }: {
     case "cancelled": return <p className="status" role="status">Pivot cancelled.</p>;
     case "ready": return <PivotTable result={state.result} rowAxis={rowAxis} columnAxis={columnAxis} display={display} />;
     case "error": return <ReportError {...state} />;
-  }
-}
-
-function valueLabel(value: DraftValue | null): string {
-  if (!value) return "";
-  switch (value.type) {
-    case "boolean": return String(value.selected ?? "");
-    case "member": return value.memberId ?? "";
-    default: return value.text;
   }
 }
 
@@ -189,6 +182,20 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, onEdit, o
 }) {
   const { draft, savedId, dirty } = editor;
   const [validation, setValidation] = useState<string>();
+  const profileInputs = useMemo(() => {
+    if (dataset.inputs.some(({ id, required }) => required && !draft.inputs.some(({ inputId }) => inputId === id))) return undefined;
+    try {
+      return pivotInputs(draft.inputs);
+    } catch {
+      return undefined;
+    }
+  }, [dataset.inputs, draft.inputs]);
+  const inputScope = JSON.stringify([dataset.id, dataset.revision, profileInputs]);
+  const [estimates, setEstimates] = useState<{ inputScope: string; profile: AvailableFieldProfile }>();
+  const profile = estimates?.inputScope === inputScope ? estimates.profile : undefined;
+  const profiledFields = new Map(profile?.fields.map((field) => [field.fieldId, field]));
+  const rank = (id: string) => profiledFields.get(id)?.sampledDistinctCount ?? Number.MAX_SAFE_INTEGER;
+  const isWide = (id: string) => profile && (profiledFields.get(id)?.estimatedColumns ?? 0) > profile.detailColumnLimit;
   const fieldOptions = new Map(dataset.fields.map((field) => [field.id, field]));
   const measures = dataset.measures.map(({ id, label, aggregation, suggested }) => ({
     id,
@@ -205,11 +212,18 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, onEdit, o
   const rows = draft.rows.map((id) => fieldOptions.get(id) ?? { id, label: id });
   const columns = draft.columns.map((id) => fieldOptions.get(id) ?? { id, label: id });
   const selected = { rows, columns, measures: draft.measures.map((id) => measureOptions.get(id) ?? { id, label: id }) };
+  function availableFields(axis: "rows" | "columns"): Option[] {
+    return dataset.fields.filter((field) => !usedFields.has(field.id) && field.allowedPlacements.includes(axis))
+      .sort((left, right) => rank(left.id) - rank(right.id))
+      .map(({ id, label }) => ({
+        id,
+        label: axis === "columns" && isWide(id) ? `${label} (wide in sample)` : label,
+        suggested: nativeFields && !candidateAmounts.has(id),
+      }));
+  }
   const available = {
-    rows: dataset.fields.filter((field) => !usedFields.has(field.id) && field.allowedPlacements.includes("rows"))
-      .map((field) => ({ ...field, suggested: nativeFields && !candidateAmounts.has(field.id) })),
-    columns: dataset.fields.filter((field) => !usedFields.has(field.id) && field.allowedPlacements.includes("columns"))
-      .map((field) => ({ ...field, suggested: nativeFields && !candidateAmounts.has(field.id) })),
+    rows: availableFields("rows"),
+    columns: availableFields("columns"),
     measures: measures.filter(({ id }) => !draft.measures.includes(id)),
   };
 
@@ -276,19 +290,17 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, onEdit, o
             })}
           </fieldset>
         )}
-        {draft.filters.length > 0 && (
-          <details className="report-display">
-            <summary>Saved filters</summary>
-            <ul>
-              {draft.filters.map((filter, index) => (
-                <li key={index}>
-                  {fieldOptions.get(filter.fieldId ?? "")?.label ?? filter.fieldId}
-                  {filter.operator === "oneOf" ? ` is one of ${filter.values.map(valueLabel).join(", ")}` : ` equals ${valueLabel(filter.value)}`}
-                </li>
-              ))}
-            </ul>
-          </details>
+        {columns.some(({ id }) => isWide(id)) && (
+          <p className="status" role="status">A column field exceeds the column limit in the sample. Filter it or move it to Rows.</p>
         )}
+        <FieldEstimates key={`estimates:${inputScope}`} dataset={dataset} inputs={profileInputs} api={api} disabled={disabled}
+          onProfile={(profile) => setEstimates(profile ? { inputScope, profile } : undefined)} />
+        <MemberFilters key={`filters:${inputScope}`} dataset={dataset} api={api} inputs={profileInputs} filters={draft.filters}
+          disabled={disabled} onChange={(filters) => {
+            runner.clear();
+            setValidation(undefined);
+            onEdit({ ...draft, filters });
+          }} />
         <DisplaySettings display={draft.display} disabled={disabled} onChange={(display) => {
           if (grid.status === "loading") runner.clear();
           onEdit({ ...draft, display });

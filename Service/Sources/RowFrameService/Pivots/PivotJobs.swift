@@ -20,7 +20,7 @@ actor PivotJobs {
 
     private let datasets: WorkspaceDatasets
     private var entries: [String: Entry] = [:]
-    private var searches: [UUID: (owner: String, work: MySQLReadControl)] = [:]
+    private var directReads: [UUID: (owner: String, work: MySQLReadControl)] = [:]
     private var activeReads = 0
 
     init(datasets: WorkspaceDatasets) {
@@ -64,9 +64,9 @@ actor PivotJobs {
         try admit()
         let id = UUID()
         let work = MySQLReadControl()
-        searches[id] = (session.id, work)
+        directReads[id] = (session.id, work)
         defer {
-            searches.removeValue(forKey: id)
+            directReads.removeValue(forKey: id)
             activeReads -= 1
         }
         let page = try await database.search(plan, on: loop, logger: logger, control: work)
@@ -74,6 +74,53 @@ actor PivotJobs {
         try await requireCurrentSearch(plan.permissions, access: access, on: loop)
         try session.requireActive()
         return page
+    }
+
+    func profile(
+        _ plan: MySQLFieldProfile, session: BrowserSession, access: WorkspaceAccess, database: MySQLFixtureDatabase?,
+        on loop: any EventLoop, logger: Logger
+    ) async throws -> FieldProfileResponse {
+        try session.requireActive()
+        guard try await isCurrent(plan.permissions, access: access, on: loop) else { throw Self.profileChanged }
+        try session.requireActive()
+        guard let database else { return .unavailable(.sourceUnavailable) }
+        do {
+            try admit()
+        } catch {
+            return .unavailable(.busy)
+        }
+        let id = UUID()
+        let work = MySQLReadControl()
+        directReads[id] = (session.id, work)
+        let budget = Duration.milliseconds(MySQLFieldProfile.statementMilliseconds)
+        let deadline = ContinuousClock.now.advanced(by: budget)
+        let timeout = Task {
+            do {
+                try await Task.sleep(until: deadline, clock: .continuous)
+                await work.cancel()
+            } catch is CancellationError {
+                return
+            }
+        }
+        defer {
+            timeout.cancel()
+            directReads.removeValue(forKey: id)
+            activeReads -= 1
+        }
+        let result: FieldProfileResponse
+        do {
+            let sample = try await database.profile(plan, on: loop, logger: logger, control: work)
+            result = ContinuousClock.now < deadline ? sample : .unavailable(.timeout)
+        } catch MySQLReadFailure.timedOut {
+            result = .unavailable(.timeout)
+        } catch {
+            result = .unavailable(ContinuousClock.now < deadline ? .sourceUnavailable : .timeout)
+        }
+        timeout.cancel()
+        try session.requireActive()
+        guard try await isCurrent(plan.permissions, access: access, on: loop) else { throw Self.profileChanged }
+        try session.requireActive()
+        return result
     }
 
     func state(_ id: String, session: BrowserSession, access: WorkspaceAccess, on loop: any EventLoop) async throws -> PivotJobStatus {
@@ -100,8 +147,8 @@ actor PivotJobs {
             terminate(id, status: .cancelled)
             entries.removeValue(forKey: id)
         }
-        for search in searches.values where search.owner == owner {
-            Task { await search.work.cancel() }
+        for read in directReads.values where read.owner == owner {
+            Task { await read.work.cancel() }
         }
     }
 
@@ -199,5 +246,7 @@ actor PivotJobs {
     }
 
     private static let timeout = APIErrorBody(code: "query_timeout", message: "The query exceeded its time limit.")
+    private static let profileChanged = APIProblem(.conflict, code: "row_permissions_changed",
+                                                   message: "Workspace query settings changed. Request the estimates again.")
     private static let notFound = APIProblem(.notFound, code: "query_not_found", message: "Query not found.")
 }

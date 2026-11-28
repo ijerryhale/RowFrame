@@ -15,6 +15,8 @@ struct PivotRoutes: Sendable {
         signedIn.get("pivots", ":queryId", use: state)
         let writable = signedIn.grouped(RequireCSRF())
         writable.on(.POST, "pivots", body: .collect(maxSize: "32kb"), use: start)
+        writable.on(.POST, "datasets", ":datasetId", "field-profile", body: .collect(maxSize: "32kb"), use: profile)
+        writable.on(.POST, "datasets", ":datasetId", "fields", ":fieldId", "members", body: .collect(maxSize: "32kb"), use: filterMembers)
         writable.delete("pivots", ":queryId", use: cancel)
     }
 
@@ -51,22 +53,31 @@ struct PivotRoutes: Sendable {
 
     private func plan(_ input: PivotRequest, dataset: AuthorizedDataset) throws -> MySQLPivotPlan {
         let definition = try input.definition()
+        return try withValidation(dataset: dataset, inputs: definition.inputs, definition: definition) {
+            try MySQLPivotPlan(definition, dataset: dataset)
+        }
+    }
+
+    private func withValidation<Result>(
+        dataset: AuthorizedDataset, inputs: [PivotInput], definition: PivotDefinition? = nil,
+        _ build: () throws -> Result
+    ) throws -> Result {
         do {
-            return try MySQLPivotPlan(definition, dataset: dataset)
+            return try build()
         } catch let error as PivotValidationError {
             throw Self.validationProblem(error, definition: definition, dataset: dataset)
         } catch MySQLReadFailure.invalidFilter(let field) {
-            let index = definition.filters.firstIndex { $0.fieldID == field }
+            let index = definition?.filters.firstIndex { $0.fieldID == field }
             let detail = APIErrorBody.Detail(
                 path: index.map { "/filters/\($0)" } ?? "/filters",
                 message: "The value cannot be represented by the dataset field."
             )
             throw APIProblem(.unprocessableEntity, code: "invalid_pivot", message: detail.message, details: [detail])
         } catch MySQLReadFailure.invalidInput(let id) {
-            throw Self.inputProblem(.unprocessableEntity, code: "invalid_pivot", id: id, definition: definition,
+            throw Self.inputProblem(.unprocessableEntity, code: "invalid_pivot", id: id, inputs: inputs,
                                     message: "Choose an approved input value.")
         } catch MySQLReadFailure.deniedInput(let id) {
-            throw Self.inputProblem(.forbidden, code: "input_forbidden", id: id, definition: definition,
+            throw Self.inputProblem(.forbidden, code: "input_forbidden", id: id, inputs: inputs,
                                     message: "This account cannot use the selected input value.")
         } catch MySQLReadFailure.invalidPlan {
             throw APIProblem(.serviceUnavailable, code: "dataset_unavailable", message: "The dataset definition could not be used.")
@@ -74,9 +85,9 @@ struct PivotRoutes: Sendable {
     }
 
     private static func inputProblem(
-        _ status: HTTPResponseStatus, code: String, id: InputID, definition: PivotDefinition, message: String
+        _ status: HTTPResponseStatus, code: String, id: InputID, inputs: [PivotInput], message: String
     ) -> APIProblem {
-        let path = definition.inputs.firstIndex { $0.inputID == id }.map { "/inputs/\($0)/value" } ?? "/inputs"
+        let path = inputs.firstIndex { $0.inputID == id }.map { "/inputs/\($0)/value" } ?? "/inputs"
         return APIProblem(status, code: code, message: message, details: [.init(path: path, message: message)])
     }
 
@@ -106,21 +117,74 @@ struct PivotRoutes: Sendable {
         let limit: Int?
     }
 
+    private struct FilterMemberRequest: Content {
+        let q: String?
+        let cursor: String?
+        let limit: Int?
+        let inputs: [PivotRequest.Input]
+    }
+
+    private struct ProfileRequest: Content {
+        let fieldIds: [String]
+        let inputs: [PivotRequest.Input]
+    }
+
+    private static let invalidMemberSearch = APIProblem(.badRequest, code: "invalid_member_search",
+                                                       message: "Check the search text, limit, and cursor.")
+
+    private func profile(_ request: Request) async throws -> FieldProfileResponse {
+        let session = try request.auth.require(BrowserSession.self)
+        let access = try request.auth.require(WorkspaceAccess.self)
+        guard let input = try? request.content.decode(ProfileRequest.self) else { throw MySQLFieldProfile.invalidFields }
+        do {
+            let dataset = try await datasets.resolve(request.parameters.get("datasetId"), for: access, on: request.eventLoop)
+            let scope = try inputScope(input.inputs, dataset: dataset)
+            let plan = try MySQLFieldProfile(ids: input.fieldIds, dataset: dataset, scope: scope)
+            let database = try? datasets.profiles.database(for: dataset.source)
+            return try await jobs.profile(plan, session: session, access: access, database: database,
+                                          on: request.eventLoop, logger: request.logger)
+        } catch let problem as APIProblem where ["catalog_timeout", "database_unavailable"].contains(problem.code) {
+            try session.requireActive()
+            return .unavailable(problem.code == "catalog_timeout" ? .timeout : .sourceUnavailable)
+        }
+    }
+
     private func members(_ request: Request) async throws -> MemberPage {
+        guard let parameters = try? request.query.decode(SearchParameters.self) else { throw Self.invalidMemberSearch }
+        return try await searchMembers(request, parameters: parameters, inputs: nil)
+    }
+
+    private func filterMembers(_ request: Request) async throws -> MemberPage {
+        guard let input = try? request.content.decode(FilterMemberRequest.self) else { throw Self.invalidMemberSearch }
+        return try await searchMembers(
+            request, parameters: SearchParameters(q: input.q, cursor: input.cursor, limit: input.limit), inputs: input.inputs
+        )
+    }
+
+    private func inputScope(_ transport: [PivotRequest.Input]?, dataset: AuthorizedDataset) throws -> MySQLPivotSQL.Predicates {
+        let inputs = transport?.map(\.definition) ?? []
+        return try withValidation(dataset: dataset, inputs: inputs) {
+            if transport != nil { try dataset.catalog.validateInputs(inputs) }
+            return try MySQLPivotSQL.predicates(for: dataset, inputs: inputs)
+        }
+    }
+
+    private func searchMembers(_ request: Request, parameters: SearchParameters, inputs: [PivotRequest.Input]?) async throws -> MemberPage {
         let session = try request.auth.require(BrowserSession.self)
         let access = try request.auth.require(WorkspaceAccess.self)
         let dataset = try await datasets.resolve(request.parameters.get("datasetId"), for: access, on: request.eventLoop)
         let field = FieldID(try request.parameters.require("fieldId"))
-        guard dataset.catalog.fields.contains(where: { $0.id == field }), dataset.published.fields[field] != nil else {
+        guard dataset.catalog.fields.contains(where: { $0.id == field && (inputs == nil || $0.allowedPlacements.contains(.filters)) }),
+              dataset.published.fields[field] != nil else {
             throw APIProblem(.notFound, code: "field_not_found", message: "Searchable field not found.")
         }
+        let scope = try inputScope(inputs, dataset: dataset)
         let plan: MySQLMemberSearch
         do {
-            let parameters = try request.query.decode(SearchParameters.self)
             plan = try MySQLMemberSearch(field: field, query: parameters.q ?? "", cursor: parameters.cursor,
-                                         limit: parameters.limit ?? 25, owner: session.id, dataset: dataset)
+                                         limit: parameters.limit ?? 25, owner: session.id, dataset: dataset, scope: scope, inputs: inputs)
         } catch {
-            throw APIProblem(.badRequest, code: "invalid_member_search", message: "Check the search text, limit, and cursor.")
+            throw Self.invalidMemberSearch
         }
         do {
             return try await jobs.search(plan, session: session, access: access, database: requireDatabase(dataset.source), on: request.eventLoop, logger: request.logger)
@@ -147,15 +211,15 @@ struct PivotRoutes: Sendable {
     }
 
     private static func validationProblem(
-        _ error: PivotValidationError, definition: PivotDefinition, dataset: AuthorizedDataset
+        _ error: PivotValidationError, definition: PivotDefinition?, dataset: AuthorizedDataset
     ) -> APIProblem {
         let path: String
         let message: String
         switch error {
         case .unknownField(let id), .duplicateAxisField(let id), .invalidPlacement(let id, _):
-            if let index = definition.rows.firstIndex(of: id) {
+            if let index = definition?.rows.firstIndex(of: id) {
                 path = "/rows/\(index)"
-            } else if let index = definition.columns.firstIndex(of: id) {
+            } else if let index = definition?.columns.firstIndex(of: id) {
                 path = "/columns/\(index)"
             } else {
                 path = "/filters"

@@ -57,15 +57,21 @@ extension PivotDefinition {
             }
         }
 
+        try dataset.validateInputs(inputs)
+    }
+}
+
+extension DatasetDefinition {
+    public func validateInputs(_ values: [PivotInput]) throws(PivotValidationError) {
         var providedInputs: Set<InputID> = []
-        for input in inputs {
-            guard let definition = dataset.inputs.first(where: { $0.id == input.inputID }) else {
+        for input in values {
+            guard let definition = inputs.first(where: { $0.id == input.inputID }) else {
                 throw .unknownInput(input.inputID)
             }
             guard providedInputs.insert(input.inputID).inserted else { throw .duplicateInput(input.inputID) }
             try input.value.validate(as: definition.valueType, at: .input(definition.id))
         }
-        for input in dataset.inputs where input.isRequired && !providedInputs.contains(input.id) {
+        for input in inputs where input.isRequired && !providedInputs.contains(input.id) {
             throw .missingInput(input.id)
         }
     }

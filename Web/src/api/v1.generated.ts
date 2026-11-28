@@ -221,7 +221,33 @@ export interface paths {
          */
         get: operations["searchMembers"];
         put?: never;
-        post?: never;
+        /**
+         * Search filter choices using the current dataset inputs
+         * @description Applies row permissions and the supplied inputs. Return the preceding page's cursor with the same search text and inputs. Each choice includes the typed value for the pivot filter.
+         */
+        post: operations["searchFilterMembers"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{datasetId}/field-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                datasetId: components["parameters"]["DatasetId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Estimate field cardinality from a bounded sample
+         * @description Samples up to 1000 rows after applying row permissions and dataset inputs. The sample follows the database read order. Estimates use observed distinct values, including NULL, without extrapolation. Column estimates are for each field used alone and exclude measures and totals. Run enforces actual result limits.
+         */
+        post: operations["profileFields"];
         delete?: never;
         options?: never;
         head?: never;
@@ -564,8 +590,39 @@ export interface components {
             members: {
                 id: components["schemas"]["MemberId"];
                 label: string;
+                /** @description The exact filter value returned by input-scoped search. */
+                value?: components["schemas"]["PivotValue"];
             }[];
             nextCursor?: string;
+        };
+        FilterMemberSearch: {
+            inputs: components["schemas"]["PivotInput"][];
+            q?: string;
+            /** @default 25 */
+            limit: number;
+            cursor?: string;
+        };
+        FieldProfileRequest: {
+            fieldIds: components["schemas"]["Identifier"][];
+            inputs: components["schemas"]["PivotInput"][];
+        };
+        FieldProfileResponse: {
+            /** @constant */
+            status: "available";
+            rowBudget: number;
+            sampleSize: number;
+            detailColumnLimit: number;
+            fields: {
+                fieldId: components["schemas"]["Identifier"];
+                sampledDistinctCount: number;
+                estimatedColumns?: number;
+            }[];
+        } | {
+            /** @constant */
+            status: "unavailable";
+            rowBudget: number;
+            /** @enum {string} */
+            reason: "timeout" | "busy" | "sourceUnavailable";
         };
         IntegerValue: {
             /** @constant */
@@ -1702,6 +1759,115 @@ export interface operations {
             401: components["responses"]["AuthenticationRequired"];
             403: components["responses"]["DatasetAccessDenied"];
             404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    searchFilterMembers: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
+                "X-CSRF-Token": components["parameters"]["CSRFHeader"];
+            };
+            path: {
+                datasetId: components["parameters"]["DatasetId"];
+                fieldId: components["schemas"]["Identifier"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "inputs": [],
+                 *       "q": "West",
+                 *       "limit": 25
+                 *     }
+                 */
+                "application/json": components["schemas"]["FilterMemberSearch"];
+            };
+        };
+        responses: {
+            /** @description A page of distinct, non-null filter choices. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "members": [
+                     *         {
+                     *           "id": "9007199254740993",
+                     *           "label": "West",
+                     *           "value": {
+                     *             "type": "member",
+                     *             "value": "9007199254740993"
+                     *           }
+                     *         },
+                     *         {
+                     *           "id": "9007199254740994",
+                     *           "label": "West",
+                     *           "value": {
+                     *             "type": "member",
+                     *             "value": "9007199254740994"
+                     *           }
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["MemberPage"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["PivotWriteDenied"];
+            404: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    profileFields: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
+                "X-CSRF-Token": components["parameters"]["CSRFHeader"];
+            };
+            path: {
+                datasetId: components["parameters"]["DatasetId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "fieldIds": [
+                 *         "warehouse",
+                 *         "stock-state"
+                 *       ],
+                 *       "inputs": []
+                 *     }
+                 */
+                "application/json": components["schemas"]["FieldProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Estimates from the bounded sample, or a status explaining why no sample was obtained. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldProfileResponse"];
+                };
+            };
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["PivotWriteDenied"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["RowPermissionsChanged"];
+            422: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
     };
