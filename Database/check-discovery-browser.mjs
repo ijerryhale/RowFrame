@@ -166,27 +166,27 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     const actual = await waitFor((measureCount, hasColumns) => {
       const table = document.querySelector(".pivot-results table");
       if (!table) return false;
-      const columnIDs = hasColumns
-        ? [...table.tHead.rows[0].querySelectorAll(".member-id")].map((id) => id.textContent) : [];
-      return [...table.tBodies[0].rows].flatMap((row) => {
+      const columnIDs = new Map([...table.tHead.querySelectorAll('[data-column-header="value"]')]
+        .map((header) => [header.dataset.pathKey, header.querySelector(".member-id")?.textContent]));
+      return [...table.querySelectorAll('tbody[data-row-kind="detail"] tr')].flatMap((row) => {
         const rowID = row.querySelector(".member-id")?.textContent ?? "";
-        const groups = [];
-        let column = 0, values = [];
-        for (const cell of row.querySelectorAll("td")) {
-          if (cell.classList.contains("missing-cell")) { column += cell.colSpan / measureCount; continue; }
+        const groups = new Map();
+        for (const cell of row.querySelectorAll("td.number-cell")) {
+          const key = cell.dataset.columnKey;
+          if (hasColumns && !columnIDs.get(key)) continue;
+          const values = groups.get(key) ?? [];
           values.push(cell.title || cell.textContent);
-          if (values.length === measureCount) {
-            groups.push([rowID, ...(hasColumns ? [columnIDs[column++]] : []), ...values].join("\t"));
-            values = [];
-          }
+          groups.set(key, values);
         }
-        return groups;
+        return [...groups].filter(([, values]) => values.length === measureCount)
+          .map(([key, values]) => [rowID, ...(hasColumns ? [columnIDs.get(key)] : []), ...values].join("\t"));
       }).sort();
     }, measureCount, hasColumns);
     assert.deepEqual(actual, expected);
   }
 
   const addRow = (id) => select("[aria-label='Add row field']", id);
+  const addColumn = (id) => select("[aria-label='Add column field']", id);
   const addMeasure = (id) => select("[aria-label='Add measure']", id);
   const runSelector = ".report-builder button[type=submit]";
   const run = () => click(runSelector);
@@ -207,6 +207,35 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
   async function activate(selector) {
     await focus(selector);
     await pressKey("Enter");
+  }
+
+  const gridSelector = ".pivot-results table";
+  const rowPath = (key) => `${gridSelector} tbody[data-row-key="${key}"]`;
+  const columnPath = (key) => `${gridSelector} thead [data-path-key="${key}"]`;
+  const pathKey = (...members) => Buffer.from(JSON.stringify(members)).toString("base64url");
+  const rootPath = pathKey();
+
+  function setChecked(label, checked) {
+    return waitFor((label, checked) => {
+      const control = [...document.querySelectorAll("label.checkbox-label")]
+        .find((item) => item.textContent.trim() === label)?.control;
+      if (!control) return false;
+      if (control.checked !== checked) control.click();
+      return true;
+    }, label, checked);
+  }
+
+  function gridValue(row, column, measure) {
+    return evaluate((row, column, measure) => {
+      const cell = [...document.querySelectorAll(".pivot-results tbody[data-row-key] td[data-column-key]")]
+        .find((cell) => cell.closest("tbody").dataset.rowKey === row && cell.dataset.columnKey === column &&
+          cell.dataset.measureId === measure);
+      if (!cell) return null;
+      if (cell.classList.contains("missing-cell")) return "missing";
+      if (cell.classList.contains("unsupported-cell")) return "unsupported";
+      if (cell.classList.contains("hidden-pivot-value")) return "hidden";
+      return cell.title || cell.textContent;
+    }, row, column, measure);
   }
 
   async function chooseByKeyboard(selector, key) {
@@ -266,6 +295,137 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
       return [point(source, 0.5), point(target, before ? 0.2 : 0.5)];
     }, from, to, before);
     await dragBetween(...points);
+  }
+
+  async function checkHierarchyDisplay() {
+    const fixture = "rowframe_catalog.rf31_samples";
+    const tableName = "rf31_samples";
+    const amount = "sum." + encode("sample_value");
+    const customers = "distinctCount." + encode("customer_id");
+    const rowKey = (group, item) => pathKey([field("row_group"), String(group)],
+      ...(item === undefined ? [] : [[field("row_item"), String(item)]]));
+    const columnKey = (group, item) => pathKey([field("column_group"), String(group)],
+      ...(item === undefined ? [] : [[field("column_item"), String(item)]]));
+    sql(`CREATE TABLE ${fixture} (
+      id INT PRIMARY KEY, row_group INT, row_item INT, column_group INT, column_item INT,
+      sample_value DECIMAL(21, 2), customer_id INT
+    )`);
+    try {
+      sql(`INSERT INTO ${fixture} VALUES
+        (1, 10, 1, 10, 1, 9007199254740993.01, 101), (2, 10, 2, 20, 2, -1.00, 101),
+        (3, 20, 3, 10, 1, 9007199254740992.02, 101), (4, 30, 4, 30, 3, 0.00, NULL),
+        (5, 40, 5, 40, 4, NULL, NULL), (6, 10, 1, 20, 2, 0.00, NULL);
+        GRANT SELECT ON ${fixture} TO 'rowframe_query'@'127.0.0.1'`);
+      await navigate(app + "/");
+      await keyboardOpen(tableName, fixture);
+      await addRow(field("row_group"));
+      await addRow(field("row_item"));
+      await addColumn(field("column_group"));
+      await addColumn(field("column_item"));
+      await addMeasure(amount);
+      await addMeasure(customers);
+      await run();
+      await waitFor((selector) => !!document.querySelector(selector), rowPath(rowKey(10, 1)));
+      await open("Sort and totals");
+      await choose("Sort row_group", "desc:" + amount);
+      const known = sql(`SELECT row_group, SUM(sample_value) AS total_value FROM ${fixture} GROUP BY row_group
+        ORDER BY total_value IS NULL, total_value DESC, row_group`).split("\n")
+        .map((line) => rowKey(Number(line.split("\t")[0])));
+      const sortedPaths = () => evaluate(() => [...document.querySelectorAll('.pivot-results tbody[data-row-kind="subtotal"]')]
+        .map((body) => body.dataset.rowKey));
+      assert.deepEqual(await sortedPaths(), known);
+      await choose("Sort column_group", "desc:" + amount);
+      const knownColumns = sql(`SELECT column_group, SUM(sample_value) AS total_value FROM ${fixture} GROUP BY column_group
+        ORDER BY total_value IS NULL, total_value DESC, column_group`).split("\n")
+        .map((line) => columnKey(Number(line.split("\t")[0])));
+      assert.deepEqual(await evaluate(() => [...document.querySelectorAll('.pivot-results thead [data-column-header="branch"]')]
+        .map((header) => header.dataset.pathKey)), knownColumns);
+      const distinct = sql(`SELECT COUNT(DISTINCT customer_id) FROM ${fixture}`);
+      const sum = sql(`SELECT SUM(sample_value) FROM ${fixture}`);
+      const subtotal = sql(`SELECT SUM(sample_value) FROM ${fixture} WHERE row_group=10 AND column_group=10`);
+      assert.equal(await gridValue(rowKey(10), columnKey(10), amount), subtotal);
+      assert.equal(await gridValue(rowKey(30, 4), columnKey(30, 3), amount), "0.00");
+      assert.equal(await gridValue(rowKey(40, 5), columnKey(40, 4), amount), "NULL");
+      assert.equal(await gridValue(rowKey(40, 5), columnKey(10, 1), amount), "missing");
+      await open("Display options");
+      await setChecked("Exclude zeros", true);
+      for (const axis of ["columns", "rows"]) {
+        await choose("Measures on", axis);
+        assert.deepEqual(await sortedPaths(), known);
+        assert.equal(await gridValue(rowKey(30, 4), columnKey(30, 3), amount), null);
+        assert.equal(await evaluate((row, column) => !document.querySelector(row) && !document.querySelector(column),
+          rowPath(rowKey(30, 4)), columnPath(columnKey(30, 3))), true);
+        assert.equal(await gridValue(rowKey(30), columnKey(30), amount), "0.00");
+        assert.equal(await gridValue(rowKey(10, 1), columnKey(20, 2), amount), "0.00");
+        assert.equal(await gridValue(rowKey(40, 5), columnKey(40, 4), amount), "NULL");
+        assert.equal(await gridValue(rootPath, rootPath, customers), distinct);
+        assert.equal(await gridValue(rootPath, rootPath, amount), sum);
+        assert.equal(await gridValue(rowKey(10), columnKey(10), amount), subtotal);
+      }
+
+      const frozen = await evaluate(() => {
+        const scroll = document.querySelector(".pivot-results .table-scroll");
+        scroll.style.maxWidth = "350px";
+        scroll.style.maxHeight = "160px";
+        const head = scroll.querySelector("thead");
+        const row = scroll.querySelector("tbody .pivot-row-label");
+        const measure = scroll.querySelector("tbody .measure-row-label");
+        const before = [head.getBoundingClientRect().top, row.getBoundingClientRect().left, measure.getBoundingClientRect().left];
+        scroll.scrollLeft = 100;
+        scroll.scrollTop = 100;
+        const after = [head.getBoundingClientRect().top, row.getBoundingClientRect().left, measure.getBoundingClientRect().left];
+        scroll.scrollLeft = 0;
+        scroll.scrollTop = 0;
+        scroll.style.maxWidth = "";
+        scroll.style.maxHeight = "";
+        return before.every((value, index) => Math.abs(value - after[index]) < 1);
+      });
+      assert.equal(frozen, true, "Column headings and both row headers stay frozen");
+
+      // Published fixture measures support all rollups. Simulate a limited declaration on the live result.
+      await evaluate(() => {
+        const original = window.fetch;
+        window.fetch = async (...args) => {
+          const response = await original(...args);
+          if (!/\/api\/v1\/pivots\/[^/]+$/.test(new URL(response.url).pathname) || !response.ok) return response;
+          const body = await response.clone().json();
+          const result = body.result;
+          if (!result?.hierarchy) return response;
+          result.hierarchy.measureRollups[1] = ["rowTotal"];
+          for (const group of [...result.totals, ...result.hierarchy.subtotals]) {
+            if (group.rowLevel < 2) group.values[1] = null;
+          }
+          return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
+        };
+        // The API client captures fetch when it loads. Reopen the tab draft with the fixture transport installed.
+        const entry = new URL(document.querySelector('script[type="module"][src]').src);
+        entry.searchParams.set("fixture", "rollups");
+        const root = document.createElement("div");
+        root.id = "root";
+        document.getElementById("root").replaceWith(root);
+        const script = document.createElement("script");
+        script.type = "module";
+        script.src = entry;
+        document.body.append(script);
+      });
+      try {
+        await run();
+        await waitFor(() => !!document.querySelector(".pivot-results .unsupported-cell"));
+        for (const axis of ["rows", "columns"]) {
+          await choose("Measures on", axis);
+          assert.equal(await gridValue(rowKey(10), columnKey(10), customers), "unsupported");
+          assert.equal(await gridValue(rootPath, rootPath, customers), "unsupported");
+          assert.equal(await gridValue(rowKey(10, 1), columnKey(10), customers), "1");
+          assert.equal(await gridValue(rowKey(40, 5), columnKey(40, 4), amount), "NULL");
+          assert.equal(await gridValue(rootPath, rootPath, amount), sum);
+        }
+      } finally {
+        await navigate(app + "/");
+      }
+    } finally {
+      sql(`DROP TABLE ${fixture}`);
+    }
+    console.log("Verified nested headers, exact SQL sort and totals, frozen headers, zero suppression, and unavailable rollups in both measure layouts.");
   }
 
   const legacySQL = "SELECT region_id, channel_id, SUM(line_amount), COUNT(*) FROM rowframe_fixture.approved_order_lines " +
@@ -374,6 +534,64 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await run();
     await compareGrid("SELECT territory_id, COUNT(*) FROM rowframe_fixture.approved_order_events " +
       "WHERE territory_id IN (9007199254740993, 9007199254740994) GROUP BY territory_id", 1, false);
+    await addRow("event-id");
+    await addColumn("event-type");
+    await addColumn("region-name");
+    await run();
+    const westIds = ["9007199254740993", "9007199254740994"];
+    const westPaths = westIds.map((id) => pathKey(["region", id]));
+    const received = pathKey(["event-type", "1"]);
+    const westChildren = `${gridSelector} tbody[data-row-kind="detail"] .member-id`;
+    const rowToggle = `${rowPath(westPaths[0])} .pivot-toggle`;
+    const columnToggle = `${columnPath(received)} .pivot-toggle`;
+    await waitFor((selector) => !!document.querySelector(selector), rowToggle);
+    const branches = () => evaluate(() => [...document.querySelectorAll('.pivot-results tbody[data-row-kind="subtotal"]')]
+      .map((row) => [row.dataset.rowKey, row.querySelector(".member-label").textContent, row.querySelector(".member-id").textContent]));
+    assert.deepEqual(await branches(), westPaths.map((key, index) => [key, "West", westIds[index]]));
+    const scopeSQL = " FROM rowframe_fixture.approved_order_events WHERE territory_id IN (9007199254740993, 9007199254740994)";
+    const rowSubtotal = sql("SELECT COUNT(*)" + scopeSQL + " AND territory_id=9007199254740993 AND event_type_id=1");
+    const grandTotal = sql("SELECT COUNT(*)" + scopeSQL);
+    assert.equal(await gridValue(westPaths[0], received, "row-count"), rowSubtotal);
+    assert.equal(await gridValue(rootPath, rootPath, "row-count"), grandTotal);
+    await open("Sort and totals");
+    await choose("Sort Region", "desc:row-count");
+    assert.deepEqual((await branches()).map(([key]) => key), [...westPaths].reverse());
+    await choose("Sort Region", "asc:");
+    assert.deepEqual((await branches()).map(([key]) => key), westPaths);
+    await activate(rowToggle);
+    await focusIs(rowToggle + '[aria-expanded="false"]');
+    assert.deepEqual(await evaluate((selector) => [...document.querySelectorAll(selector)].map((leaf) => leaf.textContent),
+      westChildren), ["4", "5", "6", "7"]);
+    await activate(columnToggle);
+    await focusIs(columnToggle + '[aria-expanded="false"]');
+    assert.equal(await gridValue(westPaths[0], received, "row-count"), rowSubtotal);
+    assert.equal(await gridValue(rootPath, rootPath, "row-count"), grandTotal);
+    await choose("Measures on", "rows");
+    assert.equal(await evaluate(() => document.querySelector(".pivot-results td.number-cell")
+      .getAttribute("headers").split(" ").every((id) => document.getElementById(id)?.tagName === "TH")), true);
+    assert.equal(await gridValue(westPaths[0], received, "row-count"), rowSubtotal);
+    await setChecked("Row totals", false);
+    await setChecked("Column totals", false);
+    assert.equal(await gridValue(westPaths[0], rootPath, "row-count"), "hidden");
+    assert.equal(await gridValue(rootPath, received, "row-count"), "hidden");
+    assert.equal(await gridValue(rootPath, rootPath, "row-count"), grandTotal);
+    await setChecked("Grand total", false);
+    assert.equal(await gridValue(rootPath, rootPath, "row-count"), null);
+    await setChecked("Row totals", true);
+    await setChecked("Column totals", true);
+    await setChecked("Grand total", true);
+    await setChecked("Region subtotals", false);
+    await activate(rowToggle);
+    await focusIs(rowToggle + '[aria-expanded="true"]');
+    assert.equal(await gridValue(westPaths[0], received, "row-count"), null);
+    await setChecked("Event type subtotals", false);
+    await activate(columnToggle);
+    await focusIs(columnToggle + '[aria-expanded="true"]');
+    assert.equal(await gridValue(rootPath, received, "row-count"), null);
+    await choose("Measures on", "columns");
+    await activate('[aria-label="Remove Event ID from Rows"]');
+    await activate('[aria-label="Remove Event type from Columns"]');
+    await activate('[aria-label="Remove Region name from Columns"]');
     await arrange("rows", "region", "filters");
     await choose("Operator", "equals");
     await chooseMember("West (9007199254740994)", true);
@@ -617,6 +835,8 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await run();
     await compareGrid(calendarSQL + grouped, 1, false);
     console.log("Verified applied and pending typed controls, repeated member labels, validation focus, keyboard and mouse Run, and blank selection.");
+    await save(reportName("typed selections"));
+    await checkHierarchyDisplay();
     await button("Switch workspace");
     await select("#sign-in-workspace", otherWorkspace);
     await click(".sign-in-form button");

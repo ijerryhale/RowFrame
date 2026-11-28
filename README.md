@@ -475,6 +475,14 @@ to **Values**. Select **Run**. The seeded West/Direct intersection for region
 `9007199254740993` shows `0.30` and `2`. Select **Cancel** while a pivot is
 running to stop it and clear the result area.
 
+With multiple fields on an axis, use the header buttons to expand or collapse
+a group. Under **Sort and totals**, choose how each level sorts and which
+subtotals and axis totals to show. Measure sorting uses the SQL aggregate
+across the opposite axis. Under **Display options**, choose where to place
+measures and whether to show member labels, IDs, or both. **Exclude zeros**
+hides detail paths whose present cells are all numeric zero. Paths with NULL
+measures stay visible, and subtotals and totals still cover the filtered data.
+
 To run a pivot directly through the API, use the current session's CSRF token with
 `POST /api/v1/pivots`. Poll its ID with `GET /api/v1/pivots/{queryId}` or send
 `DELETE` with the session's CSRF token to cancel. A new pivot supersedes any

@@ -6,6 +6,7 @@ import { createPivotRunner, PivotRequestError } from "./pivotRun";
 import { FieldEstimates, type AvailableFieldProfile } from "./FieldEstimates";
 import { InputPanel } from "./InputPanel";
 import { measureLabel } from "./measureDisplay";
+import { newGridLayout, type Rollups } from "./pivotGrid";
 import { PivotTable } from "./PivotTable";
 import { canRestoreDraft, clearSessionDraft, readSessionDraft, writeSessionDraft, type SessionDraft } from "./sessionDraft";
 import { inputControlId, selectionControlId } from "./selections";
@@ -40,19 +41,21 @@ function ReportError({ message, details, draft }: { message: string; details?: P
   );
 }
 
-function Results({ state, rowAxis, columnAxis, draft, measureLabels }: {
+function Results({ state, rowFields, columnFields, draft, measureLabels, measureRollups }: {
   state: PivotGridState;
-  rowAxis: string;
-  columnAxis: string;
+  rowFields: readonly { id: string; label: string }[];
+  columnFields: readonly { id: string; label: string }[];
   draft: ReportDraft;
   measureLabels: ReadonlyMap<string, { label: string }>;
+  measureRollups: ReadonlyMap<string, Rollups>;
 }) {
+  const [layout, setLayout] = useState(newGridLayout);
   switch (state.status) {
     case "idle": return <p className="status">Run the report to see results.</p>;
     case "loading": return <p className="status" role="status">Running pivot…</p>;
     case "cancelled": return <p className="status" role="status">Pivot cancelled.</p>;
-    case "ready": return <PivotTable result={state.result} rowAxis={rowAxis} columnAxis={columnAxis} display={draft.display}
-      measureLabels={measureLabels} />;
+    case "ready": return <PivotTable result={state.result} rowFields={rowFields} columnFields={columnFields} display={draft.display}
+      measureLabels={measureLabels} measureRollups={measureRollups} layout={layout} onLayoutChange={setLayout} />;
     case "error": return <ReportError {...state} draft={draft} />;
   }
 }
@@ -89,7 +92,7 @@ function DisplaySettings({ display, disabled, onChange }: {
           <input type="checkbox" checked={display.excludeZeros} onChange={(event) => onChange({
             ...display, excludeZeros: event.target.checked,
           })} />
-          Hide zero values
+          Exclude zeros
         </label>
       </fieldset>
     </details>
@@ -147,6 +150,7 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, saveDetai
     measure.aggregation === "sum" && measure.suggested ? [measure.fieldId] : [],
   ));
   const measureOptions = new Map(measures.map((measure) => [measure.id, measure]));
+  const measureRollups = useMemo(() => new Map(dataset.measures.map(({ id, validRollups }) => [id, validRollups])), [dataset.measures]);
   const rows = draft.rows.map((id) => fieldOptions.get(id) ?? { id, label: id });
   const columns = draft.columns.map((id) => fieldOptions.get(id) ?? { id, label: id });
   const dimensions = [...dataset.fields].sort((left, right) => rank(left.id) - rank(right.id))
@@ -210,10 +214,11 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, saveDetai
         <h3 id="results-heading">Pivot results</h3>
         <Results
           state={grid}
-          rowAxis={rows.map(({ label }) => label).join(" / ") || "All rows"}
-          columnAxis={columns.map(({ label }) => label).join(" / ") || "All columns"}
+          rowFields={rows}
+          columnFields={columns}
           draft={draft}
           measureLabels={measureOptions}
+          measureRollups={measureRollups}
         />
       </section>
     </>

@@ -3,7 +3,8 @@ import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
 import { formatMeasureValue } from "../src/reports/measureDisplay.ts";
 import { createPivotRunner, PivotRequestError } from "../src/reports/pivotRun.ts";
-import { pivotDefinition, restoreDraft, toGrid } from "../src/reports/state.ts";
+import { buildPivotGrid, memberDisplay, newGridLayout, visibleAxis, visibleIntersection } from "../src/reports/pivotGrid.ts";
+import { pivotDefinition, restoreDraft } from "../src/reports/state.ts";
 
 test("measure formatting preserves exact digits and applies the declared scale", () => {
   assert.equal(formatMeasureValue("-9223372036854775808", { format: "integer" }), "-9,223,372,036,854,775,808");
@@ -217,7 +218,7 @@ test("saved definitions restore placements, exact typed values, input order, and
 
 test("the grid preserves axis and measure order, identity, and exact values", () => {
   const axis = (fieldId, memberId, label) => ({ members: [{ fieldId, memberId, label }] });
-  const grid = toGrid({
+  const grid = buildPivotGrid({
     rows: [
       axis("region", "9007199254740994", "West"),
       axis("region", "9007199254740993", "West"),
@@ -233,17 +234,49 @@ test("the grid preserves axis and measure order, identity, and exact values", ()
       { row: 0, column: 0, values: [{ type: "integer", value: "1" }, { type: "decimal", value: "12345678901234567890.05" }] },
       { row: 1, column: 0, values: [{ type: "integer", value: "1" }, null] },
     ],
-  });
-  assert.deepEqual(grid.rows.map(({ members }) => members[0].label), ["West", "West", "East"]);
-  assert.deepEqual(grid.rows.map(({ members }) => members[0].qualifier), ["9007199254740994", "9007199254740993", undefined]);
-  assert.notEqual(grid.rows[0].key, grid.rows[1].key);
-  assert.deepEqual(grid.columns.map(({ members }) => members[0].label), ["Partner", "Direct"]);
-  assert.deepEqual(grid.measures.map(({ label }) => label), ["Row count", "Line amount"]);
-  assert.deepEqual(grid.cells.map((row) => row.map(({ column, values }) => [
-    column, values.map((value) => value.type === "null" ? null : value.exact),
-  ])), [
-    [[0, ["1", "12345678901234567890.05"]], [1, ["2", "0.30"]]],
-    [[0, ["1", null]]],
-    [],
+  }, 1, 1);
+  const rowPaths = grid.rows.root.children;
+  const columnPaths = grid.columns.root.children;
+  assert.deepEqual(rowPaths.map(({ members }) => memberDisplay(grid.rows, members[0], "label")), [
+    { label: "West", qualifier: "9007199254740994" },
+    { label: "West", qualifier: "9007199254740993" },
+    { label: "East", qualifier: undefined },
   ]);
+  assert.notEqual(rowPaths[0].key, rowPaths[1].key);
+  assert.deepEqual(columnPaths.map(({ members }) => members[0].label), ["Partner", "Direct"]);
+  assert.deepEqual(grid.measures.map(({ label }) => label), ["Row count", "Line amount"]);
+  assert.deepEqual(grid.values(rowPaths[0].key, columnPaths[0].key).map(({ value }) => value), ["1", "12345678901234567890.05"]);
+  assert.deepEqual(grid.values(rowPaths[1].key, columnPaths[0].key), [{ type: "integer", value: "1" }, null]);
+  assert.equal(grid.values(rowPaths[2].key, columnPaths[1].key), undefined);
+});
+
+test("zero suppression uses present detail cells and leaves service totals addressable", () => {
+  const tuple = (fieldId, id) => ({ members: [{ fieldId, memberId: id, label: id }] });
+  const number = (value) => ({ type: "decimal", value });
+  const grid = buildPivotGrid({
+    rows: ["zero", "null", "mixed", "absent"].map((id) => tuple("row", id)),
+    columns: ["zero", "null", "mixed"].map((id) => tuple("column", id)),
+    measures: [
+      { id: "amount", label: "Amount", valueType: "decimal" },
+      { id: "detail-only", label: "Detail only", valueType: "decimal" },
+    ],
+    cells: [
+      { row: 0, column: 0, values: [number("-0.00"), number("0")] },
+      { row: 1, column: 1, values: [number("0.00"), null] },
+      { row: 2, column: 1, values: [number("0"), number("0")] },
+      { row: 2, column: 2, values: [number("0.0001"), number("0")] },
+    ],
+    totals: [{ rowLevel: 0, columnLevel: 0, values: [number("0.0001"), null] }],
+  }, 1, 1, new Map([["detail-only", []]]));
+  const layout = newGridLayout();
+  const rows = visibleAxis(grid, "rows", layout, true);
+  const columns = visibleAxis(grid, "columns", layout, true);
+  assert.deepEqual(rows.flatMap(({ path }) => path.members.map(({ memberId }) => memberId)), ["absent", "mixed", "null"]);
+  assert.deepEqual(columns.flatMap(({ path }) => path.members.map(({ memberId }) => memberId)), ["mixed", "null"]);
+  const rowTotal = rows.at(-1);
+  const columnTotal = columns.at(-1);
+  assert.equal(visibleIntersection(grid, layout, rowTotal, columnTotal), true);
+  assert.deepEqual(grid.values(rowTotal.path.key, columnTotal.path.key), [number("0.0001"), null]);
+  assert.equal(grid.supports(1, 0, 0), false);
+  assert.equal(grid.supports(1, 1, 1), true);
 });

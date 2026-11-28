@@ -665,8 +665,22 @@ select:disabled,
   margin-top: 0.5rem;
 }
 
+.result-layout fieldset {
+  align-items: start;
+}
+
+.result-layout legend {
+  margin-bottom: 0.25rem;
+  font-weight: 600;
+}
+
+.result-level {
+  min-width: 10rem;
+}
+
 .table-scroll {
   max-width: 100%;
+  max-height: min(65vh, 38rem);
   margin-top: 0.75rem;
   overflow: auto;
   border: 1px solid #ccd9e0;
@@ -688,6 +702,13 @@ select:disabled,
 }
 
 .table-scroll thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 3;
+  background: #eaf1f5;
+}
+
+.table-scroll thead th {
   background: #eaf1f5;
 }
 
@@ -696,17 +717,70 @@ select:disabled,
   border-block-end: 0;
 }
 
-.table-scroll th[scope="row"]:not(.measure-row-label),
-.table-scroll th[scope="rowgroup"],
-.table-scroll .axis-corner {
+.table-scroll .pivot-row-label {
   position: sticky;
   inset-inline-start: 0;
+  z-index: 1;
+  min-width: 9rem;
+  max-width: 23rem;
+  padding-inline-start: calc(0.8rem + 1.15rem * var(--pivot-indent, 0));
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: #f4f7f9;
+}
+
+.table-scroll .measure-row-label,
+.table-scroll .measure-heading {
+  position: sticky;
+  inset-inline-start: var(--row-header-width, 0px);
+  z-index: 1;
   text-align: start;
   background: #f4f7f9;
 }
 
-.table-scroll .measure-row-label {
+.table-scroll thead .axis-corner,
+.table-scroll thead .measure-heading {
+  z-index: 2;
+  background: #e2ebf1;
+}
+
+.table-scroll tbody[data-row-kind="subtotal"],
+.table-scroll tbody[data-row-kind="group"],
+.table-scroll tbody[data-row-kind="collapsed"],
+.table-scroll thead .pivot-total-column {
+  background: #eef4f7;
+}
+
+.table-scroll tbody[data-row-kind="total"] {
+  background: #eaf1f5;
+  font-weight: 600;
+}
+
+.pivot-toggle {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: start;
+  gap: 0.35rem;
+  padding: 0.15rem 0.2rem;
+  background: transparent;
+  border: 0;
+  color: #065b79;
+  font: inherit;
   text-align: start;
+  white-space: inherit;
+  cursor: pointer;
+}
+
+.pivot-toggle:hover {
+  background: #dae8ee;
+}
+
+.subtotal-label {
+  display: inline-block;
+  margin-inline-start: 0.4rem;
+  color: #475b6e;
+  font-weight: 500;
 }
 
 .column-axis,
@@ -726,9 +800,9 @@ select:disabled,
   vertical-align: top;
 }
 
-.tuple-divider,
 .missing-cell,
-.null-value {
+.null-value,
+.unsupported-cell {
   color: #475b6e;
 }
 
@@ -737,7 +811,8 @@ select:disabled,
   font-variant-numeric: tabular-nums;
 }
 
-.missing-cell {
+.missing-cell,
+.unsupported-cell {
   text-align: center;
 }
 
