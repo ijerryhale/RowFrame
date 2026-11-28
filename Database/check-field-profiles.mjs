@@ -149,6 +149,20 @@ try {
     hiddenIds.map((id) => [id, shared]));
   assert.equal(narrowed.result.totals.at(-1).values[0].value, "2");
 
+  const idsThrough = (upper) => [{ fieldId: "event-id", operator: "between",
+    lower: { type: "integer", value: "10001" }, upper: { type: "integer", value: upper } }];
+  const flatFifty = await result(broad, { ...pivot, filters: idsThrough("10050") });
+  assert.equal(flatFifty.status, "completed");
+  assert.equal(flatFifty.result.columns.length, 50);
+  const nested = { ...pivot, columns: ["event-type", "event-id"] };
+  const nestedFortyNine = await result(broad, { ...nested, filters: idsThrough("10049") });
+  assert.equal(nestedFortyNine.status, "completed");
+  assert.equal(nestedFortyNine.result.hierarchy.columnPaths.length, 99);
+  const nestedFifty = await result(broad, { ...nested, filters: idsThrough("10050") });
+  assert.equal(nestedFifty.status, "failed");
+  assert.equal(nestedFifty.error.code, "result_too_large");
+  assert.equal(nestedFifty.result, undefined);
+
   replacePolicy(JSON.stringify({ fixture: { "fixture-analyst": [east] } }));
   await json(await broad.post(memberPath, { ...search, cursor: first.nextCursor }), 400, "invalid_member_search");
   replacePolicy(originalPolicy);

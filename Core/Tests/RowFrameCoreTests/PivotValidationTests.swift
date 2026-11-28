@@ -2,6 +2,22 @@ import RowFrameCore
 import Testing
 
 struct PivotValidationTests {
+    @Test func nestedGroupingsRequireTheApplicableRollups() {
+        let expected: [[Set<MeasureRollup>]] = [
+            [[.grandTotal], [.rowTotal, .columnTotal], [.columnTotal]],
+            [[.rowTotal, .columnTotal], [.rowTotal, .columnTotal], [.columnTotal]],
+            [[.rowTotal], [.rowTotal], []],
+        ]
+        for row in 0...2 {
+            for column in 0...2 {
+                #expect(MeasureRollup.required(rowLevel: row, columnLevel: column, rowDepth: 2, columnDepth: 2) == expected[row][column])
+            }
+        }
+        #expect(MeasureRollup.required(rowLevel: 0, columnLevel: 0, rowDepth: 0, columnDepth: 0).isEmpty)
+        #expect(MeasureRollup.required(rowLevel: 1, columnLevel: 0, rowDepth: 2, columnDepth: 0) == [.columnTotal])
+        #expect(MeasureRollup.required(rowLevel: 0, columnLevel: 1, rowDepth: 0, columnDepth: 2) == [.rowTotal])
+    }
+
     private let datasetID = DatasetID("order-lines")
     private let region = FieldID("region")
     private let channel = FieldID("channel")

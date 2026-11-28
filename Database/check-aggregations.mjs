@@ -4,6 +4,7 @@ import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { app, FixtureBrowser, signIn } from "../Identity/fixture-browser.mjs";
+import { compareHierarchy } from "./check-pivot-hierarchy.mjs";
 
 const adminCnf = process.env.ROWFRAME_MYSQL_TEST_ADMIN_CNF;
 const profileDir = process.env.ROWFRAME_MYSQL_PROFILE_DIR;
@@ -107,6 +108,29 @@ const readingSQL = ["SUM(line_amount)", "MIN(line_amount)", "MAX(line_amount)", 
   "COUNT(*)", "COUNT(DISTINCT customer_id)", "MIN(units)", "MAX(units)", "AVG(units)", "AVG(wide_value)"];
 const fixture = "rowframe_metrics.samples";
 
+async function checkHierarchyBudgets(analyst) {
+  const source = `source.${encode("rowframe_metrics")}.${encode("hierarchy_budget")}`;
+  const columns = [field("column_parent"), field("column_leaf")];
+  const rows = [field("row_parent"), field("row_leaf")];
+  const sample = (value) => [{ fieldId: field("sample_case"), operator: "equals", value: { type: "integer", value } }];
+  const sparse = await run(analyst, pivot(source, rows, columns, ["row-count"], sample("1")));
+  assert.equal(sparse.cells.length, 36);
+  assert.equal(sparse.hierarchy.rowPaths.length, 73);
+  assert.equal(sparse.hierarchy.columnPaths.length, 73);
+  assert.equal(sparse.cells.length + sparse.totals.length + sparse.hierarchy.subtotals.length, 289);
+  const logical = await query(analyst, pivot(source, rows, columns, ["row-count", measure("sum", "row_leaf")], sample("1")));
+  assert.equal(logical.error?.code, "result_too_large", JSON.stringify(logical));
+  assert.equal(logical.result, undefined);
+
+  const flat = await run(analyst, pivot(source, rows.slice(1), columns.slice(1), ["row-count"], sample("2")));
+  assert.equal(flat.cells.length + flat.totals.length, 441);
+  assert.equal(flat.hierarchy, undefined);
+  const groups = await query(analyst, pivot(source, rows, columns, ["row-count"], sample("2")));
+  assert.equal(groups.error?.code, "result_too_large", JSON.stringify(groups));
+  assert.equal(groups.result, undefined);
+  console.log("Verified nested groups and logical cells count against their existing result limits.");
+}
+
 async function checkWeightedRatios(analyst, operator) {
   const source = `source.${encode("rowframe_metrics")}.${encode("ratio_samples")}`;
   const curated = source.replace(/^source\./, "curated.");
@@ -121,8 +145,9 @@ async function checkWeightedRatios(analyst, operator) {
   const conversion = ratio("conversion", "activations", "visits", "percentage", 4);
   const precision = ratio("precise", "precision_top", "precision_bottom", "rate", 30);
   const rounded = ratio("whole", "precision_top", "precision_bottom", "rate", 0);
+  const distinct = { measureId: measure("distinctCount", "channel"), label: "Channels", unit: "channels" };
   const definition = { label: "Activation ratios", grain: "One row per sample", fields: [], inputs: [],
-    measures: [conversion, precision, rounded, { measureId: "row-count", label: "Rows", unit: "rows" }] };
+    measures: [conversion, precision, rounded, { measureId: "row-count", label: "Rows", unit: "rows" }, distinct] };
   for (const denominator of ["wide_value", "region"]) {
     const invalid = ratio("invalid", "activations", denominator, "percentage", 4);
     await json(await operator.put(publication, { definition: { ...definition, measures: [invalid] } }),
@@ -159,6 +184,23 @@ async function checkWeightedRatios(analyst, operator) {
   assert.equal(detail("South", "Retail"), null);
   assert.equal(runResult.totals.at(-1).values[0].value, "0.1111");
 
+  const nestedPivot = pivot(curated, [field("region"), field("id")], [field("channel"), field("visits")],
+    [conversion.measureId, distinct.measureId, "row-count"], [{ fieldId: field("id"), operator: "lessThan",
+      value: { type: "integer", value: "9" } }]);
+  const nested = await run(analyst, nestedPivot);
+  compareHierarchy(nested, {
+    rows: ["BINARY region", "id"], columns: ["BINARY channel", "visits"],
+    measures: [sqlRatio, "COUNT(DISTINCT BINARY channel)", "COUNT(*)"], source: "rowframe_metrics.ratio_samples WHERE id < 9",
+    sql: (statement) => sql(statement).map(([line]) => line),
+  });
+  const north = nested.hierarchy.rowPaths.find(({ level, members }) => level === 1 && members[0].label === "North");
+  const northSort = nested.hierarchy.subtotals.find(({ rowKey, columnLevel }) => rowKey === north.key && columnLevel === 0);
+  assert.deepEqual(northSort.values.map(({ value }) => value), ["0.1087", "2", "4"]);
+  assert.deepEqual(nested.hierarchy.measureRollups, Array.from({ length: 3 }, () => ["rowTotal", "columnTotal", "grandTotal"]));
+  const transposed = await run(analyst, { ...nestedPivot, rows: nestedPivot.columns, columns: nestedPivot.rows });
+  assert.deepEqual(transposed.hierarchy.columnPaths.map(({ key }) => key).sort(), nested.hierarchy.rowPaths.map(({ key }) => key).sort());
+  assert.deepEqual(transposed.hierarchy.rowPaths.map(({ key }) => key).sort(), nested.hierarchy.columnPaths.map(({ key }) => key).sort());
+
   const byID = (id) => [{ fieldId: field("id"), operator: "equals", value: { type: "integer", value: id } }];
   const wide = await run(analyst, pivot(curated, [], [], [precision.measureId], byID("1")));
   assert.equal(wide.measures[0].format, "rate");
@@ -167,6 +209,14 @@ async function checkWeightedRatios(analyst, operator) {
   assert.equal(nearHalf.cells[0].values[0].value, "0");
   const empty = await run(analyst, pivot(curated, [], [], [conversion.measureId, "row-count"], byID("999")));
   assert.deepEqual(empty.cells[0].values, [null, { type: "integer", value: "0" }]);
+  const emptyNested = await run(analyst, { ...nestedPivot, filters: byID("999") });
+  compareHierarchy(emptyNested, {
+    rows: ["BINARY region", "id"], columns: ["BINARY channel", "visits"],
+    measures: [sqlRatio, "COUNT(DISTINCT BINARY channel)", "COUNT(*)"], source: "rowframe_metrics.ratio_samples WHERE id = 999",
+    sql: (statement) => sql(statement).map(([line]) => line),
+  });
+  assert.deepEqual(emptyNested.hierarchy.rowPaths.map(({ level }) => level), [0]);
+  assert.deepEqual(emptyNested.hierarchy.columnPaths.map(({ level }) => level), [0]);
 
   sql("REVOKE SELECT ON rowframe_metrics.ratio_samples FROM 'rowframe_query'@'127.0.0.1'; " +
     "GRANT SELECT (id, region, channel, activations, precision_top, precision_bottom) ON rowframe_metrics.ratio_samples " +
@@ -190,6 +240,7 @@ try {
   const restricted = await session("fixture-restricted");
   const { profile } = await json(await operator.get(connection), 200);
   await json(await operator.put(connection, { ...profile, allowedSchemas: ["rowframe_metrics"] }), 200);
+  await checkHierarchyBudgets(analyst);
 
   const fixturePivot = pivot("order-lines", ["region"], ["channel"], lineMetrics);
   const lineResult = await run(analyst, fixturePivot);

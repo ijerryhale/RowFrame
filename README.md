@@ -483,7 +483,7 @@ session that started the query and its current effective permissions.
 
 The service accepts up to eight concurrent database reads, 500 result groups,
 100 paths per axis, and 10,000 logical measure cells per pivot, including
-totals. It returns up to 100 members per page. The database applies a
+subtotals and totals. It returns up to 100 members per page. The database applies a
 two-second statement limit and a two-second metadata-lock wait limit. Result
 cells contain exact strings for amounts and counts. Member search matches
 literal substrings of IDs and labels within the permitted rows. Use the next
@@ -495,7 +495,13 @@ axis was rolled up. Row totals and column totals refer to existing axis
 indexes. A single-axis pivot already represents that axis's detail totals
 in `cells`. A pivot with both axes empty returns its grand total as the
 detail cell. Over an empty scope the SQL sum is null and row count is zero.
-Detail and totals use one MySQL statement over the same filtered row set.
+When an axis has multiple fields, `hierarchy` describes the stable keys and
+members for both axes' paths, including level-zero empty paths. Its sparse
+`subtotals` hold groups that use one or more nonempty proper prefixes. The
+aggregate at level zero on the opposite axis provides the value for measure
+sorting. Use `measureRollups` to distinguish unsupported aggregations from
+null aggregate values. Detail, subtotals, and totals use one MySQL statement
+over the same authorized, filtered row set.
 
 Cancellation marks the API result cancelled immediately. A second connection
 using the same query account sends `KILL QUERY` for the dedicated work

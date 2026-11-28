@@ -50,6 +50,7 @@ enum MySQLPivotSQL {
         var idAlias: String { "dimension_\(index)_id" }
         var labelAlias: String { "dimension_\(index)_label" }
         var selection: String { "\(idColumn) AS \(idAlias), \(labelColumn) AS \(labelAlias)" }
+        var groupedSelection: String { "\(idColumn) AS \(idAlias), MIN(\(labelColumn)) AS \(labelAlias)" }
         var rolledUp: String { "NULL AS \(idAlias), NULL AS \(labelAlias)" }
 
         func member(in row: MySQLRow) throws -> PivotResult.Member {
@@ -275,9 +276,54 @@ enum MySQLPivotSQL {
 }
 
 struct MySQLPivotPlan: Sendable {
+    private struct Path {
+        let key: String
+        let members: [PivotResult.Member]
+
+        var level: Int { members.count }
+
+        static let root = Self(key: DiscoveredDatasetID.encode("[]"), members: [])
+
+        init(members: [PivotResult.Member], encoder: JSONEncoder) throws {
+            let identifiers = members.map { [$0.fieldId, $0.memberId] }
+            let encoded = try encoder.encode(identifiers)
+            self.init(key: DiscoveredDatasetID.encode(String(decoding: encoded, as: UTF8.self)), members: members)
+        }
+
+        private init(key: String, members: [PivotResult.Member]) {
+            self.key = key
+            self.members = members
+        }
+    }
+
+    private struct AxisPaths {
+        let all: [Path]
+        let detail: [Path]
+        let indices: [String: Int]
+
+        init(all: [Path], detail: [Path]) {
+            self.all = Self.unique([.root] + all)
+            self.detail = Self.unique(detail)
+            indices = Dictionary(uniqueKeysWithValues: self.detail.enumerated().map { ($0.element.key, $0.offset) })
+        }
+
+        var hierarchy: [PivotResult.Hierarchy.Path] {
+            all.map { .init(key: $0.key, level: $0.level, members: $0.members, detailIndex: indices[$0.key]) }
+        }
+
+        private static func unique(_ paths: [Path]) -> [Path] {
+            let byKey = Dictionary(paths.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+            return byKey.values.sorted { left, right in
+                if axisLess(left.members, right.members) { return true }
+                if axisLess(right.members, left.members) { return false }
+                return left.key < right.key
+            }
+        }
+    }
+
     private struct Group {
-        let row: [PivotResult.Member]
-        let column: [PivotResult.Member]
+        let row: Path
+        let column: Path
         let values: [PivotResult.Value?]
     }
 
@@ -342,14 +388,19 @@ struct MySQLPivotPlan: Sendable {
         try definition.validate(against: catalog)
         permissions = dataset.permissions
         let fields = dataset.published.fields
+        let rowCount = definition.rows.count
+        let columnCount = definition.columns.count
+        // Each grouping consumes at least one group on a nonempty scope.
+        guard rowCount < MySQLPivotSQL.maxAxisPaths, columnCount < MySQLPivotSQL.maxAxisPaths,
+              (rowCount + 1) * (columnCount + 1) <= MySQLPivotSQL.maxGroups else {
+            throw MySQLReadFailure.resultTooLarge
+        }
         let grouped = try (definition.rows + definition.columns).enumerated().map { index, field in
             guard let dimension = MySQLPivotSQL.Dimension(field: field, binding: fields[field], index: index) else {
                 throw MySQLReadFailure.invalidPlan
             }
             return dimension
         }
-        let rowCount = definition.rows.count
-        let columnCount = definition.columns.count
         rows = Array(grouped.prefix(rowCount))
         columns = Array(grouped.dropFirst(rowCount))
 
@@ -418,27 +469,33 @@ struct MySQLPivotPlan: Sendable {
         joined = source
         let joinProjection = source.hasJoins ? [source.validationColumn] : []
 
-        var levels: [(Int, Int, MeasureRollup?)] = [(rowCount, columnCount, nil)]
-        if rowCount > 0 && columnCount > 0 {
-            levels += [(rowCount, 0, .rowTotal), (0, columnCount, .columnTotal)]
+        let levels = (0...rowCount).reversed().flatMap { rowLevel in
+            (0...columnCount).reversed().map { columnLevel in (rowLevel, columnLevel) }
         }
-        if !grouped.isEmpty { levels.append((0, 0, .grandTotal)) }
         let branches = levels.enumerated().map { index, level in
-            let (rowLevel, columnLevel, rollup) = level
-            let included = grouped.filter { $0.index < rowLevel || (rowCount..<rowCount + columnLevel).contains($0.index) }
-            let groupColumns = included.flatMap { [$0.idColumn, $0.labelColumn] }
+            let (rowLevel, columnLevel) = level
+            let required = MeasureRollup.required(rowLevel: rowLevel, columnLevel: columnLevel,
+                                                  rowDepth: rowCount, columnDepth: columnCount)
+            let allowed = measures.map { $0.validRollups.isSuperset(of: required) }
+            let included = Array(grouped.prefix(rowLevel)) + grouped.dropFirst(rowCount).prefix(columnLevel)
+            let groupColumns = included.map(\.idColumn)
             let dimensions = grouped.map { dimension in
-                included.contains(where: { $0.index == dimension.index }) ? dimension.selection : dimension.rolledUp
+                included.contains(where: { $0.index == dimension.index }) ? dimension.groupedSelection : dimension.rolledUp
             }
             let values = expressions.enumerated().flatMap { position, measuresSQL in
-                let allowed = rollup.map { measures[position].validRollups.contains($0) } ?? true
                 return measuresSQL.enumerated().map { component, expression in
-                    "\(allowed ? expression : "NULL") AS metric_\(position)_\(component)"
+                    "\(allowed[position] ? expression : "NULL") AS metric_\(position)_\(component)"
                 }
             }
             let projection = ["\(rowLevel) AS row_level", "\(columnLevel) AS column_level"] + dimensions + values + currency.projection + joinProjection
             let select = index == 0 ? MySQLPivotSQL.select : "SELECT"
-            let grouping = groupColumns.isEmpty ? "" : " GROUP BY " + groupColumns.joined(separator: ", ")
+            let grouping: String
+            if !groupColumns.isEmpty {
+                grouping = " GROUP BY " + groupColumns.joined(separator: ", ")
+            } else {
+                // An unsupported grand total still returns a single aggregate group.
+                grouping = allowed.contains(true) ? "" : " HAVING COUNT(*) >= 0"
+            }
             return "\(select) \(projection.joined(separator: ", ")) FROM scoped_rows\(currency.whereClause)\(grouping)"
         }
         let selectedColumns = readColumns.isEmpty ? "1 AS scope_marker"
@@ -464,13 +521,15 @@ struct MySQLPivotPlan: Sendable {
         }
         var details: [Group] = []
         var rollups: [Group] = []
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
         for row in groups {
-            guard let rowLevel = row.column("row_level")?.int, rowLevel == 0 || rowLevel == rows.count,
-                  let columnLevel = row.column("column_level")?.int, columnLevel == 0 || columnLevel == columns.count else {
+            guard let rowLevel = row.column("row_level")?.int, (0...rows.count).contains(rowLevel),
+                  let columnLevel = row.column("column_level")?.int, (0...columns.count).contains(columnLevel) else {
                 throw MySQLReadFailure.invalidPlan
             }
-            let rowKey = try rows.prefix(rowLevel).map { try $0.member(in: row) }
-            let columnKey = try columns.prefix(columnLevel).map { try $0.member(in: row) }
+            let rowPath: Path = rowLevel == 0 ? .root : try Path(members: rows.prefix(rowLevel).map { try $0.member(in: row) }, encoder: encoder)
+            let columnPath: Path = columnLevel == 0 ? .root : try Path(members: columns.prefix(columnLevel).map { try $0.member(in: row) }, encoder: encoder)
             let values: [PivotResult.Value?] = try metrics.enumerated().map { index, metric in
                 let name = "metric_\(index)_0"
                 guard let field = row.column(name) else { throw MySQLReadFailure.invalidPlan }
@@ -496,44 +555,52 @@ struct MySQLPivotPlan: Sendable {
                     return try .init(type: .decimal, value: row.exactDecimal(name))
                 }
             }
-            let group = Group(row: rowKey, column: columnKey, values: values)
+            let group = Group(row: rowPath, column: columnPath, values: values)
             if rowLevel == rows.count && columnLevel == columns.count { details.append(group) }
             else { rollups.append(group) }
         }
-        let rowKeys = Set(details.map(\.row)).sorted(by: Self.axisLess)
-        let columnKeys = Set(details.map(\.column)).sorted(by: Self.axisLess)
-        let rowPaths = rows.isEmpty ? 1 : rowKeys.count + 1
-        let columnPaths = columns.isEmpty ? 1 : columnKeys.count + 1
-        guard rowPaths <= MySQLPivotSQL.maxAxisPaths, columnPaths <= MySQLPivotSQL.maxAxisPaths,
-              rowPaths * columnPaths * metrics.count <= MySQLPivotSQL.maxLogicalCells else {
+        let rowPaths = AxisPaths(all: details.map(\.row) + rollups.map(\.row), detail: details.map(\.row))
+        let columnPaths = AxisPaths(all: details.map(\.column) + rollups.map(\.column), detail: details.map(\.column))
+        guard rowPaths.all.count <= MySQLPivotSQL.maxAxisPaths, columnPaths.all.count <= MySQLPivotSQL.maxAxisPaths,
+              rowPaths.all.count * columnPaths.all.count * metrics.count <= MySQLPivotSQL.maxLogicalCells else {
             throw MySQLReadFailure.resultTooLarge
         }
-        let rowIndices = Dictionary(uniqueKeysWithValues: rowKeys.enumerated().map { ($0.element, $0.offset) })
-        let columnIndices = Dictionary(uniqueKeysWithValues: columnKeys.enumerated().map { ($0.element, $0.offset) })
         let positioned = try details.map { cell in
-            guard let row = rowIndices[cell.row], let column = columnIndices[cell.column] else {
+            guard let row = rowPaths.indices[cell.row.key], let column = columnPaths.indices[cell.column.key] else {
                 throw MySQLReadFailure.invalidPlan
             }
             return PivotResult.Cell(row: row, column: column, values: cell.values)
         }.sorted { ($0.row, $0.column) < ($1.row, $1.column) }
-        let totals = try rollups.map { group -> PivotResult.Total in
-            let row: Int? = group.row.isEmpty ? nil : rowIndices[group.row]
-            let column: Int? = group.column.isEmpty ? nil : columnIndices[group.column]
-            guard group.row.isEmpty || row != nil, group.column.isEmpty || column != nil else {
-                throw MySQLReadFailure.invalidPlan
+        var totals: [PivotResult.Total] = []
+        var subtotals: [PivotResult.Hierarchy.Subtotal] = []
+        for group in rollups {
+            let rowLevel = group.row.level
+            let columnLevel = group.column.level
+            if (rowLevel == 0 || rowLevel == rows.count) && (columnLevel == 0 || columnLevel == columns.count) {
+                let row: Int? = rowLevel == 0 ? nil : rowPaths.indices[group.row.key]
+                let column: Int? = columnLevel == 0 ? nil : columnPaths.indices[group.column.key]
+                guard rowLevel == 0 || row != nil, columnLevel == 0 || column != nil else { throw MySQLReadFailure.invalidPlan }
+                totals.append(.init(rowLevel: rowLevel, columnLevel: columnLevel, row: row, column: column, values: group.values))
+            } else {
+                subtotals.append(.init(rowKey: group.row.key, columnKey: group.column.key,
+                                       rowLevel: rowLevel, columnLevel: columnLevel, values: group.values))
             }
-            return PivotResult.Total(rowLevel: group.row.count, columnLevel: group.column.count,
-                                     row: row, column: column, values: group.values)
         }
         func order(_ total: PivotResult.Total) -> (Int, Int, Int, Int) {
             (-total.rowLevel, -total.columnLevel, total.row ?? -1, total.column ?? -1)
         }
+        let hierarchy: PivotResult.Hierarchy? = rows.count > 1 || columns.count > 1
+            ? .init(rowPaths: rowPaths.hierarchy, columnPaths: columnPaths.hierarchy, subtotals: subtotals.sorted {
+                (-$0.rowLevel, -$0.columnLevel, $0.rowKey, $0.columnKey) < (-$1.rowLevel, -$1.columnLevel, $1.rowKey, $1.columnKey)
+            }, measureRollups: measureDefinitions.map { measure in MeasureRollup.allCases.filter(measure.validRollups.contains) })
+            : nil
         return PivotResult(
-            rows: rowKeys.map(PivotResult.Axis.init),
-            columns: columnKeys.map(PivotResult.Axis.init),
+            rows: rowPaths.detail.map { .init(members: $0.members) },
+            columns: columnPaths.detail.map { .init(members: $0.members) },
             measures: resultMetrics,
             cells: positioned,
-            totals: totals.sorted { order($0) < order($1) }
+            totals: totals.sorted { order($0) < order($1) },
+            hierarchy: hierarchy
         )
     }
 

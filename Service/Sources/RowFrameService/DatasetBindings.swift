@@ -134,6 +134,8 @@ struct DatasetBinding: Sendable {
     private static let channel = FieldID("channel")
     private static let amount = FieldID("line-amount")
     private static let eventType = FieldID("event-type")
+    private static let eventID = FieldID("event-id")
+    private static let regionName = FieldID("region-name")
     private static let regionInput = InputID("selected-region")
     static let rollups = Set(MeasureRollup.allCases)
     static let rowCount = MeasureDefinition(
@@ -176,19 +178,23 @@ struct DatasetBinding: Sendable {
             fields: [
                 .init(id: region, label: "Region", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
                 .init(id: eventType, label: "Event type", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
+                .init(id: eventID, label: "Event ID", valueType: .integer, allowedPlacements: [.rows, .columns, .filters]),
+                .init(id: regionName, label: "Region name", valueType: .text, allowedPlacements: [.rows, .columns, .filters]),
             ],
             measures: [rowCount],
             inputs: [.init(id: regionInput, label: "Region", valueType: .member, isRequired: true, kind: .members)]
         ),
-        revision: "1", viewName: "approved_order_events",
+        revision: "2", viewName: "approved_order_events",
         fields: [
             region: .unsignedMember(id: "territory_id", label: "territory_name"),
             eventType: .unsignedMember(id: "event_type_id", label: "event_type_name"),
+            eventID: .integer(column: "event_id", unsigned: true),
+            regionName: .text(column: "territory_name"),
         ],
         inputs: [regionInput: .member(region, approvedIDs: FixtureRowPolicy.fixtureRegions)],
         rowPolicy: .regions(region),
-        fieldGrants: [.administrator: [region, eventType], .broadAnalyst: [region, eventType],
-                      .restrictedAnalyst: [region, eventType]]
+        fieldGrants: [.administrator: [region, eventType, eventID, regionName], .broadAnalyst: [region, eventType, eventID, regionName],
+                      .restrictedAnalyst: [region, eventType, eventID, regionName]]
     )
 
     static func numericMeasure(

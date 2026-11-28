@@ -220,8 +220,17 @@ public enum MeasureCurrency: Equatable, Sendable {
     }
 }
 
-public enum MeasureRollup: String, CaseIterable, Sendable {
+public enum MeasureRollup: String, CaseIterable, Codable, Sendable {
     case rowTotal, columnTotal, grandTotal
+
+    public static func required(rowLevel: Int, columnLevel: Int, rowDepth: Int, columnDepth: Int) -> Set<Self> {
+        if rowLevel == rowDepth && columnLevel == columnDepth { return [] }
+        if rowLevel == 0 && columnLevel == 0 { return [.grandTotal] }
+        var rollups: Set<Self> = []
+        if columnLevel < columnDepth { rollups.insert(.rowTotal) }
+        if rowLevel < rowDepth { rollups.insert(.columnTotal) }
+        return rollups
+    }
 }
 
 public struct MeasureDefinition: Sendable {

@@ -717,6 +717,40 @@ paths:
                         - { rowLevel: 0, columnLevel: 1, column: 0, values: [{ type: decimal, value: '0.30' }, { type: integer, value: '2' }] }
                         - { rowLevel: 0, columnLevel: 1, column: 1, values: [null, { type: integer, value: '1' }] }
                         - { rowLevel: 0, columnLevel: 0, values: [{ type: decimal, value: '0.30' }, { type: integer, value: '3' }] }
+                nested:
+                  value:
+                    queryId: query-3
+                    status: completed
+                    result:
+                      rows:
+                        - members:
+                            - { fieldId: region, memberId: west, label: West }
+                            - { fieldId: city, memberId: null, label: 'NULL' }
+                      columns:
+                        - members: [{ fieldId: state, memberId: open, label: Open }]
+                      measures: [{ id: row-count, label: Row count, valueType: integer, format: integer }]
+                      cells: [{ row: 0, column: 0, values: [{ type: integer, value: '2' }] }]
+                      totals:
+                        - { rowLevel: 2, columnLevel: 0, row: 0, values: [{ type: integer, value: '2' }] }
+                        - { rowLevel: 0, columnLevel: 1, column: 0, values: [{ type: integer, value: '2' }] }
+                        - { rowLevel: 0, columnLevel: 0, values: [{ type: integer, value: '2' }] }
+                      hierarchy:
+                        rowPaths:
+                          - { key: W10, level: 0, members: [] }
+                          - { key: W1sicmVnaW9uIiwid2VzdCJdXQ, level: 1, members: [{ fieldId: region, memberId: west, label: West }] }
+                          - key: W1sicmVnaW9uIiwid2VzdCJdLFsiY2l0eSIsbnVsbF1d
+                            level: 2
+                            detailIndex: 0
+                            members:
+                              - { fieldId: region, memberId: west, label: West }
+                              - { fieldId: city, memberId: null, label: 'NULL' }
+                        columnPaths:
+                          - { key: W10, level: 0, members: [] }
+                          - { key: W1sic3RhdGUiLCJvcGVuIl1d, level: 1, detailIndex: 0, members: [{ fieldId: state, memberId: open, label: Open }] }
+                        subtotals:
+                          - { rowKey: W1sicmVnaW9uIiwid2VzdCJdXQ, columnKey: W1sic3RhdGUiLCJvcGVuIl1d, rowLevel: 1, columnLevel: 1, values: [{ type: integer, value: '2' }] }
+                          - { rowKey: W1sicmVnaW9uIiwid2VzdCJdXQ, columnKey: W10, rowLevel: 1, columnLevel: 0, values: [{ type: integer, value: '2' }] }
+                        measureRollups: [[rowTotal, columnTotal, grandTotal]]
         '401': { $ref: '#/components/responses/AuthenticationRequired' }
         '403': { $ref: '#/components/responses/DatasetAccessDenied' }
         '404': { $ref: '#/components/responses/Error' }
@@ -1677,7 +1711,7 @@ components:
       type: string
       pattern: '^[A-Z]{3}$'
     MeasureRollups:
-      description: Totals this measure can return. A row total collapses columns and a column total collapses rows.
+      description: A row total reduces the column grouping level and a column total reduces the row grouping level. A subtotal reducing both axes requires both permissions. The grand total has its own permission.
       type: array
       uniqueItems: true
       items: { type: string, enum: [rowTotal, columnTotal, grandTotal] }
@@ -1986,7 +2020,7 @@ components:
         column: { type: integer, minimum: 0, description: Index into columns for a grouped column axis. Omitted at level zero. }
         values: { $ref: '#/components/schemas/PivotValues' }
     PivotValues:
-      description: One value per measure in measures order, matching its valueType or null for a SQL NULL.
+      description: One value per measure in measures order, matching its valueType or null for a null aggregate or an unsupported rollup.
       type: array
       minItems: 1
       items:
@@ -1994,6 +2028,48 @@ components:
           - { $ref: '#/components/schemas/DecimalValue' }
           - { $ref: '#/components/schemas/IntegerValue' }
           - { type: 'null' }
+    AxisPathKey:
+      type: string
+      pattern: '^[A-Za-z0-9_-]+$'
+      description: Opaque stable key for the ordered field and member IDs in the path. Labels and detail indexes can change without changing the key.
+    PivotAxisPath:
+      type: object
+      additionalProperties: false
+      required: [key, level, members]
+      properties:
+        key: { $ref: '#/components/schemas/AxisPathKey' }
+        level: { type: integer, minimum: 0, description: Prefix length. Zero is the empty path for the entire axis. }
+        members: { type: array, items: { $ref: '#/components/schemas/AxisMember' } }
+        detailIndex: { type: integer, minimum: 0, description: Index into the corresponding legacy axis array when this path is a detail tuple. }
+    PivotSubtotal:
+      type: object
+      additionalProperties: false
+      required: [rowKey, columnKey, rowLevel, columnLevel, values]
+      properties:
+        rowKey: { $ref: '#/components/schemas/AxisPathKey' }
+        columnKey: { $ref: '#/components/schemas/AxisPathKey' }
+        rowLevel: { type: integer, minimum: 0, description: Length of the row prefix. }
+        columnLevel: { type: integer, minimum: 0, description: Length of the column prefix. }
+        values: { $ref: '#/components/schemas/PivotValues' }
+    PivotHierarchy:
+      type: object
+      additionalProperties: false
+      description: Returned when either axis has more than one field. Paths include the empty path, detail tuples, and observed prefixes.
+      required: [rowPaths, columnPaths, subtotals, measureRollups]
+      properties:
+        rowPaths: { type: array, items: { $ref: '#/components/schemas/PivotAxisPath' } }
+        columnPaths: { type: array, items: { $ref: '#/components/schemas/PivotAxisPath' } }
+        subtotals:
+          description: >-
+            Sparse groups with at least one nonempty proper prefix. Detail and full axis totals are in cells and totals.
+            To sort a path by a measure, use its aggregate at grouping level zero on the opposite axis. If the opposite
+            axis has no fields, a detail path's aggregate is already in cells.
+          type: array
+          items: { $ref: '#/components/schemas/PivotSubtotal' }
+        measureRollups:
+          description: Supported rollups for each measure in measure order.
+          type: array
+          items: { $ref: '#/components/schemas/MeasureRollups' }
     PivotResult:
       type: object
       additionalProperties: false
@@ -2016,6 +2092,7 @@ components:
             by a detail cell is omitted from this array. With two axes, (0, 0) is the grand total.
           type: array
           items: { $ref: '#/components/schemas/PivotTotal' }
+        hierarchy: { $ref: '#/components/schemas/PivotHierarchy' }
     ReportDisplay:
       type: object
       additionalProperties: false

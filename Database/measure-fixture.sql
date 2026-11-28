@@ -63,3 +63,22 @@ INSERT INTO rowframe_metrics.ratio_samples VALUES
     (9, 'East',  'Direct',     1,  32, NULL, NULL);
 
 GRANT SELECT ON rowframe_metrics.ratio_samples TO 'rowframe_query'@'127.0.0.1';
+
+CREATE TABLE rowframe_metrics.hierarchy_budget (
+    sample_case INT NOT NULL,
+    row_parent INT NOT NULL,
+    row_leaf INT NOT NULL,
+    column_parent INT NOT NULL,
+    column_leaf INT NOT NULL
+) ENGINE = InnoDB;
+
+INSERT INTO rowframe_metrics.hierarchy_budget
+WITH RECURSIVE sample_numbers (n) AS (
+    SELECT 1 UNION ALL SELECT n + 1 FROM sample_numbers WHERE n < 36
+)
+SELECT 1, n, n, n, n FROM sample_numbers
+UNION ALL
+SELECT 2, (r.n - 1) DIV 5, r.n, (c.n - 1) DIV 5, c.n
+FROM sample_numbers r CROSS JOIN sample_numbers c WHERE r.n <= 20 AND c.n <= 20;
+
+GRANT SELECT ON rowframe_metrics.hierarchy_budget TO 'rowframe_query'@'127.0.0.1';

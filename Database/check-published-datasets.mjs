@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { setTimeout as pause } from "node:timers/promises";
 import { app, FixtureBrowser, signIn } from "../Identity/fixture-browser.mjs";
+import { compareHierarchy } from "./check-pivot-hierarchy.mjs";
 
 const admin = process.env.ROWFRAME_MYSQL_TEST_ADMIN_CNF;
 const policyFile = process.env.ROWFRAME_RF12_TEST_POLICY_FILE;
@@ -97,7 +98,9 @@ try {
     const metadata = await json(await caller.get(events), 200);
     assert.equal(metadata.grain, "One row per order event");
     assert.ok(metadata.revision);
-    assert.deepEqual(metadata.fields.map(({ id, format }) => [id, format]), [["region", "member"], ["event-type", "member"]]);
+    assert.deepEqual(metadata.fields.map(({ id, format }) => [id, format]), [
+      ["region", "member"], ["event-type", "member"], ["event-id", "integer"], ["region-name", "text"],
+    ]);
     assert.deepEqual(metadata.measures, [{
       id: "row-count", label: "Row count", aggregation: "rowCount", format: "integer", unit: "rows",
       validRollups: ["rowTotal", "columnTotal", "grandTotal"],
@@ -113,6 +116,27 @@ try {
 
   const multiple = (regions) => [{ inputId: "selected-region", values: regions.map((value) => ({ type: "member", value })) }];
   const scopedEvents = events + "/fields/event-type/members";
+  const pathKeys = (paths) => paths.filter((path) => path.members.some(({ memberId }) => memberId === westA || memberId === westB))
+    .map(({ key }) => key).sort();
+  let broadKeys;
+  for (const [caller, regions] of [[broad, [westA, westB, east]], [restricted, [westA, westB]]]) {
+    const definition = { ...pivot(), rows: ["region-name", "region"], columns: ["event-type", "event-id"], inputs: multiple(regions),
+      filters: [{ fieldId: "event-type", operator: "oneOf", values: ["1", "2"].map((value) => ({ type: "member", value })) }] };
+    const { queryId } = await json(await caller.post(queries, definition), 202);
+    const nested = await result(caller, queryId);
+    compareHierarchy(nested, {
+      rows: ["BINARY territory_name", "territory_id"], columns: ["event_type_id", "event_id"], measures: ["COUNT(*)"],
+      source: `rowframe_fixture.approved_order_events WHERE territory_id IN (${regions.join(", ")}) AND event_type_id IN (1, 2)`,
+      sql: (statement) => sql(statement).map(([line]) => line),
+    });
+    const repeated = nested.hierarchy.rowPaths.filter(({ level, members }) => level === 2 && members[1].label === "West");
+    assert.equal(repeated.length, 2);
+    if (caller === broad) broadKeys = pathKeys(nested.hierarchy.rowPaths);
+    else {
+      assert.deepEqual(pathKeys(nested.hierarchy.rowPaths), broadKeys);
+      assert.ok(!nested.hierarchy.rowPaths.some(({ members }) => members.some(({ memberId }) => memberId === east)));
+    }
+  }
   for (const [caller, regions] of [[broad, [westA, east]], [restricted, [westA, westB]]]) {
     const inputs = multiple(regions);
     const query = { ...pivot(), inputs };

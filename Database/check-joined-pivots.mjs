@@ -4,6 +4,7 @@ import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { app, FixtureBrowser, signIn } from "../Identity/fixture-browser.mjs";
+import { compareHierarchy } from "./check-pivot-hierarchy.mjs";
 
 const workspace = "fixture-test";
 const directory = process.env.ROWFRAME_MYSQL_PROFILE_DIR;
@@ -143,6 +144,21 @@ try {
   const unmatchedRow = scored.result.rows.findIndex(({ members }) => members[0].memberId === "unmatched");
   assert.ok(unmatchedRow >= 0);
   assert.equal(scored.result.totals.find(({ row, columnLevel }) => row === unmatchedRow && columnLevel === 0).values[1].value, "2");
+  const nested = await run(analyst, { ...definition, rows: [customer, field("site_id")], columns: [field("channel"), field("order_id")],
+    filters: [{ fieldId: field("line_id"), operator: "greaterThanOrEqual", value: { type: "integer", value: "2" } }] });
+  compareHierarchy(nested.result, {
+    rows: ["CASE WHEN o.site_id IS NULL THEN 'unmatched' ELSE CONCAT('value.', o.customer_label) END", "l.site_id"],
+    columns: ["BINARY l.channel", "l.order_id"], measures: ["SUM(l.line_amount)", "COUNT(*)"],
+    source: "rowframe_join_base.order_lines l LEFT JOIN rowframe_join_target.orders o " +
+      "ON l.site_id=o.site_id AND l.order_id=o.order_id WHERE l.batch='A' AND l.line_id >= 2",
+    sql: (statement) => sql(statement).split("\n").filter(Boolean),
+  });
+  const nestedPaths = nested.result.hierarchy.rowPaths;
+  const nulledPrefix = nestedPaths.find(({ level, members }) => level === 1 && members[0].memberId === null);
+  const unmatchedPrefix = nestedPaths.find(({ level, members }) => level === 1 && members[0].memberId === "unmatched");
+  const root = nestedPaths.find(({ level }) => level === 0);
+  assert.ok(nulledPrefix && unmatchedPrefix && root);
+  assert.equal(new Set([nulledPrefix.key, unmatchedPrefix.key, root.key]).size, 3);
   const sample = await json(await analyst.write("POST", datasets + "/" + curated + "/field-profile", { fieldIds: [customer], inputs: [batch] }), 200);
   assert.equal(sample.sampleSize, 7);
   assert.equal(sample.fields[0].sampledDistinctCount, 4);

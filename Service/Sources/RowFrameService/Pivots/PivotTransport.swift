@@ -220,12 +220,34 @@ struct PivotResult: Content {
         let column: Int?
         let values: [Value?]
     }
+    struct Hierarchy: Codable, Sendable {
+        struct Path: Codable, Sendable {
+            let key: String
+            let level: Int
+            let members: [Member]
+            let detailIndex: Int?
+        }
+
+        struct Subtotal: Codable, Sendable {
+            let rowKey: String
+            let columnKey: String
+            let rowLevel: Int
+            let columnLevel: Int
+            let values: [Value?]
+        }
+
+        let rowPaths: [Path]
+        let columnPaths: [Path]
+        let subtotals: [Subtotal]
+        let measureRollups: [[MeasureRollup]]
+    }
 
     let rows: [Axis]
     let columns: [Axis]
     let measures: [Measure]
     let cells: [Cell]
     let totals: [Total]
+    let hierarchy: Hierarchy?
 }
 
 struct MemberPage: Content {

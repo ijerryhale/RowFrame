@@ -787,7 +787,7 @@ export interface components {
         /** @description Fractional digits of the returned quotient. Percentage rendering moves the decimal point two places. */
         RatioScale: number;
         CurrencyCode: string;
-        /** @description Totals this measure can return. A row total collapses columns and a column total collapses rows. */
+        /** @description A row total reduces the column grouping level and a column total reduces the row grouping level. A subtotal reducing both axes requires both permissions. The grand total has its own permission. */
         MeasureRollups: ("rowTotal" | "columnTotal" | "grandTotal")[];
         InputDefinition: {
             id: components["schemas"]["Identifier"];
@@ -980,8 +980,36 @@ export interface components {
             column?: number;
             values: components["schemas"]["PivotValues"];
         };
-        /** @description One value per measure in measures order, matching its valueType or null for a SQL NULL. */
+        /** @description One value per measure in measures order, matching its valueType or null for a null aggregate or an unsupported rollup. */
         PivotValues: (components["schemas"]["DecimalValue"] | components["schemas"]["IntegerValue"] | null)[];
+        /** @description Opaque stable key for the ordered field and member IDs in the path. Labels and detail indexes can change without changing the key. */
+        AxisPathKey: string;
+        PivotAxisPath: {
+            key: components["schemas"]["AxisPathKey"];
+            /** @description Prefix length. Zero is the empty path for the entire axis. */
+            level: number;
+            members: components["schemas"]["AxisMember"][];
+            /** @description Index into the corresponding legacy axis array when this path is a detail tuple. */
+            detailIndex?: number;
+        };
+        PivotSubtotal: {
+            rowKey: components["schemas"]["AxisPathKey"];
+            columnKey: components["schemas"]["AxisPathKey"];
+            /** @description Length of the row prefix. */
+            rowLevel: number;
+            /** @description Length of the column prefix. */
+            columnLevel: number;
+            values: components["schemas"]["PivotValues"];
+        };
+        /** @description Returned when either axis has more than one field. Paths include the empty path, detail tuples, and observed prefixes. */
+        PivotHierarchy: {
+            rowPaths: components["schemas"]["PivotAxisPath"][];
+            columnPaths: components["schemas"]["PivotAxisPath"][];
+            /** @description Sparse groups with at least one nonempty proper prefix. Detail and full axis totals are in cells and totals. To sort a path by a measure, use its aggregate at grouping level zero on the opposite axis. If the opposite axis has no fields, a detail path's aggregate is already in cells. */
+            subtotals: components["schemas"]["PivotSubtotal"][];
+            /** @description Supported rollups for each measure in measure order. */
+            measureRollups: components["schemas"]["MeasureRollups"][];
+        };
         PivotResult: {
             rows: components["schemas"]["AxisTuple"][];
             columns: components["schemas"]["AxisTuple"][];
@@ -991,6 +1019,7 @@ export interface components {
             cells: components["schemas"]["PivotCell"][];
             /** @description Additional groups for full row and column paths and the grand total. A grouping already represented by a detail cell is omitted from this array. With two axes, (0, 0) is the grand total. */
             totals?: components["schemas"]["PivotTotal"][];
+            hierarchy?: components["schemas"]["PivotHierarchy"];
         };
         ReportDisplay: {
             /** @enum {string} */
