@@ -199,6 +199,9 @@ struct PivotRoutes: Sendable {
         } catch MySQLReadFailure.sourceChanged {
             try session.requireActive()
             throw WorkspaceDatasets.sourceUnavailable
+        } catch MySQLReadFailure.joinFanOut {
+            try session.requireActive()
+            throw JoinVerification.fanOut
         } catch {
             try session.requireActive()
             throw APIProblem(.serviceUnavailable, code: "query_failed", message: "The database could not complete the member search.")

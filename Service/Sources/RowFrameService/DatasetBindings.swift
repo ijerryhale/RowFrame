@@ -9,25 +9,28 @@ enum MySQLFieldBinding: Sendable {
     case text(column: String)
     case date(column: String)
     case dateBucket(MySQLDateBucket)
+    case joinedDimension(column: String, missing: String)
 
     var valueColumn: String {
         switch self {
         case .unsignedMember(let id, _): id
         case .integer(let column, _), .decimal(let column, _, _), .text(let column), .date(let column): column
         case .dateBucket(let bucket): bucket.sourceColumn
+        case .joinedDimension(let column, _): column
         }
     }
 
     var columns: [String] {
         switch self {
         case .unsignedMember(let id, let label): [id, label]
+        case .joinedDimension(let column, let missing): [column, missing]
         default: [valueColumn]
         }
     }
 
     var valueType: ValueType {
         switch self {
-        case .unsignedMember, .dateBucket: .member
+        case .unsignedMember, .dateBucket, .joinedDimension: .member
         case .integer: .integer
         case .decimal: .decimal
         case .text: .text
@@ -71,8 +74,27 @@ struct DatasetBinding: Sendable {
     let fieldGrants: [FixtureRole: Set<FieldID>]
     var schema: String? = nil
     var suggestedMeasures: Set<MeasureID> = []
+    var joinPaths: [AttachedJoin] = []
 
     var id: String { definition.id.rawValue }
+
+    struct MeasureScope {
+        let sourceGrain: String
+        let allowedJoinPathIds: [String]
+    }
+
+    func measureScope(for measure: MeasureDefinition) -> MeasureScope? {
+        var operands = measure.aggregation.fieldIDs
+        if case .scoped(let currency) = measure.currency { operands.append(currency) }
+        // These measures are defined over base rows. A target dimension never becomes an operand.
+        guard operands.allSatisfy({ field in
+            guard let binding = fields[field] else { return false }
+            if case .joinedDimension = binding { return false }
+            return true
+        }) else { return nil }
+        return .init(sourceGrain: definition.grain,
+                     allowedJoinPathIds: joinPaths.filter { $0.approval.baseGrain == definition.grain }.map(\.id))
+    }
 
     var namedBucketTimeZone: String? {
         fields.values.lazy.compactMap { binding in
@@ -97,7 +119,8 @@ struct DatasetBinding: Sendable {
             id: definition.id, label: definition.label, grain: definition.grain,
             fields: definition.fields.filter { granted.contains($0.id) },
             measures: definition.measures.filter { measure in
-                guard measure.aggregation.fieldIDs.allSatisfy(granted.contains) else { return false }
+                guard measureScope(for: measure) != nil,
+                      measure.aggregation.fieldIDs.allSatisfy(granted.contains) else { return false }
                 if case .scoped(let currency) = measure.currency {
                     return granted.contains(currency)
                 }
@@ -267,16 +290,23 @@ struct WorkspaceDatasets: Sendable {
             throw APIProblem(.forbidden, code: "dataset_forbidden", message: "This account cannot read the dataset.")
         }
         if let id, let dynamic = DiscoveredDatasetID(id) {
-            let (metadata, connection) = try await discoveredSource(dynamic, for: access, on: loop)
             let binding: DatasetBinding
+            let connection: WorkspaceMySQLConnection
             if dynamic.kind == .curated {
                 guard let record = try await curated.read(for: access.workspace, id: dynamic) else { throw Self.sourceUnavailable }
+                let (metadata, active) = try await discoveredSource(dynamic, for: access,
+                    includeKeys: record.definition.joinPaths?.isEmpty == false, on: loop)
+                connection = active
                 do {
-                    binding = try DiscoveredDatasetFactory.binding(for: metadata, id: dynamic, draft: record.definition, revision: record.revision)
+                    let base = try DiscoveredDatasetFactory.binding(for: metadata, id: dynamic, draft: record.definition, revision: record.revision)
+                    binding = try await attachJoins(record.definition.joinPaths ?? [], to: base, base: metadata, id: dynamic,
+                                                   connection: connection, access: access, publishing: false, on: loop)
                 } catch let problem as APIProblem where problem.code == "invalid_dataset_definition" {
                     throw DiscoveredDatasetFactory.changed
                 }
             } else {
+                let (metadata, active) = try await discoveredSource(dynamic, for: access, on: loop)
+                connection = active
                 binding = try DiscoveredDatasetFactory.binding(for: metadata, id: dynamic)
             }
             try await requireBucketTimeZone(for: binding, connection: connection, on: loop)

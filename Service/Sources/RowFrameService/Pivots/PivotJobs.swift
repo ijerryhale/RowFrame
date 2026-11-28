@@ -194,6 +194,10 @@ actor PivotJobs {
             response = .init(queryId: id, status: .failed, error: .init(
                 code: "currency_scope_required", message: "Filter to a single known currency or choose an approved normalized measure."
             ))
+        } catch MySQLReadFailure.joinFanOut {
+            response = .init(queryId: id, status: .failed, error: .init(
+                code: "join_fanout", message: "An attached join target contains repeated keys. Review the join before running the report."
+            ))
         } catch {
             response = .init(queryId: id, status: .failed, error: .init(
                 code: "query_failed", message: "The database could not complete the pivot."

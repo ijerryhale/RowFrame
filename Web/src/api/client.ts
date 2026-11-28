@@ -20,6 +20,8 @@ export type JoinReview = components["schemas"]["JoinReview"];
 export type JoinApproval = components["schemas"]["JoinApproval"];
 export type JoinApprovalRequest = components["schemas"]["JoinApprovalRequest"];
 export type VerifiedJoin = components["schemas"]["VerifiedJoin"];
+export type CuratedJoin = components["schemas"]["CuratedJoin"];
+export type MySQLCatalogColumn = components["schemas"]["MySQLCatalogColumn"];
 export type PivotInput = components["schemas"]["PivotInput"];
 export type FieldProfile = components["schemas"]["FieldProfileResponse"];
 export type MemberPage = components["schemas"]["MemberPage"];
@@ -216,6 +218,13 @@ export function createWorkspaceApi(
         });
         if (!data) throw new Error(error?.message ?? "Could not approve the join.");
         return data;
+      },
+      async readJoinTarget(target: JoinPath["target"], signal: AbortSignal) {
+        const { data, error } = await api.GET("/api/v1/workspaces/{workspaceId}/catalog", {
+          params: { path, query: { schema: target.schema, source: target.name, limit: 1 } }, signal,
+        });
+        if (!data?.sources[0]) throw new Error(error?.message ?? "Could not read the join target.");
+        return data.sources[0];
       },
       async read(signal: AbortSignal): Promise<ConnectionSettings> {
         const { data, error } = await api.GET("/api/v1/workspaces/{workspaceId}/connection", {

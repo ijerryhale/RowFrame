@@ -220,8 +220,25 @@ within the database time limit and fingerprints the view definition.
 The join review records the mapping and its evidence in the workspace.
 Open the review or select **Recheck evidence** to check it again. A
 changed or unavailable key moves the approval to **Needs review** until
-an administrator approves current evidence. RF24 uses approved paths for
-pivot execution.
+an administrator approves current evidence.
+
+In the shared definition, open **Joined fields** to attach an approved
+path and choose which target columns to publish as dimensions. The
+approval's base grain must match the shared definition. Run and saved
+refresh recheck approvals and grants. A changed approved join type
+requires republishing the shared definition to adopt the new type.
+
+Joined pivots keep measures at the base grain. Each measure's metadata
+lists its grain and allowed path IDs. A parent amount can be selected as
+a dimension when published and aggregated in a dataset at the parent
+grain. Markers distinguish **Unmatched** rows on a left join from a
+matched row with a NULL dimension and from a rollup. Input scoping applies
+to member search, field estimates, and pivot results.
+
+Each query checks for duplicate target keys in the same materialized
+result it joins. This also covers verified views whose data can change
+after approval. The checks use the existing query time limits.
+[MySQL CTE materialization](https://dev.mysql.com/doc/refman/26.10/en/derived-table-optimization.html)
 
 ### Pivots from discovered sources
 

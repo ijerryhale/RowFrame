@@ -91,6 +91,7 @@ struct CuratedDatasetDraft: Content {
     let measures: [Measure]
     let inputs: [Input]
     let dateBuckets: DateBucketSettings?
+    let joinPaths: [CuratedJoin]?
 }
 
 struct CuratedDatasetRecord: Content {
@@ -345,7 +346,7 @@ struct DiscoveredDatasetFactory {
         (1...limit).contains(value.unicodeScalars.count) && !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private static func field(_ column: MySQLCatalogDiscovery.Column) -> MySQLFieldBinding? {
+    static func field(_ column: MySQLCatalogDiscovery.Column) -> MySQLFieldBinding? {
         switch column.dataType {
         case "tinyint", "smallint", "mediumint", "int", "bigint":
             guard let type = column.columnType else { return nil }

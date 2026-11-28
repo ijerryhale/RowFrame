@@ -42,6 +42,7 @@ struct MySQLFieldProfile: Sendable {
     let binds: [MySQLData]
     let permissions: PivotPermissions
     private let fields: [FieldDefinition]
+    private let joined: MySQLJoinedSource
 
     init(ids: [String], dataset: AuthorizedDataset, scope: MySQLPivotSQL.Predicates) throws {
         guard (1...Self.maxFields).contains(ids.count), Set(ids).count == ids.count else { throw Self.invalidFields }
@@ -51,19 +52,23 @@ struct MySQLFieldProfile: Sendable {
                   !field.allowedPlacements.isDisjoint(with: [.rows, .columns]) else { throw Self.invalidFields }
             return field
         }
-        let columns = try fields.enumerated().map { index, field in
+        let bindings = try fields.map { field in
             guard let binding = dataset.published.fields[field.id] else { throw Self.invalidFields }
-            return "\(MySQLPivotSQL.comparisonColumn(binding)) AS field_\(index)"
+            return binding
         }
+        let columns = bindings.enumerated().map { "\(MySQLPivotSQL.comparisonColumn($1)) AS field_\($0)" }
+        let source = MySQLJoinedSource(dataset: dataset, columns: scope.columns.union(bindings.flatMap(\.columns)))
+        joined = source
+        let check = source.hasJoins ? ", " + source.validationColumn : ""
         let counts = fields.indices.map { index in
             // A real NULL occupies a distinct axis position in the pivot.
             "COUNT(DISTINCT field_\(index)) + COALESCE(MAX(field_\(index) IS NULL), 0) AS distinct_\(index)"
         }
         // LIMIT keeps the derived table from merging into an unbounded aggregate.
-        sql = """
-            SELECT /*+ MAX_EXECUTION_TIME(\(Self.statementMilliseconds)) */ COUNT(*) AS sample_size, \(counts.joined(separator: ", "))
+        sql = source.with() + """
+            SELECT /*+ MAX_EXECUTION_TIME(\(Self.statementMilliseconds)) */ COUNT(*) AS sample_size, \(counts.joined(separator: ", "))\(check)
             FROM (
-                SELECT \(columns.joined(separator: ", ")) FROM \(dataset.source.view.sql) \(scope.whereClause)
+                SELECT \(columns.joined(separator: ", ")) FROM \(source.from) \(scope.whereClause)
                 LIMIT \(Self.rowBudget)
             ) AS sample_rows
             """
@@ -71,6 +76,7 @@ struct MySQLFieldProfile: Sendable {
     }
 
     func result(from rows: [MySQLRow]) throws -> FieldProfileResponse {
+        try joined.validate(rows.first)
         guard rows.count == 1, let row = rows.first, let size = row.column("sample_size")?.int,
               (0...Self.rowBudget).contains(size) else { throw MySQLReadFailure.invalidPlan }
         let results = try fields.enumerated().map { index, field in

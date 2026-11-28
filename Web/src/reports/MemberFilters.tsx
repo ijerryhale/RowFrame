@@ -15,13 +15,18 @@ function valueKey(value: DraftValue): string {
 }
 
 function choiceLabel(choice: Choice, field: Field): string {
-  if (field.dateBucket) return choice.label;
+  if (field.dateBucket || field.joined) return choice.label || "Empty text";
   // Member labels can repeat even across separate pages.
   return choice.value?.type === "member" ? `${choice.label} (${choice.id})` : choice.label || "Empty text";
 }
 
 function selectedLabel(value: DraftValue, field?: Field): string {
   if (field?.dateBucket && value.type === "member" && value.memberId === "null") return "NULL";
+  if (field?.joined && value.type === "member") {
+    if (value.memberId === "unmatched") return "Unmatched";
+    if (value.memberId === "null") return "NULL";
+    if (value.memberId?.startsWith("value.")) return value.memberId.slice(6) || "Empty text";
+  }
   return valueLabel(value) || "Empty text";
 }
 

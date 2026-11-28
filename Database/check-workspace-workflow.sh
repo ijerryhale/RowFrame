@@ -163,6 +163,8 @@ zoneinfo_dir=${ROWFRAME_TEST_ZONEINFO_DIR:-/usr/share/zoneinfo}
 node Database/check-date-buckets.mjs
 "${mysql[@]}" < Database/join-fixture.sql
 node Database/check-joins.mjs
+"${mysql[@]}" < Database/joined-pivot-fixture.sql
+node Database/check-joined-pivots.mjs
 
 if [[ ${1:-} == --browser ]]; then
     printf '\nBrowser fixture running at https://127.0.0.1:8443/\n'

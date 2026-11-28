@@ -602,6 +602,8 @@ export interface components {
             label: string;
             grain: string;
             dateBuckets?: components["schemas"]["DateBucketSettings"];
+            /** @description Approved paths attached to this shared definition with the target dimensions to expose. */
+            joinPaths?: components["schemas"]["CuratedJoin"][];
             /** @description Label overrides for readable source fields. Omitted fields retain their source labels. */
             fields: {
                 fieldId: components["schemas"]["Identifier"];
@@ -663,7 +665,22 @@ export interface components {
             valueType: components["schemas"]["ValueType"];
             format: components["schemas"]["DisplayFormat"];
             dateBucket?: components["schemas"]["DateBucket"];
+            joined?: components["schemas"]["JoinedField"];
             allowedPlacements: ("rows" | "columns" | "filters")[];
+        };
+        CuratedJoin: {
+            pathId: components["schemas"]["JoinEvidenceRevision"];
+            joinType: components["schemas"]["JoinType"];
+            fields: {
+                column: components["schemas"]["MySQLCatalogName"];
+                label: string;
+            }[];
+        };
+        /** @description A target dimension exposed by an attached approved path. Filter member IDs use value. followed by the exact value, null for a matched NULL, or unmatched for a missing target row. */
+        JoinedField: {
+            pathId: components["schemas"]["JoinEvidenceRevision"];
+            source: components["schemas"]["MySQLCatalogSourceName"];
+            column: components["schemas"]["MySQLCatalogName"];
         };
         /** @description Gregorian buckets use UTC by default. A fiscal start month adds fiscal month, quarter, and year. */
         DateBucketSettings: {
@@ -697,6 +714,9 @@ export interface components {
             format: components["schemas"]["DisplayFormat"];
             unit: string;
             validRollups: components["schemas"]["MeasureRollups"];
+            /** @description Row grain of the measure in a joined dataset. */
+            sourceGrain?: string;
+            allowedJoinPathIds?: components["schemas"]["JoinEvidenceRevision"][];
             /** @description Whether the discovered source recommends this measure in the builder. */
             suggested?: boolean;
             /** @description Fractional digits for exact decimal results. */
@@ -713,6 +733,9 @@ export interface components {
             format: components["schemas"]["DisplayFormat"];
             unit: string;
             validRollups: components["schemas"]["MeasureRollups"];
+            /** @description Row grain of the measure in a joined dataset. */
+            sourceGrain?: string;
+            allowedJoinPathIds?: components["schemas"]["JoinEvidenceRevision"][];
             /** @description Whether the discovered source recommends this measure in the builder. */
             suggested?: boolean;
         } | {
@@ -724,6 +747,9 @@ export interface components {
             format: "percentage" | "rate";
             unit: string;
             validRollups: components["schemas"]["MeasureRollups"];
+            /** @description Row grain of the measure in a joined dataset. */
+            sourceGrain?: string;
+            allowedJoinPathIds?: components["schemas"]["JoinEvidenceRevision"][];
             decimalScale: components["schemas"]["RatioScale"];
             weightedRatio: components["schemas"]["WeightedRatioSettings"];
             currencyFieldId?: components["schemas"]["Identifier"];

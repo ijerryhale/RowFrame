@@ -1009,6 +1009,11 @@ components:
           label: Site inspections
           grain: One row per site inspection
           dateBuckets: { calendar: gregorian, timeZone: America/New_York, fiscalYearStartMonth: 4 }
+          joinPaths:
+            - pathId: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+              joinType: left
+              fields:
+                - { column: location_code, label: Location }
           fields:
             - { fieldId: field.c2l0ZV9pZA, label: Site }
           measures:
@@ -1379,6 +1384,11 @@ components:
         label: { type: string, minLength: 1, maxLength: 120 }
         grain: { type: string, minLength: 1, maxLength: 240 }
         dateBuckets: { $ref: '#/components/schemas/DateBucketSettings' }
+        joinPaths:
+          type: array
+          maxItems: 8
+          description: Approved paths attached to this shared definition with the target dimensions to expose.
+          items: { $ref: '#/components/schemas/CuratedJoin' }
         fields:
           type: array
           description: Label overrides for readable source fields. Omitted fields retain their source labels.
@@ -1474,10 +1484,37 @@ components:
         valueType: { $ref: '#/components/schemas/ValueType' }
         format: { $ref: '#/components/schemas/DisplayFormat' }
         dateBucket: { $ref: '#/components/schemas/DateBucket' }
+        joined: { $ref: '#/components/schemas/JoinedField' }
         allowedPlacements:
           type: array
           uniqueItems: true
           items: { type: string, enum: [rows, columns, filters] }
+    CuratedJoin:
+      type: object
+      additionalProperties: false
+      required: [pathId, joinType, fields]
+      properties:
+        pathId: { $ref: '#/components/schemas/JoinEvidenceRevision' }
+        joinType: { $ref: '#/components/schemas/JoinType' }
+        fields:
+          type: array
+          maxItems: 64
+          items:
+            type: object
+            additionalProperties: false
+            required: [column, label]
+            properties:
+              column: { $ref: '#/components/schemas/MySQLCatalogName' }
+              label: { type: string, minLength: 1, maxLength: 120 }
+    JoinedField:
+      type: object
+      additionalProperties: false
+      required: [pathId, source, column]
+      description: A target dimension exposed by an attached approved path. Filter member IDs use value. followed by the exact value, null for a matched NULL, or unmatched for a missing target row.
+      properties:
+        pathId: { $ref: '#/components/schemas/JoinEvidenceRevision' }
+        source: { $ref: '#/components/schemas/MySQLCatalogSourceName' }
+        column: { $ref: '#/components/schemas/MySQLCatalogName' }
     DateBucketSettings:
       type: object
       additionalProperties: false
@@ -1520,6 +1557,8 @@ components:
             format: { $ref: '#/components/schemas/DisplayFormat' }
             unit: { type: string, minLength: 1 }
             validRollups: { $ref: '#/components/schemas/MeasureRollups' }
+            sourceGrain: { type: string, description: Row grain of the measure in a joined dataset. }
+            allowedJoinPathIds: { type: array, items: { $ref: '#/components/schemas/JoinEvidenceRevision' } }
             suggested: { type: boolean, description: Whether the discovered source recommends this measure in the builder. }
             decimalScale:
               description: Fractional digits for exact decimal results.
@@ -1541,6 +1580,8 @@ components:
             format: { $ref: '#/components/schemas/DisplayFormat' }
             unit: { type: string, minLength: 1 }
             validRollups: { $ref: '#/components/schemas/MeasureRollups' }
+            sourceGrain: { type: string, description: Row grain of the measure in a joined dataset. }
+            allowedJoinPathIds: { type: array, items: { $ref: '#/components/schemas/JoinEvidenceRevision' } }
             suggested: { type: boolean, description: Whether the discovered source recommends this measure in the builder. }
         - type: object
           additionalProperties: false
@@ -1552,6 +1593,8 @@ components:
             format: { type: string, enum: [percentage, rate] }
             unit: { type: string, minLength: 1 }
             validRollups: { $ref: '#/components/schemas/MeasureRollups' }
+            sourceGrain: { type: string, description: Row grain of the measure in a joined dataset. }
+            allowedJoinPathIds: { type: array, items: { $ref: '#/components/schemas/JoinEvidenceRevision' } }
             decimalScale: { $ref: '#/components/schemas/RatioScale' }
             weightedRatio: { $ref: '#/components/schemas/WeightedRatioSettings' }
             currencyFieldId: { $ref: '#/components/schemas/Identifier' }

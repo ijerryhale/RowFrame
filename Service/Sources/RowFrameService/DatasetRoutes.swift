@@ -45,8 +45,11 @@ struct DatasetRoutes: Sendable {
     private func publish(_ request: Request) async throws -> CuratedDatasetRecord {
         let (access, session, id) = try Self.publicationAccess(request)
         guard let input = try? request.content.decode(Publication.self) else { throw DiscoveredDatasetFactory.invalidDefinition }
-        let (metadata, connection) = try await datasets.discoveredSource(id, for: access, on: request.eventLoop)
-        let binding = try DiscoveredDatasetFactory.binding(for: metadata, id: id, draft: input.definition)
+        let (metadata, connection) = try await datasets.discoveredSource(id, for: access,
+            includeKeys: input.definition.joinPaths?.isEmpty == false, on: request.eventLoop)
+        let base = try DiscoveredDatasetFactory.binding(for: metadata, id: id, draft: input.definition)
+        let binding = try await datasets.attachJoins(input.definition.joinPaths ?? [], to: base, base: metadata, id: id,
+            connection: connection, access: access, publishing: true, on: request.eventLoop)
         try await datasets.requireBucketTimeZone(for: binding, connection: connection, on: request.eventLoop)
         return try await datasets.curated.publish(input.definition, replacing: input.expectedRevision, for: access.workspace, id: id) {
             try session.requireActive()
@@ -121,6 +124,13 @@ private struct DatasetMetadata: Content {
         let format: String
         let allowedPlacements: [String]
         let dateBucket: DateBucket?
+        let joined: JoinedField?
+    }
+
+    struct JoinedField: Content {
+        let pathId: String
+        let source: MySQLCatalogDiscovery.SourceName
+        let column: String
     }
 
     struct Measure: Content {
@@ -137,8 +147,10 @@ private struct DatasetMetadata: Content {
         let currencyCode: String?
         let requiresCurrencyPolicy: Bool?
         let weightedRatio: WeightedRatioSettings?
+        let sourceGrain: String?
+        let allowedJoinPathIds: [String]?
 
-        init(_ measure: MeasureDefinition, suggested: Bool?) {
+        init(_ measure: MeasureDefinition, suggested: Bool?, scope: DatasetBinding.MeasureScope?) {
             id = measure.id.rawValue
             label = measure.label
             format = measure.format.rawValue
@@ -156,6 +168,8 @@ private struct DatasetMetadata: Content {
             if case .scoped(let field) = measure.currency { currencyFieldId = field.rawValue } else { currencyFieldId = nil }
             if case .fixed(let code) = measure.currency { currencyCode = code } else { currencyCode = nil }
             requiresCurrencyPolicy = measure.currency == .unresolved ? true : nil
+            sourceGrain = scope?.sourceGrain
+            allowedJoinPathIds = scope?.allowedJoinPathIds
         }
     }
 
@@ -183,6 +197,10 @@ private struct DatasetMetadata: Content {
         grain = definition.grain
         revision = dataset.published.revision
         kind = DiscoveredDatasetID(id).map { $0.kind == .curated ? "curated" : "discovered" }
+        let paths = dataset.published.joinPaths
+        let joined = Dictionary(uniqueKeysWithValues: paths.flatMap { path in
+            path.fields.map { ($0.id, JoinedField(pathId: path.id, source: path.target, column: $0.column)) }
+        })
         fields = definition.fields.map { field in
             let bucket: DateBucket?
             if case .dateBucket(let value) = dataset.published.fields[field.id] { bucket = DateBucket(value) }
@@ -194,11 +212,12 @@ private struct DatasetMetadata: Content {
                 format: field.format.rawValue,
                 allowedPlacements: [FieldPlacement.rows, .columns, .filters]
                     .filter { field.allowedPlacements.contains($0) }.map(\.rawValue),
-                dateBucket: bucket
+                dateBucket: bucket, joined: joined[field.id]
             )
         }
         measures = definition.measures.map {
-            Measure($0, suggested: dataset.isDiscovered ? dataset.published.suggestedMeasures.contains($0.id) : nil)
+            Measure($0, suggested: dataset.isDiscovered ? dataset.published.suggestedMeasures.contains($0.id) : nil,
+                    scope: paths.isEmpty ? nil : dataset.published.measureScope(for: $0))
         }
         inputs = definition.inputs.map { input in
             let memberFieldId: String?

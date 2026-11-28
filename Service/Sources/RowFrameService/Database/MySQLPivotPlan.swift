@@ -11,6 +11,7 @@ enum MySQLReadFailure: Error {
     case deniedInput(InputID)
     case currencyPolicyRequired
     case currencyScopeRequired
+    case joinFanOut
     case sourceChanged
     case resultTooLarge
     case timedOut
@@ -40,6 +41,7 @@ enum MySQLPivotSQL {
             case .unsignedMember(_, let label): return MySQLCatalogView.quote(label)
             case .text: return idColumn
             case .dateBucket(let bucket): return bucket.labelSQL
+            case .joinedDimension(let column, let missing): return MySQLJoinedSource.label(column: column, missing: missing)
             default: return "CAST(\(idColumn) AS CHAR CHARACTER SET utf8mb4)"
             }
         }
@@ -60,6 +62,9 @@ enum MySQLPivotSQL {
             case .dateBucket:
                 guard let key = raw.string else { throw MySQLReadFailure.invalidPlan }
                 return .init(fieldId: field, memberId: key.isEmpty ? nil : key, label: label)
+            case .joinedDimension:
+                guard let key = raw.string else { throw MySQLReadFailure.invalidPlan }
+                return .init(fieldId: field, memberId: key == MySQLJoinedSource.nullMember ? nil : key, label: label)
             default: id = label
             }
             return .init(fieldId: field, memberId: id, label: label)
@@ -67,7 +72,7 @@ enum MySQLPivotSQL {
 
         func filterValue(_ id: String) -> PivotValue? {
             switch binding {
-            case .unsignedMember, .dateBucket: return .member(MemberID(id))
+            case .unsignedMember, .dateBucket, .joinedDimension: return .member(MemberID(id))
             case .integer: return .integer(id)
             case .decimal: return .decimal(id)
             case .date: return .date(id)
@@ -86,10 +91,12 @@ enum MySQLPivotSQL {
     struct Predicates {
         var conditions: [String] = []
         var binds: [MySQLData] = []
+        var columns: Set<String> = []
 
-        mutating func append(_ condition: String, _ values: [MySQLData]) {
+        mutating func append(_ condition: String, _ values: [MySQLData], columns: [String] = []) {
             conditions.append(condition)
             binds += values
+            self.columns.formUnion(columns)
         }
 
         var whereClause: String {
@@ -116,7 +123,7 @@ enum MySQLPivotSQL {
             guard !ids.isEmpty else { return Predicates(conditions: ["FALSE"]) }
             let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ", ")
             return Predicates(conditions: ["\(MySQLCatalogView.quote(idColumn)) IN (\(placeholders))"],
-                              binds: ids.map(unsignedParameter))
+                              binds: ids.map(unsignedParameter), columns: [idColumn])
         }
     }
 
@@ -137,7 +144,7 @@ enum MySQLPivotSQL {
             guard let (placeholder, value) = parameter(input.value, binding: binding) else {
                 throw MySQLReadFailure.invalidInput(input.inputID)
             }
-            predicates.append("\(comparisonColumn(binding)) = \(placeholder)", [value])
+            predicates.append("\(comparisonColumn(binding)) = \(placeholder)", [value], columns: binding.columns)
         }
     }
 
@@ -150,6 +157,9 @@ enum MySQLPivotSQL {
         let column = MySQLCatalogView.quote(binding.valueColumn)
         if case .text = binding { return binaryText(column) }
         if case .dateBucket(let bucket) = binding { return bucket.keySQL }
+        if case .joinedDimension(let column, let missing) = binding {
+            return binaryText(MySQLJoinedSource.key(column: column, missing: missing))
+        }
         return column
     }
 
@@ -182,6 +192,11 @@ enum MySQLPivotSQL {
         case (.dateBucket(let bucket), .member(let member)):
             guard let key = bucket.sqlKey(for: member.rawValue) else { return nil }
             return ("?", .init(string: key))
+        case (.joinedDimension, .member(let member)):
+            let key = member.rawValue
+            guard key == MySQLJoinedSource.unmatched || key == MySQLJoinedSource.nullMember ||
+                    (key.hasPrefix(MySQLJoinedSource.valuePrefix) && key.utf8.count <= 518) else { return nil }
+            return (binaryText("?"), .init(string: key))
         default:
             return nil
         }
@@ -256,6 +271,7 @@ struct MySQLPivotPlan: Sendable {
     private let metrics: [PivotResult.Measure]
     private let measureDefinitions: [MeasureDefinition]
     private let currencyScope: CurrencyScope
+    private let joined: MySQLJoinedSource
 
     init(_ definition: PivotDefinition, dataset: AuthorizedDataset) throws {
         let catalog = dataset.catalog
@@ -274,7 +290,11 @@ struct MySQLPivotPlan: Sendable {
         columns = Array(grouped.dropFirst(rowCount))
 
         let measures = try definition.measures.map { id in
-            guard let measure = catalog.measures.first(where: { $0.id == id }) else { throw MySQLReadFailure.invalidPlan }
+            guard let measure = catalog.measures.first(where: { $0.id == id }),
+                  let scope = dataset.published.measureScope(for: measure), scope.sourceGrain == catalog.grain,
+                  Set(dataset.published.joinPaths.map(\.id)).isSubset(of: scope.allowedJoinPathIds) else {
+                throw MySQLReadFailure.invalidPlan
+            }
             return measure
         }
         measureDefinitions = measures
@@ -330,6 +350,9 @@ struct MySQLPivotPlan: Sendable {
 
         var predicates = try MySQLPivotSQL.predicates(for: dataset, inputs: definition.inputs)
         try Self.addFilters(definition.filters, fields: fields, to: &predicates)
+        let source = MySQLJoinedSource(dataset: dataset, columns: readColumns.union(predicates.columns))
+        joined = source
+        let joinProjection = source.hasJoins ? [source.validationColumn] : []
 
         var levels: [(Int, Int, MeasureRollup?)] = [(rowCount, columnCount, nil)]
         if rowCount > 0 && columnCount > 0 {
@@ -349,20 +372,16 @@ struct MySQLPivotPlan: Sendable {
                     "\(allowed ? expression : "NULL") AS metric_\(position)_\(component)"
                 }
             }
-            let projection = ["\(rowLevel) AS row_level", "\(columnLevel) AS column_level"] + dimensions + values + currency.projection
+            let projection = ["\(rowLevel) AS row_level", "\(columnLevel) AS column_level"] + dimensions + values + currency.projection + joinProjection
             let select = index == 0 ? MySQLPivotSQL.select : "SELECT"
             let grouping = groupColumns.isEmpty ? "" : " GROUP BY " + groupColumns.joined(separator: ", ")
             return "\(select) \(projection.joined(separator: ", ")) FROM scoped_rows\(currency.whereClause)\(grouping)"
         }
         let selectedColumns = readColumns.isEmpty ? "1 AS scope_marker"
             : readColumns.sorted().map(MySQLCatalogView.quote).joined(separator: ", ")
-        sql = """
-            WITH scoped_rows AS (
-                SELECT \(selectedColumns) FROM \(dataset.source.view.sql) \(predicates.whereClause)
-            )\(currency.cte)
-            \(branches.joined(separator: "\nUNION ALL\n"))
-            LIMIT \(MySQLPivotSQL.maxGroups + 1)
-            """
+        let scope = "scoped_rows AS (SELECT \(selectedColumns) FROM \(source.from) \(predicates.whereClause))"
+        sql = source.with([scope + currency.cte]) + branches.joined(separator: "\nUNION ALL\n") +
+            "\nLIMIT \(MySQLPivotSQL.maxGroups + 1)"
         binds = predicates.binds
     }
 
@@ -375,10 +394,11 @@ struct MySQLPivotPlan: Sendable {
             switch filter.predicate {
             case .equals(let value):
                 let (placeholder, bind) = try parameter(value, binding: binding, field: filter.fieldID)
-                predicates.append("\(column) = \(placeholder)", [bind])
+                predicates.append("\(column) = \(placeholder)", [bind], columns: binding.columns)
             case .oneOf(let choices):
                 let parameters = try choices.map { try parameter($0, binding: binding, field: filter.fieldID) }
-                predicates.append("\(column) IN (\(parameters.map { $0.0 }.joined(separator: ", ")))", parameters.map { $0.1 })
+                predicates.append("\(column) IN (\(parameters.map { $0.0 }.joined(separator: ", ")))",
+                                  parameters.map { $0.1 }, columns: binding.columns)
             }
         }
     }
@@ -389,6 +409,7 @@ struct MySQLPivotPlan: Sendable {
     }
 
     func result(from groups: [MySQLRow]) throws -> PivotResult {
+        try joined.validate(groups.first)
         let codes = try currencyScope.codes(from: groups.first)
         guard groups.count <= MySQLPivotSQL.maxGroups else { throw MySQLReadFailure.resultTooLarge }
         let resultMetrics = metrics.enumerated().map { index, metric in
@@ -506,6 +527,7 @@ struct MySQLMemberSearch: Sendable {
     private let dimension: MySQLPivotSQL.Dimension
     private let limit: Int
     private let returnsFilterValues: Bool
+    private let joined: MySQLJoinedSource
 
     init(
         field: FieldID, query: String, cursor: String?, limit: Int, owner: String, dataset: AuthorizedDataset,
@@ -546,10 +568,14 @@ struct MySQLMemberSearch: Sendable {
                   let (placeholder, bound) = dimension.cursorParameter(parsed.after) else { throw MySQLReadFailure.invalidPlan }
             predicates.append("\(id) > \(placeholder)", [bound])
         }
-        sql = """
-            \(MySQLPivotSQL.select) DISTINCT \(dimension.selection)
-            FROM \(dataset.source.view.sql)
-            \(predicates.whereClause)
+        let source = MySQLJoinedSource(dataset: dataset, columns: scope.columns.union(dimension.binding.columns))
+        joined = source
+        let check = source.hasJoins ? ", " + source.validationColumn : ""
+        let unsafe = source.hasJoins ? "\nUNION ALL SELECT \(dimension.rolledUp)\(check) WHERE NOT \(source.valid)" : ""
+        sql = source.with() + """
+            \(MySQLPivotSQL.select) DISTINCT \(dimension.selection)\(check)
+            FROM \(source.from)
+            \(predicates.whereClause)\(unsafe)
             ORDER BY \(dimension.idAlias)
             LIMIT \(limit + 1)
             """
@@ -557,11 +583,13 @@ struct MySQLMemberSearch: Sendable {
     }
 
     func page(from rows: [MySQLRow]) throws -> MemberPage {
+        try joined.validate(rows.first)
         let members = try rows.prefix(limit).map { row in
             let member = try dimension.member(in: row)
             let id: String
             if let key = member.memberId { id = key }
             else if case .dateBucket = dimension.binding { id = MySQLDateBucket.nullMemberID }
+            else if case .joinedDimension = dimension.binding { id = MySQLJoinedSource.nullMember }
             else { throw MySQLReadFailure.invalidPlan }
             let value = returnsFilterValues ? dimension.filterValue(id).map(PivotRequest.Value.init) : nil
             return MemberPage.Member(id: id, label: member.label, value: value)

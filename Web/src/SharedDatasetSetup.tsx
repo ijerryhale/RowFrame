@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { CuratedDatasetDraft, CuratedDatasetRecord, Dataset, DatasetSummary, WorkspaceApi } from "./api/client";
 import { JoinPathReview } from "./JoinPathReview";
+import { JoinedFieldsSetup } from "./JoinedFieldsSetup";
 import { measureLabel } from "./reports/measureDisplay";
 
 type ConnectionApi = ReturnType<WorkspaceApi["connectionSetup"]>;
@@ -129,6 +130,8 @@ function SharedDefinitionForm({ dataset, initial, connection, onPublished }: {
             <input required maxLength={240} value={draft.grain} onChange={({ target }) => update({ grain: target.value })} />
           </label>
         </div>
+        <JoinedFieldsSetup sourceId={dataset.id} grain={draft.grain} paths={draft.joinPaths ?? []} connection={connection}
+          onChange={(joinPaths) => update({ joinPaths })} />
         {hasDateBuckets && <details>
           <summary>Date buckets</summary>
           <div className="connection-fields">
