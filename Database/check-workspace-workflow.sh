@@ -56,6 +56,31 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+if [[ ${ROWFRAME_RF37_BENCHMARK:-0} == 1 ]]; then
+    mkdir "$work/web"
+    cp -R Web/dist/. "$work/web/"
+    for renderer in table virtual; do
+        variant="$work/$renderer"
+        mkdir "$variant"
+        cp -R Web/src Web/tsconfig.json Web/index.html Web/package.json "$variant/"
+        ln -s "$PWD/Web/node_modules" "$variant/node_modules"
+        node --input-type=module - "$variant/src/reports/PivotTable.tsx" "$renderer" <<'JS'
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+const [, , path, renderer] = process.argv;
+const source = readFileSync(path, "utf8");
+const cutoff = /const semanticCellLimit = \d+;/;
+assert.match(source, cutoff);
+writeFileSync(path, source.replace(cutoff,
+  `const semanticCellLimit = ${renderer === "table" ? "Number.POSITIVE_INFINITY" : "0"};`));
+JS
+        npm --prefix "$variant" run build
+        cp -R "$variant/dist/assets/." "$work/web/assets/"
+        cp "$variant/dist/index.html" "$work/web/rf37-$renderer.html"
+    done
+    export ROWFRAME_WEB_ROOT="$work/web"
+fi
+
 export ROWFRAME_OIDC_SECRET_FILE="$work/oidc-client-secret"
 export ROWFRAME_MYSQL_CA="$work/tls/ca.pem"
 export ROWFRAME_MYSQL_QUERY_PASSWORD_FILE="$work/query-password"

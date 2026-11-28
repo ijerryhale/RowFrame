@@ -31,10 +31,18 @@ async function loopbackPort() {
   return port;
 }
 
+function webContentMemory() {
+  const processes = execFileSync("/bin/ps", ["-axo", "pid=,rss=,comm="], { encoding: "utf8" });
+  return new Map(processes.split("\n").flatMap((line) => {
+    const match = /^\s*(\d+)\s+(\d+)\s+.*\/com\.apple\.WebKit\.WebContent(?:\.\w+)?$/.exec(line);
+    return match ? [[Number(match[1]), Number(match[2]) * 1024]] : [];
+  }));
+}
+
 export async function withDesktop(browser, certificate, exercise) {
   assert.equal(process.platform, "darwin", "The automated desktop fixture uses macOS.");
   assert.ok(["safari", "edge"].includes(browser), "Choose safari or edge.");
-  let child, socket, profile, evaluate, navigate, pressKey, typeText, clickAt, dragBetween, focusedAccessibility, endSession;
+  let child, socket, profile, evaluate, navigate, pressKey, typeText, clickAt, dragBetween, focusedAccessibility, rendererMemory, endSession;
   let launchError;
   function launch(command, args) {
     child = spawn(command, args, { stdio: "ignore" });
@@ -53,6 +61,12 @@ export async function withDesktop(browser, certificate, exercise) {
 
   try {
     if (browser === "safari") {
+      const existingWebContent = process.env.ROWFRAME_RF37_BENCHMARK === "1" ? webContentMemory() : new Map();
+      rendererMemory = () => {
+        const processes = [...webContentMemory()].filter(([pid]) => !existingWebContent.has(pid));
+        assert.ok(processes.length, "Safari Web Content processes are unavailable for RSS measurement.");
+        return { bytes: processes.reduce((total, [, bytes]) => total + bytes, 0), pids: processes.map(([pid]) => pid) };
+      };
       const port = await loopbackPort();
       const base = "http://127.0.0.1:" + port;
       async function driver(path, method = "GET", body) {
@@ -140,6 +154,11 @@ export async function withDesktop(browser, certificate, exercise) {
       const version = execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print CFBundleShortVersionString",
         join(app, "Contents/Info.plist")], { encoding: "utf8" }).trim();
       console.log("Microsoft Edge", version);
+      rendererMemory = async () => {
+        await send("HeapProfiler.collectGarbage");
+        const { usedSize, embedderHeapUsedSize, backingStorageSize } = await send("Runtime.getHeapUsage");
+        return { bytes: usedSize, embedderBytes: embedderHeapUsedSize, backingBytes: backingStorageSize };
+      };
       navigate = (url) => send("Page.navigate", { url });
       evaluate = async (fn, ...args) => {
         const result = await send("Runtime.evaluate", {
@@ -187,7 +206,7 @@ export async function withDesktop(browser, certificate, exercise) {
       };
     }
     console.log("macOS", execFileSync("sw_vers", ["-productVersion"], { encoding: "utf8" }).trim());
-    await exercise({ evaluate, navigate, pressKey, typeText, clickAt, dragBetween, focusedAccessibility });
+    await exercise({ evaluate, navigate, pressKey, typeText, clickAt, dragBetween, focusedAccessibility, rendererMemory });
   } finally {
     await endSession?.().catch(() => {});
     socket?.close();

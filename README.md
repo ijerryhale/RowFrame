@@ -614,6 +614,8 @@ to run Safari and Microsoft Edge or use `--browser` to keep the fixture
 open for manual testing. The desktop check covers keyboard search, a source
 on a later catalog page, focus and draft retention, and workspace and role
 access. It also compares keyboard and pointer placement, checks rejected
-moves, and matches a swapped pivot to MySQL. The [RF25 verification record](docs/rf25-verification.md) lists
-the browser setup and earlier discovery checks. The [RF15 verification record](docs/rf15-verification.md)
-contains the manual session recovery and connection setup checks.
+moves, and matches a swapped pivot to MySQL. The [RF37 verification record](docs/rf37-verification.md)
+reports the current browser workflow, accessibility checks, and renderer benchmark.
+The [RF25 verification record](docs/rf25-verification.md) covers earlier discovery checks.
+The [RF15 verification record](docs/rf15-verification.md) has the manual session
+recovery and connection setup checks.

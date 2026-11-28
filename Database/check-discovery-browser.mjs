@@ -3,6 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { app } from "../Identity/fixture-browser.mjs";
 import { until, withDesktop } from "./fixture-desktop.mjs";
+import { benchmarkGrid } from "./grid-benchmark.mjs";
 
 const browser = process.argv[2];
 const workspace = browser === "safari" ? "fixture-test" : "fixture";
@@ -48,7 +49,7 @@ async function withLockedLines(exercise, events = false) {
   }
 }
 
-await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, typeText, clickAt, dragBetween, focusedAccessibility }) => {
+await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, typeText, clickAt, dragBetween, focusedAccessibility, rendererMemory }) => {
   const waitFor = (fn, ...args) => until(() => evaluate(fn, ...args), "Waiting for " + fn.toString());
   const visible = (text) => waitFor((text) => document.body?.innerText.includes(text), text);
   const click = (selector) => waitFor((selector) => {
@@ -372,13 +373,13 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     const metricIDs = ["sum." + encode("sample_value"), "min." + encode("sample_value"), "distinctCount." + encode("customer_id")];
     sql(`CREATE TABLE ${fixture} (
       id INT PRIMARY KEY, row_group INT, row_item CHAR(2), column_group INT, column_item CHAR(2),
-      sample_value DECIMAL(21, 2), customer_id INT
+      sample_value DECIMAL(21, 2), customer_id INT, wide_row INT
     )`);
     try {
       sql(`INSERT INTO ${fixture}
         WITH RECURSIVE items (id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM items WHERE id < 48)
         SELECT id, (id - 1) DIV 8 + 1, LPAD(id, 2, '0'), (id - 1) DIV 8 + 1, LPAD(id, 2, '0'),
-          IF(id = 1, 9007199254740993.01, IF(id = 48, NULL, id)), id MOD 4
+          IF(id = 1, 9007199254740993.01, IF(id = 48, NULL, id)), id MOD 4, (id - 1) MOD 11 + 1
         FROM items;
         GRANT SELECT ON ${fixture} TO 'rowframe_query'@'127.0.0.1'`);
       await navigate(app + "/");
@@ -392,6 +393,8 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
         await evaluate(() => {
           window.rf32Paint = null;
           let start;
+          let submitted;
+          document.querySelector(".report-builder").addEventListener("submit", () => { submitted = performance.now(); }, { once: true });
           const isPivot = (response) => /\/api\/v1\/pivots\/[^/]+$/.test(new URL(response.url).pathname);
           const originalJson = Response.prototype.json;
           const originalText = Response.prototype.text;
@@ -416,7 +419,9 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
               role.getBoundingClientRect();
               window.rf32Paint = {
                 mode: grid.dataset.pivotRenderer, ms: Math.round((performance.now() - start) * 10) / 10,
+                queryMs: submitted === undefined ? null : Math.round((start - submitted) * 10) / 10,
                 mounted: grid.querySelectorAll("[data-cell-row]").length,
+                elements: grid.querySelectorAll("*").length,
                 logicalRows: Number(role.getAttribute("aria-rowcount")) - 3,
                 logicalColumns: Number(role.getAttribute("aria-colcount")) - 1,
               };
@@ -478,11 +483,13 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
       await pressKey("End", { control: true, shift: true });
       const far = position(large.logicalRows - 1, large.logicalColumns - 1);
       await focusIs(far);
+      const farAccessibility = await focusedAccessibility();
+      assert.equal(farAccessibility.role, "gridcell");
+      assert.match(farAccessibility.name, /Row 55 of 55, Grand total\. Column 165 of 165, Total\. Distinct count of customer_id: 4/);
       const copied = (await clipboard()).split("\n");
       assert.equal(copied.length, 54);
       assert.ok(copied.every((line) => line.split("\t").length === 165));
       assert.equal(copied.at(-1).split("\t").slice(-3).join("\t"), sql(`SELECT ${exactMeasures} FROM ${fixture}`));
-
       const geometry = await evaluate((selector) => {
         const grid = document.querySelector(selector);
         const active = document.activeElement;
@@ -524,6 +531,13 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
           Math.abs(corner.top - edge.top - before[1] + overhang) < 1;
       }, renderer, geometry.corner), true);
       assert.equal(await clipboard(), copied.join("\n"));
+      await pressKey("ArrowUp");
+      for (let step = 0; step < 6; step += 1) await pressKey("ArrowLeft");
+      await cellFocus(large.logicalRows - 2, large.logicalColumns - 7);
+      const distantAccessibility = await focusedAccessibility();
+      assert.equal(distantAccessibility.role, "gridcell");
+      assert.match(distantAccessibility.name, /row_group 6, row_item 48.*column_group 6, column_item 48.*Distinct count of customer_id: 1/);
+      console.log("RF37 accessibility", JSON.stringify({ far: farAccessibility, detail: distantAccessibility }));
       await pressKey("Home", { control: true });
       await pressKey("ArrowDown");
       await focusIs(position(1, 0));
@@ -604,6 +618,9 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
           assert.ok(samples.every((sample) => sample.mode === mode && sample.logicalRows * sample.logicalColumns === logicalCells));
           console.log("RF32 benchmark", JSON.stringify({ browser, mode, groups, samples }));
         }
+      }
+      if (process.env.ROWFRAME_RF37_BENCHMARK === "1") {
+        await benchmarkGrid({ browser, app, wideRow: field("wide_row"), evaluate, navigate, waitFor, measureGrid, rendererMemory });
       }
 
       await save(reportName("grid navigation"));
