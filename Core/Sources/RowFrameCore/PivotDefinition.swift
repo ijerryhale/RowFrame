@@ -90,7 +90,7 @@ public enum FieldPlacement: String, Sendable {
 }
 
 public enum DisplayFormat: String, Sendable {
-    case text, integer, decimal, boolean, date, member
+    case text, integer, decimal, boolean, date, member, currency
 
     fileprivate init(_ type: ValueType) {
         switch type {
@@ -122,8 +122,59 @@ public struct FieldDefinition: Sendable {
 }
 
 public enum MeasureAggregation: Equatable, Sendable {
+    public enum Kind: String, Sendable {
+        case sum, min, max, average, distinctCount, rowCount
+
+        public var isNumericAggregate: Bool {
+            switch self {
+            case .sum, .min, .max, .average: true
+            case .distinctCount, .rowCount: false
+            }
+        }
+    }
+
     case sum(FieldID)
+    case min(FieldID)
+    case max(FieldID)
+    case average(FieldID)
+    case distinctCount(FieldID)
     case rowCount
+
+    public var kind: Kind {
+        switch self {
+        case .sum: .sum
+        case .min: .min
+        case .max: .max
+        case .average: .average
+        case .distinctCount: .distinctCount
+        case .rowCount: .rowCount
+        }
+    }
+
+    public var fieldID: FieldID? {
+        switch self {
+        case .sum(let field), .min(let field), .max(let field), .average(let field), .distinctCount(let field): field
+        case .rowCount: nil
+        }
+    }
+
+    public func resultType(operand: ValueType?) -> ValueType {
+        switch self {
+        case .rowCount, .distinctCount: .integer
+        case .min, .max: operand == .integer ? .integer : .decimal
+        case .sum, .average: .decimal
+        }
+    }
+}
+
+public enum MeasureCurrency: Equatable, Sendable {
+    case scoped(FieldID)
+    case fixed(String)
+    case unresolved
+
+    public static func isCode(_ code: String) -> Bool {
+        code.utf8.count == 3 && code.utf8.allSatisfy { (65...90).contains($0) }
+    }
 }
 
 public enum MeasureRollup: String, CaseIterable, Sendable {
@@ -137,15 +188,19 @@ public struct MeasureDefinition: Sendable {
     public let format: DisplayFormat
     public let unit: String
     public let validRollups: Set<MeasureRollup>
+    public let decimalScale: Int?
+    public let currency: MeasureCurrency?
 
     public init(id: MeasureID, label: String, aggregation: MeasureAggregation, format: DisplayFormat,
-                unit: String, validRollups: Set<MeasureRollup>) {
+                unit: String, validRollups: Set<MeasureRollup>, decimalScale: Int? = nil, currency: MeasureCurrency? = nil) {
         self.id = id
         self.label = label
         self.aggregation = aggregation
         self.format = format
         self.unit = unit
         self.validRollups = validRollups
+        self.decimalScale = decimalScale
+        self.currency = currency
     }
 }
 

@@ -111,6 +111,10 @@ private struct DatasetMetadata: Content {
         let unit: String
         let validRollups: [String]
         let suggested: Bool?
+        let decimalScale: Int?
+        let currencyFieldId: String?
+        let currencyCode: String?
+        let requiresCurrencyPolicy: Bool?
 
         init(_ measure: MeasureDefinition, suggested: Bool?) {
             id = measure.id.rawValue
@@ -119,14 +123,12 @@ private struct DatasetMetadata: Content {
             unit = measure.unit
             self.suggested = suggested
             validRollups = MeasureRollup.allCases.filter { measure.validRollups.contains($0) }.map(\.rawValue)
-            switch measure.aggregation {
-            case .sum(let field):
-                aggregation = "sum"
-                fieldId = field.rawValue
-            case .rowCount:
-                aggregation = "rowCount"
-                fieldId = nil
-            }
+            aggregation = measure.aggregation.kind.rawValue
+            fieldId = measure.aggregation.fieldID?.rawValue
+            decimalScale = measure.decimalScale
+            if case .scoped(let field) = measure.currency { currencyFieldId = field.rawValue } else { currencyFieldId = nil }
+            if case .fixed(let code) = measure.currency { currencyCode = code } else { currencyCode = nil }
+            requiresCurrencyPolicy = measure.currency == .unresolved ? true : nil
         }
     }
 

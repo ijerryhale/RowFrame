@@ -9,6 +9,8 @@ enum MySQLReadFailure: Error {
     case invalidFilter(FieldID)
     case invalidInput(InputID)
     case deniedInput(InputID)
+    case currencyPolicyRequired
+    case currencyScopeRequired
     case sourceChanged
     case resultTooLarge
     case timedOut
@@ -192,12 +194,60 @@ struct MySQLPivotPlan: Sendable {
         let values: [PivotResult.Value?]
     }
 
+    private struct CurrencyScope {
+        let fields: [FieldID]
+        let cte: String
+        let projection: [String]
+        let whereClause: String
+
+        init(fields: [FieldID], bindings: [FieldID: MySQLFieldBinding]) throws {
+            self.fields = fields
+            if fields.isEmpty {
+                cte = ""
+                projection = []
+                whereClause = ""
+                return
+            }
+            let codes = try fields.enumerated().map { index, id in
+                guard let binding = bindings[id], case .text = binding else { throw MySQLReadFailure.invalidPlan }
+                let column = MySQLPivotSQL.comparisonColumn(binding)
+                let code = "MIN(\(column))"
+                return """
+                    IF(COUNT(*) = COUNT(\(column)) AND COUNT(DISTINCT \(column)) = 1
+                       AND REGEXP_LIKE(CONVERT(\(code) USING utf8mb4), '^[A-Z]{3}$', 'c'), \(code), NULL) AS currency_\(index)
+                    """
+            }
+            cte = ", currency_scope AS (SELECT COUNT(*) > 0 AS scope_has_rows, \(codes.joined(separator: ", ")) FROM scoped_rows)"
+            let aliases = fields.indices.map { "currency_\($0)" }
+            projection = (["scope_has_rows"] + aliases).map { "(SELECT \($0) FROM currency_scope) AS \($0)" }
+            let valid = aliases.map { "\($0) IS NOT NULL" }.joined(separator: " AND ")
+            // Gate every aggregate on the currency of the same filtered source snapshot.
+            whereClause = " WHERE (SELECT scope_has_rows = 0 OR (\(valid)) FROM currency_scope)"
+        }
+
+        func codes(from row: MySQLRow?) throws -> [FieldID: String] {
+            guard !fields.isEmpty else { return [:] }
+            guard let row, let hasRows = row.column("scope_has_rows")?.int else { throw MySQLReadFailure.invalidPlan }
+            guard hasRows != 0 else { return [:] }
+            var codes: [FieldID: String] = [:]
+            for (index, field) in fields.enumerated() {
+                guard let code = row.column("currency_\(index)")?.string, MeasureCurrency.isCode(code) else {
+                    throw MySQLReadFailure.currencyScopeRequired
+                }
+                codes[field] = code
+            }
+            return codes
+        }
+    }
+
     let sql: String
     let binds: [MySQLData]
     let permissions: PivotPermissions
     private let rows: [MySQLPivotSQL.Dimension]
     private let columns: [MySQLPivotSQL.Dimension]
     private let metrics: [PivotResult.Measure]
+    private let measureDefinitions: [MeasureDefinition]
+    private let currencyScope: CurrencyScope
 
     init(_ definition: PivotDefinition, dataset: AuthorizedDataset) throws {
         let catalog = dataset.catalog
@@ -219,20 +269,44 @@ struct MySQLPivotPlan: Sendable {
             guard let measure = catalog.measures.first(where: { $0.id == id }) else { throw MySQLReadFailure.invalidPlan }
             return measure
         }
+        measureDefinitions = measures
+        var seenCurrencies: Set<FieldID> = []
+        let currencyFields = try measures.compactMap { measure -> FieldID? in
+            switch measure.currency {
+            case .scoped(let id): return seenCurrencies.insert(id).inserted ? id : nil
+            case .unresolved: throw MySQLReadFailure.currencyPolicyRequired
+            default: return nil
+            }
+        }
+        let currency = try CurrencyScope(fields: currencyFields, bindings: fields)
+        currencyScope = currency
         var readColumns = Set(grouped.flatMap { $0.binding.columns })
+        for field in currencyFields {
+            guard let binding = fields[field] else { throw MySQLReadFailure.invalidPlan }
+            readColumns.insert(binding.valueColumn)
+        }
         let expressions: [String] = try measures.map { measure in
-            switch measure.aggregation {
-            case .sum(let field):
-                guard let binding = fields[field] else { throw MySQLReadFailure.invalidPlan }
-                readColumns.insert(binding.valueColumn)
-                return "SUM(\(MySQLCatalogView.quote(binding.valueColumn)))"
-            case .rowCount:
-                return "COUNT(*)"
+            guard let field = measure.aggregation.fieldID else { return "COUNT(*)" }
+            guard let binding = fields[field] else { throw MySQLReadFailure.invalidPlan }
+            readColumns.insert(binding.valueColumn)
+            let operand = MySQLPivotSQL.comparisonColumn(binding)
+            switch measure.aggregation.kind {
+            case .sum: return "SUM(\(operand))"
+            case .min: return "MIN(\(operand))"
+            case .max: return "MAX(\(operand))"
+            // A fixed-precision UNION column can clip a native AVG of a full-width DECIMAL.
+            case .average: return "CAST(AVG(\(operand)) AS CHAR)"
+            case .distinctCount: return "COUNT(DISTINCT \(operand))"
+            case .rowCount: throw MySQLReadFailure.invalidPlan
             }
         }
         metrics = measures.map { measure in
-            let kind: PivotResult.Measure.Kind = measure.aggregation == .rowCount ? .integer : .decimal
-            return .init(id: measure.id.rawValue, label: measure.label, valueType: kind)
+            let operand = measure.aggregation.fieldID.flatMap { fields[$0]?.valueType }
+            let kind: PivotResult.Measure.Kind = measure.aggregation.resultType(operand: operand) == .integer ? .integer : .decimal
+            let code: String?
+            if case .fixed(let fixed) = measure.currency { code = fixed } else { code = nil }
+            return .init(id: measure.id.rawValue, label: measure.label, valueType: kind, format: measure.format.rawValue,
+                         unit: measure.unit, decimalScale: measure.decimalScale, currencyCode: code)
         }
 
         var predicates = try MySQLPivotSQL.predicates(for: dataset, inputs: definition.inputs)
@@ -254,17 +328,17 @@ struct MySQLPivotPlan: Sendable {
                 let allowed = rollup.map { measures[position].validRollups.contains($0) } ?? true
                 return "\(allowed ? expression : "NULL") AS metric_\(position)"
             }
-            let projection = ["\(rowLevel) AS row_level", "\(columnLevel) AS column_level"] + dimensions + values
+            let projection = ["\(rowLevel) AS row_level", "\(columnLevel) AS column_level"] + dimensions + values + currency.projection
             let select = index == 0 ? MySQLPivotSQL.select : "SELECT"
             let grouping = groupColumns.isEmpty ? "" : " GROUP BY " + groupColumns.joined(separator: ", ")
-            return "\(select) \(projection.joined(separator: ", ")) FROM scoped_rows\(grouping)"
+            return "\(select) \(projection.joined(separator: ", ")) FROM scoped_rows\(currency.whereClause)\(grouping)"
         }
         let selectedColumns = readColumns.isEmpty ? "1 AS scope_marker"
             : readColumns.sorted().map(MySQLCatalogView.quote).joined(separator: ", ")
         sql = """
             WITH scoped_rows AS (
                 SELECT \(selectedColumns) FROM \(dataset.source.view.sql) \(predicates.whereClause)
-            )
+            )\(currency.cte)
             \(branches.joined(separator: "\nUNION ALL\n"))
             LIMIT \(MySQLPivotSQL.maxGroups + 1)
             """
@@ -294,7 +368,16 @@ struct MySQLPivotPlan: Sendable {
     }
 
     func result(from groups: [MySQLRow]) throws -> PivotResult {
+        let codes = try currencyScope.codes(from: groups.first)
         guard groups.count <= MySQLPivotSQL.maxGroups else { throw MySQLReadFailure.resultTooLarge }
+        let resultMetrics = metrics.enumerated().map { index, metric in
+            var metric = metric
+            if case .scoped(let field) = measureDefinitions[index].currency, let code = codes[field] {
+                metric.currencyCode = code
+                metric.unit = code
+            }
+            return metric
+        }
         var details: [Group] = []
         var rollups: [Group] = []
         for row in groups {
@@ -310,8 +393,16 @@ struct MySQLPivotPlan: Sendable {
                 guard field.buffer != nil else { return nil }
                 switch metric.valueType {
                 case .integer:
-                    return try .init(type: .integer, value: row.exactUnsigned(name))
+                    return try .init(type: .integer, value: row.exactInteger(name))
                 case .decimal:
+                    if measureDefinitions[index].aggregation.kind == .average {
+                        guard let text = field.string else { throw MySQLReadFailure.invalidPlan }
+                        let point = text.firstIndex(of: ".")
+                        let scale = point.map { text.distance(from: text.index(after: $0), to: text.endIndex) } ?? 0
+                        let padding = max(0, (metric.decimalScale ?? 4) - scale)
+                        let separator = point == nil && padding > 0 ? "." : ""
+                        return .init(type: .decimal, value: text + separator + String(repeating: "0", count: padding))
+                    }
                     return try .init(type: .decimal, value: row.exactDecimal(name))
                 }
             }
@@ -350,7 +441,7 @@ struct MySQLPivotPlan: Sendable {
         return PivotResult(
             rows: rowKeys.map(PivotResult.Axis.init),
             columns: columnKeys.map(PivotResult.Axis.init),
-            measures: metrics,
+            measures: resultMetrics,
             cells: positioned,
             totals: totals.sorted { order($0) < order($1) }
         )

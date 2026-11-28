@@ -81,6 +81,9 @@ struct PivotRoutes: Sendable {
                                     message: "This account cannot use the selected input value.")
         } catch MySQLReadFailure.invalidPlan {
             throw APIProblem(.serviceUnavailable, code: "dataset_unavailable", message: "The dataset definition could not be used.")
+        } catch MySQLReadFailure.currencyPolicyRequired {
+            throw APIProblem(.unprocessableEntity, code: "currency_policy_required",
+                             message: "Choose a measure with a readable currency field or ask an administrator to approve a normalized measure.")
         }
     }
 
@@ -227,7 +230,7 @@ struct PivotRoutes: Sendable {
             message = dataset.isDiscovered
                 ? "A selected field is unavailable or no longer supports this placement. Choose from the current dataset fields."
                 : "Check the field and its placement against the dataset catalog."
-        case .noMeasures, .unknownMeasure, .duplicateMeasure, .unsupportedAggregation:
+        case .noMeasures, .unknownMeasure, .duplicateMeasure, .unsupportedAggregation, .invalidMeasureDefinition:
             path = "/measures"
             message = dataset.isDiscovered
                 ? "Choose a measure from the current dataset. A saved measure may depend on a column that changed."

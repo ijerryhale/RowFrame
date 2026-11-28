@@ -513,6 +513,10 @@ export interface components {
                 measureId: components["schemas"]["Identifier"];
                 label: string;
                 unit: string;
+                /** @description A readable text field with a currency code for each row. Use this setting or normalizedCurrency. */
+                currencyFieldId?: components["schemas"]["Identifier"];
+                /** @description Administrator approval that the measure's source values are already in this currency. */
+                normalizedCurrency?: components["schemas"]["CurrencyCode"];
             }[];
             /** @description An equality input for each selected source field. The input type is derived from that field. */
             inputs: {
@@ -555,14 +559,23 @@ export interface components {
         MeasureDefinition: {
             id: components["schemas"]["Identifier"];
             label: string;
-            /** @constant */
-            aggregation: "sum";
+            /**
+             * @description Sum, minimum, maximum, and average accept exact numeric operands and ignore NULL. Distinct count counts non-null values, using member IDs for member fields.
+             * @enum {string}
+             */
+            aggregation: "sum" | "min" | "max" | "average" | "distinctCount";
             fieldId: components["schemas"]["Identifier"];
             format: components["schemas"]["DisplayFormat"];
             unit: string;
             validRollups: components["schemas"]["MeasureRollups"];
             /** @description Whether the discovered source recommends this measure in the builder. */
             suggested?: boolean;
+            /** @description Fractional digits for exact decimal results. */
+            decimalScale?: number;
+            currencyFieldId?: components["schemas"]["Identifier"];
+            currencyCode?: components["schemas"]["CurrencyCode"];
+            /** @description A workspace administrator must provide currency metadata to use this discovered measure. */
+            requiresCurrencyPolicy?: boolean;
         } | {
             id: components["schemas"]["Identifier"];
             label: string;
@@ -575,7 +588,8 @@ export interface components {
             suggested?: boolean;
         };
         /** @enum {string} */
-        DisplayFormat: "text" | "integer" | "decimal" | "boolean" | "date" | "member";
+        DisplayFormat: "text" | "integer" | "decimal" | "boolean" | "date" | "member" | "currency";
+        CurrencyCode: string;
         /** @description Totals this measure can return. A row total collapses columns and a column total collapses rows. */
         MeasureRollups: ("rowTotal" | "columnTotal" | "grandTotal")[];
         InputDefinition: {
@@ -712,6 +726,11 @@ export interface components {
             label: string;
             /** @enum {string} */
             valueType: "decimal" | "integer";
+            /** @enum {string} */
+            format?: "decimal" | "integer" | "currency";
+            unit?: string;
+            decimalScale?: number;
+            currencyCode?: components["schemas"]["CurrencyCode"];
         };
         PivotCell: {
             /** @description Zero-based index into rows. */
@@ -1686,6 +1705,19 @@ export interface operations {
                      *           "aggregation": "rowCount",
                      *           "format": "integer",
                      *           "unit": "rows",
+                     *           "validRollups": [
+                     *             "rowTotal",
+                     *             "columnTotal",
+                     *             "grandTotal"
+                     *           ]
+                     *         },
+                     *         {
+                     *           "id": "distinct-count-warehouse",
+                     *           "label": "Warehouse",
+                     *           "aggregation": "distinctCount",
+                     *           "fieldId": "warehouse",
+                     *           "format": "integer",
+                     *           "unit": "distinct values",
                      *           "validRollups": [
                      *             "rowTotal",
                      *             "columnTotal",

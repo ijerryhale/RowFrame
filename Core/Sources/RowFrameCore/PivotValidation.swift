@@ -12,6 +12,7 @@ public enum PivotValidationError: Error, Equatable, Sendable {
     case unknownMeasure(MeasureID)
     case duplicateMeasure(MeasureID)
     case unsupportedAggregation(MeasureID, FieldID)
+    case invalidMeasureDefinition(MeasureID)
     case emptyFilter(FieldID)
     case unknownInput(InputID)
     case duplicateInput(InputID)
@@ -36,12 +37,7 @@ extension PivotDefinition {
         for id in measures {
             guard let measure = dataset.measures.first(where: { $0.id == id }) else { throw .unknownMeasure(id) }
             guard selectedMeasures.insert(id).inserted else { throw .duplicateMeasure(id) }
-            if case .sum(let sourceID) = measure.aggregation {
-                let source = try dataset.field(sourceID)
-                guard source.valueType == .integer || source.valueType == .decimal else {
-                    throw .unsupportedAggregation(id, sourceID)
-                }
-            }
+            try dataset.validateMeasure(measure)
         }
 
         for filter in filters {
@@ -62,6 +58,41 @@ extension PivotDefinition {
 }
 
 extension DatasetDefinition {
+    public func validateMeasure(_ measure: MeasureDefinition) throws(PivotValidationError) {
+        let operand: ValueType?
+        if let source = measure.aggregation.fieldID {
+            let field = try self.field(source)
+            operand = field.valueType
+            if measure.aggregation.kind.isNumericAggregate, operand != .integer && operand != .decimal {
+                throw .unsupportedAggregation(measure.id, source)
+            }
+        } else {
+            operand = nil
+        }
+
+        let result = measure.aggregation.resultType(operand: operand)
+        if let scale = measure.decimalScale, !(0...30).contains(scale) || result != .decimal {
+            throw .invalidMeasureDefinition(measure.id)
+        }
+        guard (measure.format == .currency) == (measure.currency != nil) else {
+            throw .invalidMeasureDefinition(measure.id)
+        }
+        switch measure.currency {
+        case .scoped(let field):
+            guard measure.aggregation.kind.isNumericAggregate, try self.field(field).valueType == .text else {
+                throw .invalidMeasureDefinition(measure.id)
+            }
+        case .fixed(let code):
+            guard measure.aggregation.kind.isNumericAggregate, MeasureCurrency.isCode(code) else {
+                throw .invalidMeasureDefinition(measure.id)
+            }
+        case .unresolved:
+            guard measure.aggregation.kind.isNumericAggregate else { throw .invalidMeasureDefinition(measure.id) }
+        case nil:
+            guard measure.format.rawValue == result.rawValue else { throw .invalidMeasureDefinition(measure.id) }
+        }
+    }
+
     public func validateInputs(_ values: [PivotInput]) throws(PivotValidationError) {
         var providedInputs: Set<InputID> = []
         for input in values {

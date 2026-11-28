@@ -3,6 +3,7 @@ import type { Dataset, DatasetSummary, ReportSummary, SavedReport, WorkspaceApi 
 import { createPivotRunner, PivotRequestError } from "./pivotRun";
 import { FieldEstimates, type AvailableFieldProfile } from "./FieldEstimates";
 import { MemberFilters } from "./MemberFilters";
+import { measureLabel } from "./measureDisplay";
 import { PivotTable } from "./PivotTable";
 import { canRestoreDraft, clearSessionDraft, readSessionDraft, writeSessionDraft, type SessionDraft } from "./sessionDraft";
 import { newDraft, pivotDefinition, pivotInputs, restoreDraft, type DraftValue, type PivotGridState, type ReportDraft } from "./state";
@@ -70,17 +71,19 @@ function ReportError({ message, details }: { message: string; details?: PivotReq
   );
 }
 
-function Results({ state, rowAxis, columnAxis, display }: {
+function Results({ state, rowAxis, columnAxis, display, measureLabels }: {
   state: PivotGridState;
   rowAxis: string;
   columnAxis: string;
   display: ReportDraft["display"];
+  measureLabels: ReadonlyMap<string, { label: string }>;
 }) {
   switch (state.status) {
     case "idle": return <p className="status">Run the report to see results.</p>;
     case "loading": return <p className="status" role="status">Running pivot…</p>;
     case "cancelled": return <p className="status" role="status">Pivot cancelled.</p>;
-    case "ready": return <PivotTable result={state.result} rowAxis={rowAxis} columnAxis={columnAxis} display={display} />;
+    case "ready": return <PivotTable result={state.result} rowAxis={rowAxis} columnAxis={columnAxis} display={display}
+      measureLabels={measureLabels} />;
     case "error": return <ReportError {...state} />;
   }
 }
@@ -197,11 +200,11 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, onEdit, o
   const rank = (id: string) => profiledFields.get(id)?.sampledDistinctCount ?? Number.MAX_SAFE_INTEGER;
   const isWide = (id: string) => profile && (profiledFields.get(id)?.estimatedColumns ?? 0) > profile.detailColumnLimit;
   const fieldOptions = new Map(dataset.fields.map((field) => [field.id, field]));
-  const measures = dataset.measures.map(({ id, label, aggregation, suggested }) => ({
-    id,
-    label: aggregation === "sum" && dataset.kind !== "curated"
-      ? `Sum of ${suggested === undefined ? label.toLowerCase() : label}` : label,
-    suggested,
+  const measures = dataset.measures.map((measure) => ({
+    id: measure.id,
+    label: measureLabel(measure, dataset.kind === "curated"),
+    suggested: measure.suggested,
+    blocked: "requiresCurrencyPolicy" in measure && measure.requiresCurrencyPolicy === true,
   }));
   const nativeFields = dataset.measures.some(({ suggested }) => suggested !== undefined);
   const candidateAmounts = new Set(dataset.measures.flatMap((measure) =>
@@ -224,7 +227,7 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, onEdit, o
   const available = {
     rows: availableFields("rows"),
     columns: availableFields("columns"),
-    measures: measures.filter(({ id }) => !draft.measures.includes(id)),
+    measures: measures.filter(({ id, blocked }) => !blocked && !draft.measures.includes(id)),
   };
 
   function updatePlacement(placement: Placement, ids: readonly string[]) {
@@ -324,6 +327,7 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, onEdit, o
           rowAxis={rows.map(({ label }) => label).join(" / ") || "All rows"}
           columnAxis={columns.map(({ label }) => label).join(" / ") || "All columns"}
           display={draft.display}
+          measureLabels={measureOptions}
         />
       </section>
     </>

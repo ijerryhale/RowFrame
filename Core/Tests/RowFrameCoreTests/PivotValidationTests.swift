@@ -107,6 +107,26 @@ struct PivotValidationTests {
         }
     }
 
+    @Test func validatesTypedAggregationsAndCurrencyBindings() throws {
+        let measureID = MeasureID("test-measure")
+        let rollups: Set<MeasureRollup> = [.rowTotal, .columnTotal, .grandTotal]
+        let distinct = MeasureDefinition(id: measureID, label: "Customers", aggregation: .distinctCount(region),
+                                         format: .integer, unit: "members", validRollups: rollups)
+        try dataset.validateMeasure(distinct)
+        #expect(distinct.aggregation.resultType(operand: .member) == .integer)
+        let average = MeasureDefinition(id: measureID, label: "Average", aggregation: .average(region),
+                                        format: .decimal, unit: "amount", validRollups: rollups, decimalScale: 6)
+        #expect(throws: PivotValidationError.unsupportedAggregation(measureID, region)) {
+            try dataset.validateMeasure(average)
+        }
+        let invalidCurrency = MeasureDefinition(id: measureID, label: "Minimum", aggregation: .min(amount),
+                                                format: .currency, unit: "currency", validRollups: rollups,
+                                                decimalScale: 2, currency: .scoped(region))
+        #expect(throws: PivotValidationError.invalidMeasureDefinition(measureID)) {
+            try dataset.validateMeasure(invalidCurrency)
+        }
+    }
+
     @Test func validatesRequiredInputAndDate() {
         let missing = PivotDefinition(datasetID: datasetID, rows: [], columns: [], measures: [count])
         let invalidDate = PivotDefinition(

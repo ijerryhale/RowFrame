@@ -116,6 +116,10 @@ struct PivotResult: Content {
         let id: String
         let label: String
         let valueType: Kind
+        let format: String
+        var unit: String
+        let decimalScale: Int?
+        var currencyCode: String?
     }
     struct Value: Codable, Sendable {
         let type: Measure.Kind

@@ -190,6 +190,10 @@ actor PivotJobs {
             response = .init(queryId: id, status: .failed, error: .init(
                 code: "result_too_large", message: "The pivot exceeds the result limits. Add filters or remove an axis field."
             ))
+        } catch MySQLReadFailure.currencyScopeRequired {
+            response = .init(queryId: id, status: .failed, error: .init(
+                code: "currency_scope_required", message: "Filter to a single known currency or choose an approved normalized measure."
+            ))
         } catch {
             response = .init(queryId: id, status: .failed, error: .init(
                 code: "query_failed", message: "The database could not complete the pivot."

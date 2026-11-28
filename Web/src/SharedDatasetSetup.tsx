@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { CuratedDatasetDraft, CuratedDatasetRecord, Dataset, DatasetSummary, WorkspaceApi } from "./api/client";
+import { measureLabel } from "./reports/measureDisplay";
 
 type ConnectionApi = ReturnType<WorkspaceApi["connectionSetup"]>;
 
@@ -8,8 +9,8 @@ function initialDefinition(dataset: Dataset): CuratedDatasetDraft {
     label: dataset.label,
     grain: dataset.grain,
     fields: [],
-    measures: dataset.measures.filter((measure) => measure.suggested).map(({ id, label, unit }) => ({
-      measureId: id, label, unit,
+    measures: dataset.measures.filter((measure) => measure.suggested).map((measure) => ({
+      measureId: measure.id, label: measureLabel(measure), unit: measure.unit,
     })),
     inputs: [],
   };
@@ -31,6 +32,10 @@ function SharedDefinitionForm({ dataset, initial, connection, onPublished }: {
   function update(changes: Partial<CuratedDatasetDraft>) {
     setDraft((current) => ({ ...current, ...changes }));
     setFeedback(undefined);
+  }
+
+  function updateMeasure(id: string, changes: Partial<CuratedDatasetDraft["measures"][number]>) {
+    update({ measures: draft.measures.map((measure) => measure.measureId === id ? { ...measure, ...changes } : measure) });
   }
 
   async function publish(event: FormEvent<HTMLFormElement>) {
@@ -85,27 +90,47 @@ function SharedDefinitionForm({ dataset, initial, connection, onPublished }: {
         </details>
         <details>
           <summary>Shared measures</summary>
-          {dataset.measures.map(({ id, label, unit, aggregation }) => {
+          {dataset.measures.map((measure) => {
+            const { id, unit, aggregation } = measure;
             const selected = draft.measures.find(({ measureId }) => measureId === id);
-            const name = aggregation === "sum" ? `Sum of ${label}` : label;
+            const name = measureLabel(measure);
+            const numeric = aggregation !== "rowCount" && aggregation !== "distinctCount";
+            const inferred = "currencyFieldId" in measure && measure.currencyFieldId
+              ? fields.get(measure.currencyFieldId)?.label : undefined;
+            const requiresPolicy = "requiresCurrencyPolicy" in measure && measure.requiresCurrencyPolicy;
             return <div key={id} className="shared-option">
               <label className="checkbox-label">
                 <input type="checkbox" checked={!!selected} onChange={({ target }) => update({
-                  measures: target.checked ? [...draft.measures, { measureId: id, label, unit }]
+                  measures: target.checked ? [...draft.measures, { measureId: id, label: name, unit }]
                     : draft.measures.filter(({ measureId }) => measureId !== id),
                 })} />{name}
               </label>
               {selected && <div className="connection-fields">
                 <label>Label for {name}
-                  <input required maxLength={120} value={selected.label} onChange={({ target }) => update({
-                    measures: draft.measures.map((measure) => measure.measureId === id ? { ...measure, label: target.value } : measure),
-                  })} />
+                  <input required maxLength={120} value={selected.label} onChange={({ target }) => updateMeasure(id, { label: target.value })} />
                 </label>
                 <label>Unit for {name}
-                  <input required maxLength={120} value={selected.unit} onChange={({ target }) => update({
-                    measures: draft.measures.map((measure) => measure.measureId === id ? { ...measure, unit: target.value } : measure),
-                  })} />
+                  <input required maxLength={120} value={selected.unit} onChange={({ target }) => updateMeasure(id, { unit: target.value })} />
                 </label>
+                {numeric && <>
+                  <label>Currency field for {name}
+                    <select value={selected.currencyFieldId ?? ""} onChange={({ target }) => updateMeasure(id, {
+                      currencyFieldId: target.value || undefined, normalizedCurrency: undefined,
+                    })}>
+                      <option value="">{inferred ? `Use ${inferred}` : "Use source defaults"}</option>
+                      {dataset.fields.filter(({ valueType }) => valueType === "text").map(({ id: fieldId, label }) =>
+                        <option value={fieldId} key={fieldId}>{label}</option>)}
+                    </select>
+                  </label>
+                  <label>Approved normalized currency for {name}
+                    <input maxLength={3} pattern="[A-Z]{3}" placeholder="USD"
+                      value={selected.normalizedCurrency ?? ""} onChange={({ target }) => updateMeasure(id, {
+                        normalizedCurrency: target.value.toUpperCase() || undefined, currencyFieldId: undefined,
+                      })} />
+                  </label>
+                  {requiresPolicy && !selected.currencyFieldId && !selected.normalizedCurrency &&
+                    <p className="status">Choose a currency field or confirm the source values are already normalized.</p>}
+                </>}
               </div>}
             </div>;
           })}

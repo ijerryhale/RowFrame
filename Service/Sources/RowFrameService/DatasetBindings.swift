@@ -32,6 +32,14 @@ enum MySQLFieldBinding: Sendable {
         case .date: .date
         }
     }
+
+    var numericScale: Int? {
+        switch self {
+        case .integer: 0
+        case .decimal(_, _, let scale): scale
+        default: nil
+        }
+    }
 }
 
 struct DatasetBinding: Sendable {
@@ -79,11 +87,12 @@ struct DatasetBinding: Sendable {
         return DatasetDefinition(
             id: definition.id, label: definition.label, grain: definition.grain,
             fields: definition.fields.filter { granted.contains($0.id) },
-            measures: definition.measures.filter {
-                switch $0.aggregation {
-                case .sum(let source): granted.contains(source)
-                case .rowCount: true
+            measures: definition.measures.filter { measure in
+                if let field = measure.aggregation.fieldID, !granted.contains(field) { return false }
+                if case .scoped(let currency) = measure.currency {
+                    return granted.contains(currency)
                 }
+                return true
             },
             inputs: grantedInputs
         )
@@ -109,12 +118,16 @@ struct DatasetBinding: Sendable {
                 .init(id: amount, label: "Line amount", valueType: .decimal, allowedPlacements: [.filters]),
             ],
             measures: [
-                .init(id: MeasureID("sum-line-amount"), label: "Line amount", aggregation: .sum(amount),
-                      format: .decimal, unit: "fixture currency", validRollups: rollups),
+                numericMeasure("sum-line-amount", label: "Line amount", aggregation: .sum(amount), operand: .decimal, scale: 2, currency: .fixed("USD")),
                 rowCount,
+                numericMeasure("min-line-amount", label: "Line amount", aggregation: .min(amount), operand: .decimal, scale: 2, currency: .fixed("USD")),
+                numericMeasure("max-line-amount", label: "Line amount", aggregation: .max(amount), operand: .decimal, scale: 2, currency: .fixed("USD")),
+                numericMeasure("average-line-amount", label: "Line amount", aggregation: .average(amount), operand: .decimal, scale: 2, currency: .fixed("USD")),
+                distinctMeasure("distinct-count-region", field: region, label: "Region"),
+                distinctMeasure("distinct-count-channel", field: channel, label: "Channel"),
             ]
         ),
-        revision: "1", viewName: "approved_order_lines",
+        revision: "2", viewName: "approved_order_lines",
         fields: [
             region: .unsignedMember(id: "region_id", label: "region_label"),
             channel: .unsignedMember(id: "channel_id", label: "channel_label"),
@@ -145,6 +158,29 @@ struct DatasetBinding: Sendable {
         fieldGrants: [.administrator: [region, eventType], .broadAnalyst: [region, eventType],
                       .restrictedAnalyst: [region, eventType]]
     )
+
+    static func numericMeasure(
+        _ id: String, label: String, aggregation: MeasureAggregation, operand: ValueType, scale: Int,
+        currency: MeasureCurrency? = nil, unit: String = "source units"
+    ) -> MeasureDefinition {
+        let result = aggregation.resultType(operand: operand)
+        let format: DisplayFormat = currency != nil ? .currency : (result == .integer ? .integer : .decimal)
+        let resultScale = aggregation.kind == .average ? min(30, scale + 4) : scale
+        let resultUnit: String
+        switch currency {
+        case .fixed(let code): resultUnit = code
+        case .scoped, .unresolved: resultUnit = "currency"
+        case nil: resultUnit = unit
+        }
+        return MeasureDefinition(id: MeasureID(id), label: label, aggregation: aggregation, format: format,
+                                 unit: resultUnit, validRollups: rollups, decimalScale: result == .decimal ? resultScale : nil,
+                                 currency: currency)
+    }
+
+    static func distinctMeasure(_ id: String, field: FieldID, label: String) -> MeasureDefinition {
+        .init(id: MeasureID(id), label: label, aggregation: .distinctCount(field), format: .integer,
+              unit: "distinct values", validRollups: rollups)
+    }
 }
 
 extension FixtureWorkspace {

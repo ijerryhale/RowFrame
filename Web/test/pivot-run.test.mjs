@@ -1,8 +1,18 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
+import { formatMeasureValue } from "../src/reports/measureDisplay.ts";
 import { createPivotRunner, PivotRequestError } from "../src/reports/pivotRun.ts";
 import { pivotDefinition, restoreDraft, toGrid } from "../src/reports/state.ts";
+
+test("measure formatting preserves exact digits and applies the declared scale", () => {
+  assert.equal(formatMeasureValue("-9223372036854775808", { format: "integer" }), "-9,223,372,036,854,775,808");
+  assert.equal(formatMeasureValue("123456789012345678901.25", {
+    format: "currency", currencyCode: "USD", decimalScale: 6,
+  }), "USD 123,456,789,012,345,678,901.250000");
+  assert.equal(formatMeasureValue("1.2345", { format: "decimal", decimalScale: 2 }), "1.2345");
+  assert.equal(formatMeasureValue("1234.25", {}), "1234.25");
+});
 
 const definition = {
   datasetId: "order-lines",

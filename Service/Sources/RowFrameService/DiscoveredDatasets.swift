@@ -51,6 +51,8 @@ struct CuratedDatasetDraft: Content {
         let measureId: String
         let label: String
         let unit: String
+        let currencyFieldId: String?
+        let normalizedCurrency: String?
     }
 
     struct Input: Content {
@@ -137,15 +139,27 @@ struct DiscoveredDatasetFactory {
             field(column).map { (FieldID("field." + DiscoveredDatasetID.encode(column.name)), $0) }
         }
         let fields = Dictionary(uniqueKeysWithValues: supported)
-        let candidates = [DatasetBinding.rowCount] + supported.compactMap { id, binding -> MeasureDefinition? in
-            guard binding.valueType == .integer || binding.valueType == .decimal else { return nil }
-            let measureID = MeasureID("sum." + DiscoveredDatasetID.encode(binding.valueColumn))
-            return MeasureDefinition(id: measureID, label: binding.valueColumn, aggregation: .sum(id),
-                                     format: .decimal, unit: "source units", validRollups: DatasetBinding.rollups)
+        let currencyColumns = source.columns.map(\.name).filter(isCurrencyColumn)
+        let candidates = [DatasetBinding.rowCount] + supported.flatMap { id, binding in
+            let column = binding.valueColumn
+            let suffix = DiscoveredDatasetID.encode(column)
+            let distinct = DatasetBinding.distinctMeasure("distinctCount." + suffix, field: id, label: column)
+            guard let scale = binding.numericScale else { return [distinct] }
+            let currency = inferredCurrency(for: column, markers: currencyColumns, fields: fields)
+            return [.sum(id), .min(id), .max(id), .average(id)].map { (aggregation: MeasureAggregation) in
+                DatasetBinding.numericMeasure(aggregation.kind.rawValue + "." + suffix, label: column, aggregation: aggregation,
+                                              operand: binding.valueType, scale: scale, currency: currency)
+            } + [distinct]
         }
         let suggestions = Set(candidates.filter { measure in
-            guard case .sum(let field) = measure.aggregation, let name = fields[field]?.valueColumn.lowercased() else { return true }
-            return name != "id" && !name.hasSuffix("_id")
+            if measure.currency == .unresolved { return false }
+            switch measure.aggregation {
+            case .rowCount: return true
+            case .sum(let field):
+                guard let name = fields[field]?.valueColumn.lowercased() else { return false }
+                return name != "id" && !name.hasSuffix("_id")
+            default: return false
+            }
         }.map(\.id))
 
         var labels: [FieldID: String] = [:]
@@ -164,8 +178,16 @@ struct DiscoveredDatasetFactory {
             measures = try draft.measures.map { measure in
                 guard let available = byID[measure.measureId], seen.insert(measure.measureId).inserted,
                       label(measure.label), label(measure.unit) else { throw invalidDefinition }
+                let currency = try publicationCurrency(measure, available: available, fields: fields)
+                let unit: String
+                switch currency {
+                case .fixed(let code): unit = code
+                case .scoped, .unresolved: unit = "currency"
+                case nil: unit = measure.unit
+                }
                 return MeasureDefinition(id: available.id, label: measure.label, aggregation: available.aggregation,
-                                         format: available.format, unit: measure.unit, validRollups: available.validRollups)
+                                         format: currency == nil ? available.format : .currency, unit: unit,
+                                         validRollups: available.validRollups, decimalScale: available.decimalScale, currency: currency)
             }
             for input in draft.inputs {
                 let fieldID = FieldID(input.fieldId)
@@ -186,10 +208,61 @@ struct DiscoveredDatasetFactory {
         let grants = Set(fields.keys)
         let definition = DatasetDefinition(id: DatasetID(id.value), label: title, grain: grain,
                                            fields: definitions, measures: measures, inputs: inputs)
-        return DatasetBinding(definition: definition, revision: "\(revision ?? "discovered"):\(fingerprint)", viewName: source.name,
+        for measure in measures {
+            do { try definition.validateMeasure(measure) } catch { throw invalidDefinition }
+        }
+        return DatasetBinding(definition: definition, revision: "rf20:\(revision ?? "discovered"):\(fingerprint)", viewName: source.name,
                               fields: fields, inputs: inputBindings, rowPolicy: .unrestricted,
                               fieldGrants: [.administrator: grants, .broadAnalyst: grants], schema: source.schema,
                               suggestedMeasures: draft == nil ? suggestions : Set(measures.map(\.id)))
+    }
+
+    private static func publicationCurrency(
+        _ measure: CuratedDatasetDraft.Measure, available: MeasureDefinition, fields: [FieldID: MySQLFieldBinding]
+    ) throws -> MeasureCurrency? {
+        if let code = measure.normalizedCurrency {
+            guard available.aggregation.kind.isNumericAggregate, measure.currencyFieldId == nil, MeasureCurrency.isCode(code) else {
+                throw invalidDefinition
+            }
+            return .fixed(code)
+        }
+        if let field = measure.currencyFieldId.map(FieldID.init) {
+            guard available.aggregation.kind.isNumericAggregate, fields[field]?.valueType == .text else { throw invalidDefinition }
+            return .scoped(field)
+        }
+        let unit = measure.unit.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let declaresCurrency = available.aggregation.kind.isNumericAggregate &&
+            (unit == "CURRENCY" || (MeasureCurrency.isCode(unit) && Locale.Currency(unit).isISOCurrency))
+        guard available.currency != .unresolved, available.currency != nil || !declaresCurrency else {
+            throw APIProblem(.unprocessableEntity, code: "currency_policy_required",
+                             message: "Choose a readable currency code field or an approved normalized currency for this measure.")
+        }
+        return available.currency
+    }
+
+    private static func isCurrencyColumn(_ column: String) -> Bool {
+        let name = column.lowercased()
+        return name == "currency" || name == "currency_code" || name.hasSuffix("_currency") || name.hasSuffix("_currency_code")
+    }
+
+    private static func inferredCurrency(
+        for column: String, markers: [String], fields: [FieldID: MySQLFieldBinding]
+    ) -> MeasureCurrency? {
+        let name = column.lowercased()
+        let related = markers.filter { marker in
+            [name + "_currency", name + "_currency_code"].contains(marker.lowercased())
+        }
+        // An explicitly paired currency field also identifies money columns with business-specific names.
+        let monetary: Set<Substring> = ["amount", "price", "cost", "revenue", "fee", "payment", "balance",
+                                       "currency", "tax", "charge", "subtotal"]
+        guard !related.isEmpty || name.split(separator: "_").contains(where: monetary.contains) else { return nil }
+        let global = markers.filter { ["currency", "currency_code"].contains($0.lowercased()) }
+        let applicable = related.isEmpty ? global : related
+        if applicable.count == 1, let marker = applicable.first {
+            let field = FieldID("field." + DiscoveredDatasetID.encode(marker))
+            return fields[field]?.valueType == .text ? .scoped(field) : .unresolved
+        }
+        return .unresolved
     }
 
     private static func label(_ value: String, limit: Int = 120) -> Bool {

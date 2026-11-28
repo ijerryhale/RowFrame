@@ -1,4 +1,5 @@
 import { Fragment, useMemo, type ReactNode } from "react";
+import { formatMeasureValue } from "./measureDisplay";
 import { toGrid, type GridCell, type ReportDraft } from "./state";
 
 type Grid = ReturnType<typeof toGrid>;
@@ -35,11 +36,14 @@ function resultCells(grid: Grid, cells: readonly GridCell[], excludeZeros: boole
     addGap(column);
     for (const [index, value] of values.entries()) {
       if (measureIndex !== undefined && index !== measureIndex) continue;
+      const measure = grid.measures[index];
+      const hidden = value.type !== "null" && excludeZeros && /^-?0+(?:\.0+)?$/.test(value.exact);
       entries.push(
-        <td key={`${grid.columns[column].key}-${grid.measures[index].id}`} className="number-cell">
+        <td key={`${grid.columns[column].key}-${measure.id}`} className="number-cell"
+          title={value.type !== "null" && !hidden ? value.exact : undefined}>
           {value.type === "null"
             ? <span className="null-value">NULL</span>
-            : excludeZeros && /^-?0+(?:\.0+)?$/.test(value.exact) ? "" : value.exact}
+            : hidden ? "" : formatMeasureValue(value.exact, measure)}
         </td>,
       );
     }
@@ -49,11 +53,12 @@ function resultCells(grid: Grid, cells: readonly GridCell[], excludeZeros: boole
   return entries;
 }
 
-export function PivotTable({ result, rowAxis, columnAxis, display }: {
+export function PivotTable({ result, rowAxis, columnAxis, display, measureLabels }: {
   result: Parameters<typeof toGrid>[0];
   rowAxis: string;
   columnAxis: string;
   display: ReportDraft["display"];
+  measureLabels: ReadonlyMap<string, { label: string }>;
 }) {
   const grid = useMemo(() => toGrid(result, display.memberLabels), [result, display.memberLabels]);
   if (grid.rows.length === 0 || grid.columns.length === 0) return <p role="status">No matching data.</p>;
@@ -82,7 +87,7 @@ export function PivotTable({ result, rowAxis, columnAxis, display }: {
           {!measuresOnRows && <tr>
             {grid.columns.map((column) => (
               <Fragment key={column.key}>
-                {grid.measures.map((measure) => <th key={measure.id} scope="col">{measure.label}</th>)}
+                {grid.measures.map((measure) => <th key={measure.id} scope="col">{measureLabels.get(measure.id)?.label ?? measure.label}</th>)}
               </Fragment>
             ))}
           </tr>}
@@ -95,7 +100,7 @@ export function PivotTable({ result, rowAxis, columnAxis, display }: {
                   {measureIndex === 0 && (
                     <th scope="rowgroup" rowSpan={grid.measures.length}><HeaderLabel header={row} total="Total" /></th>
                   )}
-                  <th scope="row" className="measure-row-label">{measure.label}</th>
+                  <th scope="row" className="measure-row-label">{measureLabels.get(measure.id)?.label ?? measure.label}</th>
                   {resultCells(grid, grid.cells[index], display.excludeZeros, measureIndex)}
                 </tr>
               ))}

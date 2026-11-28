@@ -326,6 +326,13 @@ paths:
                     format: integer
                     unit: rows
                     validRollups: [rowTotal, columnTotal, grandTotal]
+                  - id: distinct-count-warehouse
+                    label: Warehouse
+                    aggregation: distinctCount
+                    fieldId: warehouse
+                    format: integer
+                    unit: distinct values
+                    validRollups: [rowTotal, columnTotal, grandTotal]
                 inputs:
                   - { id: selected-warehouse, label: Warehouse, valueType: member, required: true, memberFieldId: warehouse }
         '401': { $ref: '#/components/responses/AuthenticationRequired' }
@@ -524,6 +531,11 @@ paths:
                     queryId: query-1
                     status: failed
                     error: { code: query_timeout, message: The query exceeded its time limit. }
+                multipleCurrencies:
+                  value:
+                    queryId: query-2
+                    status: failed
+                    error: { code: currency_scope_required, message: Filter to a single known currency or choose an approved normalized measure. }
                 completed:
                   value:
                     queryId: query-1
@@ -536,8 +548,8 @@ paths:
                         - members: [{ fieldId: stock-state, memberId: '12', label: Available }]
                         - members: [{ fieldId: stock-state, memberId: '13', label: Reserved }]
                       measures:
-                        - { id: sum-quantity-on-hand, label: Quantity on hand, valueType: decimal }
-                        - { id: row-count, label: Row count, valueType: integer }
+                        - { id: sum-quantity-on-hand, label: Quantity on hand, valueType: decimal, format: decimal, unit: items, decimalScale: 2 }
+                        - { id: row-count, label: Row count, valueType: integer, format: integer, unit: rows }
                       cells:
                         - row: 0
                           column: 0
@@ -884,6 +896,7 @@ components:
             - { fieldId: field.c2l0ZV9pZA, label: Site }
           measures:
             - { measureId: row-count, label: Inspections, unit: events }
+            - { measureId: average.bm9ybWFsaXplZF9jb3N0, label: Average normalized cost, unit: USD, normalizedCurrency: USD }
           inputs:
             - { fieldId: field.c2l0ZV9pZA, label: Site ID, required: true }
     CuratedPublication:
@@ -1186,6 +1199,12 @@ components:
               measureId: { $ref: '#/components/schemas/Identifier' }
               label: { type: string, minLength: 1, maxLength: 120 }
               unit: { type: string, minLength: 1, maxLength: 120 }
+              currencyFieldId:
+                description: A readable text field with a currency code for each row. Use this setting or normalizedCurrency.
+                $ref: '#/components/schemas/Identifier'
+              normalizedCurrency:
+                description: Administrator approval that the measure's source values are already in this currency.
+                $ref: '#/components/schemas/CurrencyCode'
         inputs:
           type: array
           description: An equality input for each selected source field. The input type is derived from that field.
@@ -1253,12 +1272,25 @@ components:
           properties:
             id: { $ref: '#/components/schemas/Identifier' }
             label: { type: string }
-            aggregation: { type: string, const: sum }
+            aggregation:
+              type: string
+              enum: [sum, min, max, average, distinctCount]
+              description: Sum, minimum, maximum, and average accept exact numeric operands and ignore NULL. Distinct count counts non-null values, using member IDs for member fields.
             fieldId: { $ref: '#/components/schemas/Identifier' }
             format: { $ref: '#/components/schemas/DisplayFormat' }
             unit: { type: string, minLength: 1 }
             validRollups: { $ref: '#/components/schemas/MeasureRollups' }
             suggested: { type: boolean, description: Whether the discovered source recommends this measure in the builder. }
+            decimalScale:
+              description: Fractional digits for exact decimal results.
+              type: integer
+              minimum: 0
+              maximum: 30
+            currencyFieldId: { $ref: '#/components/schemas/Identifier' }
+            currencyCode: { $ref: '#/components/schemas/CurrencyCode' }
+            requiresCurrencyPolicy:
+              description: A workspace administrator must provide currency metadata to use this discovered measure.
+              type: boolean
         - type: object
           additionalProperties: false
           required: [id, label, aggregation, format, unit, validRollups]
@@ -1272,7 +1304,10 @@ components:
             suggested: { type: boolean, description: Whether the discovered source recommends this measure in the builder. }
     DisplayFormat:
       type: string
-      enum: [text, integer, decimal, boolean, date, member]
+      enum: [text, integer, decimal, boolean, date, member, currency]
+    CurrencyCode:
+      type: string
+      pattern: '^[A-Z]{3}$'
     MeasureRollups:
       description: Totals this measure can return. A row total collapses columns and a column total collapses rows.
       type: array
@@ -1505,6 +1540,10 @@ components:
         id: { $ref: '#/components/schemas/Identifier' }
         label: { type: string }
         valueType: { type: string, enum: [decimal, integer] }
+        format: { type: string, enum: [decimal, integer, currency] }
+        unit: { type: string }
+        decimalScale: { type: integer, minimum: 0, maximum: 30 }
+        currencyCode: { $ref: '#/components/schemas/CurrencyCode' }
     PivotCell:
       type: object
       additionalProperties: false

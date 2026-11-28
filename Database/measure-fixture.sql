@@ -1,0 +1,42 @@
+CREATE DATABASE rowframe_metrics;
+
+CREATE TABLE rowframe_metrics.samples (
+    id BIGINT UNSIGNED PRIMARY KEY,
+    region VARCHAR(16) NOT NULL,
+    channel VARCHAR(16) NOT NULL,
+    customer_id BIGINT UNSIGNED,
+    units BIGINT,
+    currency_code VARCHAR(3),
+    line_amount DECIMAL(28, 2),
+    normalized_amount DECIMAL(28, 2),
+    wide_value DECIMAL(65, 0)
+) ENGINE = InnoDB;
+
+-- The normalized fixture operand is declared USD, independently of the original currency.
+INSERT INTO rowframe_metrics.samples
+    (id, region, channel, customer_id, units, currency_code, line_amount, normalized_amount)
+VALUES
+    (1, 'North', 'Direct',  9007199254740993, -5, 'USD', 1.00, 1.00),
+    (2, 'North', 'Direct',  9007199254740993, -6, 'USD', 4.00, 4.00),
+    (3, 'North', 'Partner', 9007199254740994, 6, 'USD', 10.00, 10.00),
+    (4, 'South', 'Direct',  9007199254740993, NULL, 'USD', NULL, NULL),
+    (5, 'South', 'Partner', NULL, 0, 'USD', 0.00, 0.00),
+    (6, 'North', 'Direct',  9007199254740994, 8, 'EUR', 11.00, 12.10),
+    (7, 'South', 'Other',   9007199254740995, 7, 'EUR', 2.15, 2.36),
+    (8, 'South', 'Other',   9007199254740995, NULL, NULL, 7.80, 8.51),
+    (9, 'South', 'Other',   NULL, NULL, 'usd', 2.25, 2.50),
+    (10, 'North', 'Partner', 9007199254740994, -9223372036854775808, 'USD',
+         123456789012345678901.25, 123456789012345678901.25);
+
+UPDATE rowframe_metrics.samples SET wide_value = REPEAT('9', 65) WHERE id = 10;
+
+CREATE TABLE rowframe_metrics.column_scope (
+    id INT PRIMARY KEY,
+    amount DECIMAL(12, 2) NOT NULL,
+    currency_code VARCHAR(3) NOT NULL
+) ENGINE = InnoDB;
+
+INSERT INTO rowframe_metrics.column_scope VALUES (1, 1.00, 'USD'), (2, 2.00, 'EUR');
+
+GRANT SELECT ON rowframe_metrics.samples TO 'rowframe_query'@'127.0.0.1';
+GRANT SELECT (id, amount) ON rowframe_metrics.column_scope TO 'rowframe_query'@'127.0.0.1';

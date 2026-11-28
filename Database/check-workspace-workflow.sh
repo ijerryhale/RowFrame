@@ -154,6 +154,8 @@ node Database/check-catalog.mjs
 node Database/check-discovered-datasets.mjs
 "${mysql[@]}" < Database/field-profile-fixture.sql
 node Database/check-field-profiles.mjs
+"${mysql[@]}" < Database/measure-fixture.sql
+node Database/check-aggregations.mjs
 
 if [[ ${1:-} == --browser ]]; then
     printf '\nBrowser fixture running at https://127.0.0.1:8443/\n'

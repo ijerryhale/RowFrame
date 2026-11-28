@@ -205,7 +205,8 @@ and provides the metadata for later dataset and join workflows.
 Analysts with unrestricted row access can choose a readable table or view
 from the dataset picker as soon as it is in the active connection's approved
 scope. They can use exact integer and decimal columns, dates, and short
-character columns as dimensions. Numeric columns also offer Sum, and each
+character columns as dimensions. Exact numeric columns offer Sum, Minimum,
+Maximum, and Average. Supported dimensions offer Distinct count, and each
 source offers Row count. The report keeps stable source and column IDs and
 rechecks metadata and grants on rerun and refresh.
 
@@ -222,6 +223,27 @@ set the fixture connection's database and approved schema to
 approved views. To enable discovered-source report IDs in an existing local
 report store, run `Database/provision-local.sh` to apply the idempotent
 report-store migration.
+
+### Measure values and totals
+
+Each detail cell, axis total, and grand total aggregates its own authorized
+source rows after inputs and filters. Sum, Minimum, Maximum, and Average
+skip NULL operands and return NULL when no operand remains. Distinct count
+counts unique non-NULL values, using member IDs for member fields. Row
+count includes every row. Both counts return zero on empty input.
+
+Minimum and Maximum keep the operand's numeric type. Sum and Average use
+exact decimals. Sum and decimal extrema keep the source scale. Average
+uses the source scale plus four decimal places, capped at 30. The API
+returns numbers as exact strings and the grid applies the measure's display
+format and scale.
+
+Discovered money columns can use a readable currency column found by name.
+Shared dataset definitions can specify that column or approve a column
+whose values are already normalized to a declared currency. With a currency
+column, every row in the filtered scope must carry the same valid currency
+code before any monetary detail or total can be returned. Empty input
+keeps its usual aggregate results. The built-in order-line fixture uses USD.
 
 ### Field estimates and member filters
 

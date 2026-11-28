@@ -100,7 +100,7 @@ struct MySQLFixtureDatabase: Sendable {
             try await control.install { await interrupt(connection, id: id, logger: logger) }
             let lockSeconds = (statementMilliseconds + 999) / 1000
             _ = try await connection.simpleQuery(
-                "SET SESSION max_execution_time = \(statementMilliseconds), SESSION lock_wait_timeout = \(lockSeconds)"
+                "SET SESSION max_execution_time = \(statementMilliseconds), SESSION lock_wait_timeout = \(lockSeconds), SESSION div_precision_increment = 4"
             ).get()
             try await control.check()
             let rows = try await connection.query(sql, binds).get()
@@ -146,6 +146,13 @@ struct MySQLFixtureDatabase: Sendable {
 }
 
 extension MySQLRow {
+    func exactInteger(_ name: String) throws -> String {
+        guard let field = column(name) else { throw MySQLReadFailure.invalidPlan }
+        if field.isUnsigned { return try exactUnsigned(name) }
+        guard let value = field.int64 else { throw MySQLReadFailure.invalidPlan }
+        return String(value)
+    }
+
     func exactUnsigned(_ name: String) throws -> String {
         guard let number = column(name)?.uint64 else {
             throw StartupError("Invalid unsigned MySQL value in \(name).")
