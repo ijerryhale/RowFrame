@@ -15,11 +15,40 @@ actor MySQLConnectionSetup {
     }
 
     nonisolated func register(on signedIn: any RoutesBuilder) {
-        let routes = signedIn.grouped("workspaces", ":workspaceId", "connection")
+        let workspace = signedIn.grouped("workspaces", ":workspaceId")
+        workspace.get("catalog", use: catalog)
+        let routes = workspace.grouped("connection")
         routes.get(use: read)
         let writable = routes.grouped(RequireCSRF())
         writable.on(.POST, "test", body: .collect(maxSize: "16kb"), use: test)
         writable.on(.PUT, body: .collect(maxSize: "16kb"), use: save)
+    }
+
+    private func catalog(_ request: Request) async throws -> MySQLCatalogDiscovery.Page {
+        let (workspace, session) = try authorize(request)
+        guard let parameters = try? request.query.decode(MySQLCatalogDiscovery.Parameters.self) else {
+            throw MySQLCatalogDiscovery.invalidParameters
+        }
+        do {
+            let active = try profiles.activeProfile(for: workspace)
+            let connection = try profiles.connection(for: active)
+            let discovery = try MySQLCatalogDiscovery(mysql: profiles.reportingDatabase(for: connection), profile: active)
+            let page = try await discovery.read(parameters, on: request.eventLoop)
+            try session.requireActive()
+            let current = try profiles.activeProfile(for: workspace)
+            guard try profiles.connection(for: current).revision == connection.revision else { throw Self.changed }
+            return page
+        } catch MySQLProfileError.connectionTimedOut {
+            try session.requireActive()
+            throw APIProblem(.gatewayTimeout, code: "catalog_timeout", message: "The MySQL catalog read timed out. Narrow the request and try again.")
+        } catch let problem as APIProblem {
+            try session.requireActive()
+            throw problem
+        } catch {
+            try session.requireActive()
+            throw APIProblem(.serviceUnavailable, code: "catalog_unavailable",
+                             message: "The workspace MySQL catalog could not be read. Check the active connection and grants.")
+        }
     }
 
     private func read(_ request: Request) async throws -> Settings {

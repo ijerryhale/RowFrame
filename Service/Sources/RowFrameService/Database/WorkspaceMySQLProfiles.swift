@@ -3,11 +3,17 @@ import Foundation
 import NIOCore
 import Vapor
 
-struct WorkspaceMySQLSource: Sendable {
+struct WorkspaceMySQLConnection: Sendable {
     let profile: MySQLConnectionProfile
-    let view: MySQLCatalogView
     let address: SocketAddress
     let revision: String
+}
+
+struct WorkspaceMySQLSource: Sendable {
+    let connection: WorkspaceMySQLConnection
+    let view: MySQLCatalogView
+
+    var revision: String { connection.revision }
 }
 
 struct WorkspaceMySQLProfiles: Sendable {
@@ -66,20 +72,29 @@ struct WorkspaceMySQLProfiles: Sendable {
     }
 
     func source(for profile: MySQLConnectionProfile, dataset: PublishedDataset) throws -> WorkspaceMySQLSource {
-        try Self.validate(profile)
+        let connection = try connection(for: profile)
         let view = dataset.view(in: profile.database)
         guard profile.allows(view) else {
             throw MySQLProfileError.sourceNotAllowed
         }
+        return WorkspaceMySQLSource(connection: connection, view: view)
+    }
+
+    func connection(for profile: MySQLConnectionProfile) throws -> WorkspaceMySQLConnection {
+        try Self.validate(profile)
         let address = try network.address(for: profile)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         let revision = Data(SHA256.hash(data: try encoder.encode(profile) + Data(address.description.utf8))).base64EncodedString()
-        return WorkspaceMySQLSource(profile: profile, view: view, address: address, revision: revision)
+        return WorkspaceMySQLConnection(profile: profile, address: address, revision: revision)
     }
 
     func database(for source: WorkspaceMySQLSource) throws -> MySQLFixtureDatabase {
-        let profile = source.profile
+        try MySQLFixtureDatabase(mysql: reportingDatabase(for: source.connection), source: source.view)
+    }
+
+    func reportingDatabase(for connection: WorkspaceMySQLConnection) throws -> LocalMySQL {
+        let profile = connection.profile
         let resources = resourcesFile.flatMap { try? readMySQLSettings(Resources.self, from: URL(fileURLWithPath: $0)) }
         let secret = profile.secretRef == "fixture-reporting"
             ? ReportingSecret(username: "rowframe_query", passwordFile: Environment.get("ROWFRAME_MYSQL_QUERY_PASSWORD_FILE") ?? ".mysql/query-password")
@@ -94,11 +109,8 @@ struct WorkspaceMySQLProfiles: Sendable {
         guard let caPath, let tls = try? LocalMySQL.verifiedTLS(caPath: caPath) else {
             throw MySQLProfileError.trustUnavailable
         }
-        return MySQLFixtureDatabase(
-            mysql: LocalMySQL(host: profile.host, port: profile.port, username: secret.username, database: profile.database,
-                              password: password, tls: tls, address: source.address),
-            source: source.view
-        )
+        return LocalMySQL(host: profile.host, port: profile.port, username: secret.username, database: profile.database,
+                          password: password, tls: tls, address: connection.address)
     }
 
     func test(_ profile: MySQLConnectionProfile, for workspace: FixtureWorkspace, on loop: any EventLoop) async throws -> MySQLConnectionReading {
@@ -106,8 +118,9 @@ struct WorkspaceMySQLProfiles: Sendable {
     }
 
     func test(_ source: WorkspaceMySQLSource, for workspace: FixtureWorkspace, on loop: any EventLoop) async throws -> MySQLConnectionReading {
-        let definitions = approvedDatasets(for: source.profile, workspace: workspace)
-        return try await database(for: source).test(definitions, schema: source.profile.database, on: loop)
+        let profile = source.connection.profile
+        let definitions = approvedDatasets(for: profile, workspace: workspace)
+        return try await database(for: source).test(definitions, schema: profile.database, on: loop)
     }
 
     func save(_ profile: MySQLConnectionProfile, for workspace: FixtureWorkspace, on loop: any EventLoop) async throws -> MySQLConnectionReading {

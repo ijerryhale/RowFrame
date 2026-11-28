@@ -1,7 +1,6 @@
 import Foundation
 import MySQLKit
 import NIOCore
-import NIOSSL
 import Vapor
 
 struct MySQLFixtureReading: Encodable, Sendable {
@@ -24,7 +23,7 @@ struct MySQLFixtureDatabase: Sendable {
     let source: MySQLCatalogView
 
     func test(_ datasets: [PublishedDataset], schema: String, on eventLoop: any EventLoop) async throws -> MySQLConnectionReading {
-        try await withProbeConnection(on: eventLoop) { connection in
+        try await mysql.withMetadataConnection(on: eventLoop) { connection in
             let tls = try await tlsStatus(using: connection)
             for dataset in datasets {
                 let view = dataset.view(in: schema)
@@ -39,38 +38,7 @@ struct MySQLFixtureDatabase: Sendable {
     }
 
     func verify(on eventLoop: any EventLoop) async throws -> MySQLFixtureReading {
-        try await withProbeConnection(on: eventLoop, readFixture(using:))
-    }
-
-    private func withProbeConnection<T>(on eventLoop: any EventLoop, _ run: (MySQLConnection) async throws -> T) async throws -> T {
-        let connection: MySQLConnection
-        do {
-            connection = try await mysql.open(on: eventLoop)
-        } catch MySQLReadFailure.timedOut {
-            throw MySQLProfileError.connectionTimedOut
-        } catch MySQLError.secureConnectionRequired {
-            throw MySQLProfileError.tlsVerificationFailed
-        } catch let error where error is NIOSSLError || error is NIOSSLExtraError {
-            throw MySQLProfileError.tlsVerificationFailed
-        } catch {
-            throw MySQLProfileError.connectionFailed
-        }
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(2))
-        let timeout = eventLoop.scheduleTask(in: .seconds(2)) { connection.close().whenComplete { _ in } }
-        defer { timeout.cancel() }
-        do {
-            _ = try await connection.simpleQuery("SET SESSION max_execution_time = 2000, SESSION lock_wait_timeout = 2").get()
-            let reading = try await run(connection)
-            guard clock.now < deadline else { throw MySQLProfileError.connectionTimedOut }
-            _ = try? await connection.close().get()
-            return reading
-        } catch {
-            _ = try? await connection.close().get()
-            if clock.now >= deadline { throw MySQLProfileError.connectionTimedOut }
-            if let error = error as? MySQLProfileError { throw error }
-            throw MySQLProfileError.sourceUnavailable
-        }
+        try await mysql.withMetadataConnection(on: eventLoop, readFixture(using:))
     }
 
     private func tlsStatus(using connection: MySQLConnection) async throws -> MySQLConnectionReading {

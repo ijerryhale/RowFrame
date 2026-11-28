@@ -59,4 +59,40 @@ struct LocalMySQL: Sendable {
             throw MySQLReadFailure.timedOut
         }
     }
+
+    func withMetadataConnection<T>(on eventLoop: any EventLoop, _ run: (MySQLConnection) async throws -> T) async throws -> T {
+        let connection: MySQLConnection
+        do {
+            connection = try await open(on: eventLoop)
+        } catch MySQLReadFailure.timedOut {
+            throw MySQLProfileError.connectionTimedOut
+        } catch MySQLError.secureConnectionRequired {
+            throw MySQLProfileError.tlsVerificationFailed
+        } catch let error where error is NIOSSLError || error is NIOSSLExtraError {
+            throw MySQLProfileError.tlsVerificationFailed
+        } catch {
+            throw MySQLProfileError.connectionFailed
+        }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(2))
+        let timeout = eventLoop.scheduleTask(in: .seconds(2)) { connection.close().whenComplete { _ in } }
+        defer { timeout.cancel() }
+        do {
+            _ = try await connection.simpleQuery("SET SESSION max_execution_time = 2000, SESSION lock_wait_timeout = 2").get()
+            let reading = try await run(connection)
+            guard clock.now < deadline else { throw MySQLProfileError.connectionTimedOut }
+            _ = try? await connection.close().get()
+            return reading
+        } catch {
+            _ = try? await connection.close().get()
+            if clock.now >= deadline { throw MySQLProfileError.connectionTimedOut }
+            if case MySQLError.server(let packet) = error,
+               packet.errorCode == .QUERY_TIMEOUT || packet.errorCode == .LOCK_WAIT_TIMEOUT {
+                throw MySQLProfileError.connectionTimedOut
+            }
+            if let error = error as? MySQLProfileError { throw error }
+            if let problem = error as? APIProblem { throw problem }
+            throw MySQLProfileError.sourceUnavailable
+        }
+    }
 }

@@ -103,6 +103,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{workspaceId}/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Inspect sources visible to the workspace reporting account
+         * @description Available to administrators in the requested workspace. The active profile and MySQL select grants determine which sources and columns are returned. Key metadata is evidence for review.
+         */
+        get: operations["discoverWorkspaceCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/session/sign-out": {
         parameters: {
             query?: never;
@@ -325,6 +347,56 @@ export interface components {
         MySQLCatalogView: {
             schema: components["schemas"]["MySQLIdentifier"];
             view: components["schemas"]["MySQLIdentifier"];
+        };
+        MySQLCatalogName: string;
+        MySQLCatalogSourceName: {
+            schema: components["schemas"]["MySQLCatalogName"];
+            name: components["schemas"]["MySQLCatalogName"];
+        };
+        MySQLCatalogColumn: {
+            name: components["schemas"]["MySQLCatalogName"];
+            dataType: string;
+            /** @description Full MySQL type declaration when it fits the metadata limit. */
+            columnType?: string;
+            nullable: boolean;
+            position: number;
+        };
+        MySQLCatalogIndex: {
+            name: components["schemas"]["MySQLCatalogName"];
+            parts: {
+                column: components["schemas"]["MySQLCatalogName"];
+                position: number;
+                prefixLength?: number;
+            }[];
+        };
+        MySQLCatalogForeignKey: {
+            name: components["schemas"]["MySQLCatalogName"];
+            references: components["schemas"]["MySQLCatalogSourceName"];
+            parts: {
+                column: components["schemas"]["MySQLCatalogName"];
+                position: number;
+                referencedColumn: components["schemas"]["MySQLCatalogName"];
+                referencedPosition?: number;
+            }[];
+        };
+        MySQLCatalogSource: {
+            schema: components["schemas"]["MySQLCatalogName"];
+            name: components["schemas"]["MySQLCatalogName"];
+            /** @enum {string} */
+            kind: "table" | "view";
+            columns: components["schemas"]["MySQLCatalogColumn"][];
+            /**
+             * @description Partial means some returned metadata could not be disclosed as complete column keys. Unavailable means no usable key metadata was returned, including for views. Treat keys as candidates for review.
+             * @enum {string}
+             */
+            keyEvidence: "available" | "partial" | "unavailable";
+            primaryKey?: components["schemas"]["MySQLCatalogIndex"];
+            foreignKeys: components["schemas"]["MySQLCatalogForeignKey"][];
+            uniqueIndexes: components["schemas"]["MySQLCatalogIndex"][];
+        };
+        MySQLCatalogPage: {
+            sources: components["schemas"]["MySQLCatalogSource"][];
+            nextCursor?: string;
         };
         MySQLConnectionProfile: {
             name: string;
@@ -1056,6 +1128,223 @@ export interface operations {
             422: components["responses"]["ConnectionTestFailed"];
             503: components["responses"]["ConnectionSetupUnavailable"];
             504: components["responses"]["ConnectionTestTimedOut"];
+        };
+    };
+    discoverWorkspaceCatalog: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Exact schema name.
+                 * @example analytics
+                 */
+                schema?: components["schemas"]["MySQLCatalogName"];
+                /**
+                 * @description Exact table or view name.
+                 * @example inspections
+                 */
+                source?: components["schemas"]["MySQLCatalogName"];
+                /** @description Use the preceding page's cursor with the same schema and source filters. */
+                cursor?: string;
+                /** @example 25 */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A bounded page in schema and source name order. Omitted nextCursor indicates the final page. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "sources": [
+                     *         {
+                     *           "schema": "analytics",
+                     *           "name": "inspections",
+                     *           "kind": "table",
+                     *           "columns": [
+                     *             {
+                     *               "name": "site_id",
+                     *               "dataType": "bigint",
+                     *               "columnType": "bigint unsigned",
+                     *               "nullable": false,
+                     *               "position": 1
+                     *             },
+                     *             {
+                     *               "name": "visit_id",
+                     *               "dataType": "bigint",
+                     *               "columnType": "bigint unsigned",
+                     *               "nullable": false,
+                     *               "position": 2
+                     *             },
+                     *             {
+                     *               "name": "reference",
+                     *               "dataType": "varchar",
+                     *               "columnType": "varchar(32)",
+                     *               "nullable": true,
+                     *               "position": 3
+                     *             }
+                     *           ],
+                     *           "keyEvidence": "available",
+                     *           "primaryKey": {
+                     *             "name": "PRIMARY",
+                     *             "parts": [
+                     *               {
+                     *                 "column": "site_id",
+                     *                 "position": 1
+                     *               },
+                     *               {
+                     *                 "column": "visit_id",
+                     *                 "position": 2
+                     *               }
+                     *             ]
+                     *           },
+                     *           "foreignKeys": [
+                     *             {
+                     *               "name": "inspection_visit",
+                     *               "references": {
+                     *                 "schema": "scheduling",
+                     *                 "name": "visits"
+                     *               },
+                     *               "parts": [
+                     *                 {
+                     *                   "column": "site_id",
+                     *                   "position": 1,
+                     *                   "referencedColumn": "location_id",
+                     *                   "referencedPosition": 1
+                     *                 },
+                     *                 {
+                     *                   "column": "visit_id",
+                     *                   "position": 2,
+                     *                   "referencedColumn": "visit_id",
+                     *                   "referencedPosition": 2
+                     *                 }
+                     *               ]
+                     *             }
+                     *           ],
+                     *           "uniqueIndexes": [
+                     *             {
+                     *               "name": "inspection_ref",
+                     *               "parts": [
+                     *                 {
+                     *                   "column": "reference",
+                     *                   "position": 1
+                     *                 },
+                     *                 {
+                     *                   "column": "site_id",
+                     *                   "position": 2
+                     *                 }
+                     *               ]
+                     *             }
+                     *           ]
+                     *         },
+                     *         {
+                     *           "schema": "analytics",
+                     *           "name": "inspection_summary",
+                     *           "kind": "view",
+                     *           "columns": [
+                     *             {
+                     *               "name": "site_id",
+                     *               "dataType": "bigint",
+                     *               "columnType": "bigint unsigned",
+                     *               "nullable": false,
+                     *               "position": 1
+                     *             }
+                     *           ],
+                     *           "keyEvidence": "unavailable",
+                     *           "foreignKeys": [],
+                     *           "uniqueIndexes": []
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["MySQLCatalogPage"];
+                };
+            };
+            /** @description Invalid filters, limit, or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "code": "invalid_catalog_request",
+                     *       "message": "Check the catalog filters, limit, and cursor."
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["ConnectionSetupForbidden"];
+            /** @description The active connection changed during the read. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "code": "profile_changed",
+                     *       "message": "The connection settings changed. Reload setup and try again."
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The page exceeds the column or key metadata budget. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "code": "catalog_limit_exceeded",
+                     *       "message": "This catalog page has too much metadata. Lower the limit or select one source."
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The reporting connection or catalog is unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "code": "catalog_unavailable",
+                     *       "message": "The workspace MySQL catalog could not be read. Check the active connection and grants."
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The catalog read exceeded its deadline. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "code": "catalog_timeout",
+                     *       "message": "The MySQL catalog read timed out. Narrow the request and try again."
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     signOut: {

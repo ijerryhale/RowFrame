@@ -108,6 +108,7 @@ CREATE SQL SECURITY DEFINER VIEW rowframe_fixture_rf15.approved_order_events AS
     SELECT * FROM rowframe_fixture.approved_order_events WHERE event_id <> 1;
 GRANT SELECT ON rowframe_fixture_rf15.approved_order_events TO 'rowframe_query'@'127.0.0.1';
 SQL
+"${mysql[@]}" < Database/catalog-fixture.sql
 rm "$work/init.sql" "$work/root-password"
 
 node --input-type=module - "$work" <<'JS'
@@ -148,6 +149,7 @@ node Database/check-connection-profiles.mjs
 node Database/check-connection-setup.mjs
 node Database/check-row-permissions.mjs --saved-profile
 node Database/check-published-datasets.mjs
+node Database/check-catalog.mjs
 
 if [[ ${1:-} == --browser ]]; then
     printf '\nBrowser fixture running at https://127.0.0.1:8443/\n'

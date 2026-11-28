@@ -187,6 +187,19 @@ scopes detail, both axis totals, and the grand total. The default profile in
 each fixture workspace approves both views. For an existing database, rerun
 `Database/provision-local.sh` to add and grant the Order events view.
 
+Workspace administrators can inspect the active connection with
+`GET /api/v1/workspaces/{workspaceId}/catalog`. The endpoint returns
+tables and views in approved schemas and explicitly approved views when
+the reporting account can read them. Use the optional `schema` and
+`source` parameters for exact names, or follow `nextCursor` to continue
+through the catalog.
+
+The response includes column types and nullability, with key components
+in MySQL order. Foreign keys appear when both ends are in scope and their
+columns are readable. Views and sources that return no usable key
+metadata report unavailable evidence. The catalog is for source review
+and provides the metadata for later dataset and join workflows.
+
 The default references resolve to the local MySQL CA and query password file
 configured above. To define other references, point
 `ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE` at a private operator-owned JSON file.

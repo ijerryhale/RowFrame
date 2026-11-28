@@ -110,6 +110,101 @@ paths:
         '503': { $ref: '#/components/responses/ConnectionSetupUnavailable' }
         '504': { $ref: '#/components/responses/ConnectionTestTimedOut' }
 
+  /api/v1/workspaces/{workspaceId}/catalog:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspaceId' }
+    get:
+      operationId: discoverWorkspaceCatalog
+      summary: Inspect sources visible to the workspace reporting account
+      description: Available to administrators in the requested workspace. The active profile and MySQL select grants determine which sources and columns are returned. Key metadata is evidence for review.
+      security: [{ SessionCookie: [] }]
+      parameters:
+        - name: schema
+          in: query
+          description: Exact schema name.
+          schema: { $ref: '#/components/schemas/MySQLCatalogName' }
+          example: analytics
+        - name: source
+          in: query
+          description: Exact table or view name.
+          schema: { $ref: '#/components/schemas/MySQLCatalogName' }
+          example: inspections
+        - name: cursor
+          in: query
+          description: Use the preceding page's cursor with the same schema and source filters.
+          schema: { type: string, minLength: 1, maxLength: 2048 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 25 }
+          example: 25
+      responses:
+        '200':
+          description: A bounded page in schema and source name order. Omitted nextCursor indicates the final page.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MySQLCatalogPage' }
+              example:
+                sources:
+                  - schema: analytics
+                    name: inspections
+                    kind: table
+                    columns:
+                      - { name: site_id, dataType: bigint, columnType: bigint unsigned, nullable: false, position: 1 }
+                      - { name: visit_id, dataType: bigint, columnType: bigint unsigned, nullable: false, position: 2 }
+                      - { name: reference, dataType: varchar, columnType: varchar(32), nullable: true, position: 3 }
+                    keyEvidence: available
+                    primaryKey:
+                      name: PRIMARY
+                      parts: [{ column: site_id, position: 1 }, { column: visit_id, position: 2 }]
+                    foreignKeys:
+                      - name: inspection_visit
+                        references: { schema: scheduling, name: visits }
+                        parts:
+                          - { column: site_id, position: 1, referencedColumn: location_id, referencedPosition: 1 }
+                          - { column: visit_id, position: 2, referencedColumn: visit_id, referencedPosition: 2 }
+                    uniqueIndexes:
+                      - { name: inspection_ref, parts: [{ column: reference, position: 1 }, { column: site_id, position: 2 }] }
+                  - schema: analytics
+                    name: inspection_summary
+                    kind: view
+                    columns:
+                      - { name: site_id, dataType: bigint, columnType: bigint unsigned, nullable: false, position: 1 }
+                    keyEvidence: unavailable
+                    foreignKeys: []
+                    uniqueIndexes: []
+        '400':
+          description: Invalid filters, limit, or cursor.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+              example: { code: invalid_catalog_request, message: 'Check the catalog filters, limit, and cursor.' }
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/ConnectionSetupForbidden' }
+        '409':
+          description: The active connection changed during the read.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+              example: { code: profile_changed, message: The connection settings changed. Reload setup and try again. }
+        '422':
+          description: The page exceeds the column or key metadata budget.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+              example: { code: catalog_limit_exceeded, message: This catalog page has too much metadata. Lower the limit or select one source. }
+        '503':
+          description: The reporting connection or catalog is unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+              example: { code: catalog_unavailable, message: The workspace MySQL catalog could not be read. Check the active connection and grants. }
+        '504':
+          description: The catalog read exceeded its deadline.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+              example: { code: catalog_timeout, message: The MySQL catalog read timed out. Narrow the request and try again. }
+
   /api/v1/session/sign-out:
     post:
       operationId: signOut
@@ -733,6 +828,100 @@ components:
       properties:
         schema: { $ref: '#/components/schemas/MySQLIdentifier' }
         view: { $ref: '#/components/schemas/MySQLIdentifier' }
+    MySQLCatalogName:
+      type: string
+      minLength: 1
+      maxLength: 64
+    MySQLCatalogSourceName:
+      type: object
+      additionalProperties: false
+      required: [schema, name]
+      properties:
+        schema: { $ref: '#/components/schemas/MySQLCatalogName' }
+        name: { $ref: '#/components/schemas/MySQLCatalogName' }
+    MySQLCatalogColumn:
+      type: object
+      additionalProperties: false
+      required: [name, dataType, nullable, position]
+      properties:
+        name: { $ref: '#/components/schemas/MySQLCatalogName' }
+        dataType: { type: string, minLength: 1 }
+        columnType:
+          description: Full MySQL type declaration when it fits the metadata limit.
+          type: string
+          minLength: 1
+          maxLength: 256
+        nullable: { type: boolean }
+        position: { type: integer, minimum: 1 }
+    MySQLCatalogIndex:
+      type: object
+      additionalProperties: false
+      required: [name, parts]
+      properties:
+        name: { $ref: '#/components/schemas/MySQLCatalogName' }
+        parts:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            required: [column, position]
+            properties:
+              column: { $ref: '#/components/schemas/MySQLCatalogName' }
+              position: { type: integer, minimum: 1 }
+              prefixLength: { type: integer, minimum: 1 }
+    MySQLCatalogForeignKey:
+      type: object
+      additionalProperties: false
+      required: [name, references, parts]
+      properties:
+        name: { $ref: '#/components/schemas/MySQLCatalogName' }
+        references: { $ref: '#/components/schemas/MySQLCatalogSourceName' }
+        parts:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            required: [column, position, referencedColumn]
+            properties:
+              column: { $ref: '#/components/schemas/MySQLCatalogName' }
+              position: { type: integer, minimum: 1 }
+              referencedColumn: { $ref: '#/components/schemas/MySQLCatalogName' }
+              referencedPosition: { type: integer, minimum: 1 }
+    MySQLCatalogSource:
+      type: object
+      additionalProperties: false
+      required: [schema, name, kind, columns, keyEvidence, foreignKeys, uniqueIndexes]
+      properties:
+        schema: { $ref: '#/components/schemas/MySQLCatalogName' }
+        name: { $ref: '#/components/schemas/MySQLCatalogName' }
+        kind: { type: string, enum: [table, view] }
+        columns:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/MySQLCatalogColumn' }
+        keyEvidence:
+          description: Partial means some returned metadata could not be disclosed as complete column keys. Unavailable means no usable key metadata was returned, including for views. Treat keys as candidates for review.
+          type: string
+          enum: [available, partial, unavailable]
+        primaryKey: { $ref: '#/components/schemas/MySQLCatalogIndex' }
+        foreignKeys:
+          type: array
+          items: { $ref: '#/components/schemas/MySQLCatalogForeignKey' }
+        uniqueIndexes:
+          type: array
+          items: { $ref: '#/components/schemas/MySQLCatalogIndex' }
+    MySQLCatalogPage:
+      type: object
+      additionalProperties: false
+      required: [sources]
+      properties:
+        sources:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/MySQLCatalogSource' }
+        nextCursor: { type: string, minLength: 1, maxLength: 2048 }
     MySQLConnectionProfile:
       type: object
       additionalProperties: false
