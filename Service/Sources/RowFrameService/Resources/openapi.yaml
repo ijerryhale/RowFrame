@@ -389,9 +389,24 @@ paths:
               schema: { $ref: '#/components/schemas/DatasetList' }
               example:
                 datasets:
-                  - { id: inventory, label: Inventory, grain: One row per inventory location }
-                  - { id: inventory-checks, label: Inventory checks, grain: One row per inventory check }
-                  - { id: source.YW5hbHl0aWNz.aW5zcGVjdGlvbnM, label: analytics.inspections, grain: One row per source row, kind: discovered }
+                  - id: inventory
+                    label: Inventory
+                    grain: One row per inventory location
+                    source: { schema: analytics, name: approved_inventory }
+                    sourceType: view
+                  - id: source.YW5hbHl0aWNz.aW5zcGVjdGlvbnM
+                    label: analytics.inspections
+                    grain: One row per source row
+                    kind: discovered
+                    source: { schema: analytics, name: inspections }
+                    sourceType: table
+                    description: Scheduled equipment inspections.
+                  - id: curated.YW5hbHl0aWNz.aW5zcGVjdGlvbnM
+                    label: Equipment inspections
+                    grain: One row per equipment inspection
+                    kind: curated
+                    source: { schema: analytics, name: inspections }
+                    sourceType: table
         '401': { $ref: '#/components/responses/AuthenticationRequired' }
         '403': { $ref: '#/components/responses/DatasetAccessDenied' }
         default: { $ref: '#/components/responses/Error' }
@@ -1363,12 +1378,17 @@ components:
     DatasetSummary:
       type: object
       additionalProperties: false
-      required: [id, label, grain]
+      required: [id, label, grain, source, sourceType]
       properties:
         id: { $ref: '#/components/schemas/Identifier' }
         label: { type: string }
         grain: { type: string }
         kind: { type: string, enum: [discovered, curated] }
+        source: { $ref: '#/components/schemas/MySQLCatalogSourceName' }
+        sourceType: { type: string, enum: [table, view] }
+        description:
+          type: string
+          description: Source table comment when available.
     DatasetList:
       type: object
       additionalProperties: false

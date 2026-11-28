@@ -34,7 +34,7 @@ CREATE TABLE rowframe_catalog.inspections (
         REFERENCES rowframe_catalog_targets.hidden_location (id),
     CONSTRAINT inspection_outside FOREIGN KEY (outside_id)
         REFERENCES rowframe_catalog_outside.outside_location (id)
-) ENGINE = InnoDB;
+) ENGINE = InnoDB COMMENT = 'Recorded site inspections and readings.';
 
 CREATE TABLE rowframe_catalog.column_scope (
     visible_id INT PRIMARY KEY,

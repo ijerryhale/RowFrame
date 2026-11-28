@@ -82,19 +82,29 @@ struct DatasetSummary: Content {
     let label: String
     let grain: String
     let kind: String?
+    let source: MySQLCatalogDiscovery.SourceName
+    let sourceType: MySQLCatalogDiscovery.Source.Kind
+    let description: String?
 
-    init(_ definition: DatasetDefinition) {
+    init(_ dataset: AuthorizedDataset) {
+        let definition = dataset.catalog
         id = definition.id.rawValue
         label = definition.label
         grain = definition.grain
         kind = nil
+        source = .init(schema: dataset.source.view.schema, name: dataset.source.view.view)
+        sourceType = .view
+        description = nil
     }
 
-    init(id: DiscoveredDatasetID, label: String, grain: String) {
+    init(id: DiscoveredDatasetID, label: String, grain: String, candidate: MySQLCatalogDiscovery.Candidate) {
         self.id = id.value
         self.label = label
         self.grain = grain
         kind = id.kind == .curated ? "curated" : "discovered"
+        source = candidate.name
+        sourceType = candidate.kind
+        description = candidate.description
     }
 }
 

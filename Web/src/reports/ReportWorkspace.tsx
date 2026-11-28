@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Dataset, DatasetSummary, ReportSummary, SavedReport, WorkspaceApi } from "../api/client";
+import { DatasetBrowser } from "./DatasetBrowser";
 import { createPivotRunner, PivotRequestError } from "./pivotRun";
 import { FieldEstimates, type AvailableFieldProfile } from "./FieldEstimates";
 import { MemberFilters } from "./MemberFilters";
@@ -12,7 +13,7 @@ type Placement = "rows" | "columns" | "measures";
 type Option = { id: string; label: string; suggested?: boolean };
 type Runner = ReturnType<typeof createPivotRunner>;
 type Resource<T> = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; value: T };
-type Editor = SessionDraft & { dirty: boolean; openedId?: string };
+type Editor = SessionDraft & { dirty: boolean; instance: number };
 type SaveState = { status: "idle" | "saving" | "saved" } | { status: "error"; message: string; details?: PivotRequestError["details"] };
 type Recovery = { message: string; dataset?: Dataset };
 
@@ -355,10 +356,10 @@ function SelectedDataset({ id, api, recoveredDataset, ...builder }: Omit<Paramet
     return () => controller.abort();
   }, [api, id, recoveredDataset]);
 
-  if (recoveredDataset) return <ReportBuilder key={builder.editor.openedId} dataset={recoveredDataset} api={api} {...builder} />;
+  if (recoveredDataset) return <ReportBuilder key={builder.editor.instance} dataset={recoveredDataset} api={api} {...builder} />;
   if (state.status === "loading") return <p role="status">Loading dataset fields…</p>;
   if (state.status === "error") return <p className="report-error" role="alert">{state.message}</p>;
-  return <ReportBuilder key={builder.editor.openedId} dataset={state.value} api={api} {...builder} />;
+  return <ReportBuilder key={builder.editor.instance} dataset={state.value} api={api} {...builder} />;
 }
 
 export function ReportWorkspace({ api, draftScope, connectionRevision }: {
@@ -369,6 +370,12 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
   const [catalog, setCatalog] = useState<Resource<DatasetSummary[]>>({ status: "loading" });
   const [reports, setReports] = useState<Resource<ReportSummary[]>>({ status: "loading" });
   const [editor, setEditor] = useState<Editor>();
+  const editorInstance = useRef(0);
+  const [browsing, setBrowsing] = useState(true);
+  const wasBrowsing = useRef(true);
+  const browserOpener = useRef<HTMLElement | null>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const reportHeading = useRef<HTMLHeadingElement>(null);
   const [openingId, setOpeningId] = useState<string>();
   const [openError, setOpenError] = useState<string>();
   const [saveState, setSaveState] = useState<SaveState>({ status: "idle" });
@@ -379,11 +386,25 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
     if (!api.signal.aborted) setGrid(value);
   }));
 
+  useLayoutEffect(() => {
+    if (wasBrowsing.current === browsing) return;
+    wasBrowsing.current = browsing;
+    if (browsing) {
+      const opener = browserOpener.current;
+      opener?.focus();
+      if (!opener || document.activeElement !== opener) searchInput.current?.focus();
+    } else {
+      reportHeading.current?.focus();
+    }
+  }, [browsing]);
+
   useEffect(() => {
     if (connectionRevision === 0) return;
     runner.clear();
     const controller = new AbortController();
     setRecovery(undefined);
+    setCatalog({ status: "loading" });
+    setReports({ status: "loading" });
     void api.listDatasets(controller.signal).then(
       (value) => { if (!controller.signal.aborted) setCatalog({ status: "ready", value }); },
       (error: Error) => { if (!controller.signal.aborted) setCatalog({ status: "error", message: error.message }); },
@@ -427,11 +448,12 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
       const availableReports = savedId ? await reports.catch(() => []) : [];
       if (signal.aborted) return;
       const canUpdate = availableReports.some(({ id, datasetId }) => id === savedId && datasetId === dataset.id);
-      setEditor({ ...pending, dirty: true, savedId: canUpdate ? savedId : undefined });
+      setEditor({ ...pending, dirty: true, instance: 0, savedId: canUpdate ? savedId : undefined });
       setRecovery({
         dataset,
         message: savedId && !canUpdate ? "Unsaved draft restored as a new report." : "Unsaved draft restored.",
       });
+      setBrowsing(false);
     }
 
     void api.listDatasets(signal).then(async (value) => {
@@ -444,21 +466,37 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
     return () => controller.abort();
   }, [api, draftScope]);
 
-  function updateEditor(next?: Editor) {
+  function updateEditor(next: Editor) {
     if (api.signal.aborted) return;
-    writeSessionDraft(draftScope, next?.dirty ? next : undefined);
+    writeSessionDraft(draftScope, next.dirty ? next : undefined);
     setEditor(next);
   }
 
-  function newReport(datasetId?: string) {
+  function showReport(opener: HTMLElement) {
+    browserOpener.current = opener;
+    setOpenError(undefined);
+    setBrowsing(false);
+  }
+
+  function canReplaceDraft() {
+    return !editor?.dirty || window.confirm("Discard unsaved changes to the current report?");
+  }
+
+  function newReport(datasetId: string) {
+    if (!canReplaceDraft()) return false;
     runner.clear();
     setRecovery(undefined);
     setOpenError(undefined);
     setSaveState({ status: "idle" });
-    updateEditor(datasetId ? { draft: newDraft(datasetId), name: "", dirty: false } : undefined);
+    updateEditor({ draft: newDraft(datasetId), name: "", dirty: false, instance: ++editorInstance.current });
+    return true;
   }
 
-  function applyReport(report: SavedReport, openedId?: string) {
+  function openDataset(datasetId: string, opener: HTMLButtonElement) {
+    if (editor?.draft.datasetId === datasetId || newReport(datasetId)) showReport(opener);
+  }
+
+  function applyReport(report: SavedReport, instance: number) {
     if (api.signal.aborted) return;
     const { id, name, updatedAt, definition } = report;
     updateEditor({
@@ -466,7 +504,7 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
       name,
       savedId: id,
       dirty: false,
-      openedId,
+      instance,
     });
     const summary = { id, name, updatedAt, datasetId: definition.pivot.datasetId };
     setReports((current) => {
@@ -479,7 +517,8 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
     });
   }
 
-  async function openReport(reportId: string) {
+  async function openReport(reportId: string, opener: HTMLSelectElement) {
+    if (!canReplaceDraft()) return;
     runner.clear();
     setOpenError(undefined);
     setSaveState({ status: "idle" });
@@ -491,7 +530,8 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
       const report = await api.readReport(reportId, signal);
       if (!signal.aborted) {
         setRecovery(undefined);
-        applyReport(report, report.id);
+        applyReport(report, ++editorInstance.current);
+        showReport(opener);
       }
     } catch (error) {
       if (!signal.aborted) setOpenError(error instanceof Error ? error.message : "Could not open the report.");
@@ -513,7 +553,7 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
         definition: { formatVersion: 1, pivot: pivotDefinition(editor.draft), display: editor.draft.display },
       }, editor.savedId);
       if (api.signal.aborted) return;
-      applyReport(report, editor.openedId);
+      applyReport(report, editor.instance);
       setSaveState({ status: "saved" });
     } catch (error) {
       if (api.signal.aborted) return;
@@ -525,47 +565,54 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
     }
   }
 
-  if (catalog.status === "loading") return <p role="status">Loading datasets…</p>;
-  if (catalog.status === "error") return <p className="report-error" role="alert">{catalog.message}</p>;
-  if (catalog.value.length === 0) return <>
-    {recovery && <p role="status">{recovery.message}</p>}
-    <p>This account has no dataset access.</p>
-  </>;
-  const selected = catalog.value.find(({ id }) => id === editor?.draft.datasetId);
+  const datasets = catalog.status === "ready" ? catalog.value : undefined;
+  const hasDatasets = !!datasets?.length;
+  const selected = datasets?.find(({ id }) => id === editor?.draft.datasetId);
   const busy = openingId !== undefined || saveState.status === "saving";
 
   return (
     <>
       {recovery && <p role="status">{recovery.message}</p>}
-      <div className="dataset-picker">
-        <div className="report-pickers">
-          <div>
-            <label htmlFor="dataset">Dataset</label>
-            <select id="dataset" value={editor?.draft.datasetId ?? ""} disabled={busy}
-              aria-describedby={selected ? "dataset-grain" : undefined} onChange={({ target }) => newReport(target.value)}>
-              <option value="" disabled>Choose a dataset</option>
-              {catalog.value.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-            </select>
-            {selected && <p id="dataset-grain" className="status">{selected.grain}</p>}
+      <section className="dataset-browser" aria-labelledby="datasets-heading" hidden={!browsing}>
+        <h3 id="datasets-heading">Datasets</h3>
+        {hasDatasets && (
+          <div className="report-pickers">
+            <label>
+              Saved reports
+              <select value={openingId ?? ""} disabled={busy || reports.status !== "ready"} onChange={({ currentTarget }) => {
+                if (currentTarget.value) void openReport(currentTarget.value, currentTarget);
+              }}>
+                <option value="">Choose a saved report</option>
+                {reports.status === "ready" && reports.value.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+              </select>
+            </label>
+            {selected && <div className="report-actions">
+              <button type="button" className="cancel-pivot" disabled={busy} onClick={(event) => showReport(event.currentTarget)}>
+                Resume report
+              </button>
+            </div>}
           </div>
-          <label>
-            Saved reports
-            <select value={openingId ?? editor?.savedId ?? ""} disabled={busy || reports.status !== "ready"} onChange={({ target }) => {
-              if (target.value) void openReport(target.value);
-              else newReport(editor?.draft.datasetId);
-            }}>
-              <option value="">New report</option>
-              {reports.status === "ready" && reports.value.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-            </select>
-          </label>
-        </div>
-        {reports.status === "loading" && <p className="status" role="status">Loading saved reports…</p>}
-        {reports.status === "error" && <ReportError message={reports.message} />}
+        )}
+        {hasDatasets && reports.status === "loading" && <p className="status" role="status">Loading saved reports…</p>}
+        {hasDatasets && reports.status === "error" && <ReportError message={reports.message} />}
         {openingId && <p className="status" role="status">Opening report…</p>}
         {openError && <ReportError message={openError} />}
-      </div>
-      {editor && (
-        <>
+        <DatasetBrowser datasets={datasets} searchRef={searchInput} disabled={busy} onOpen={openDataset} />
+        {catalog.status === "loading" && <p className="status" role="status">Loading datasets…</p>}
+        {catalog.status === "error" && <ReportError message={catalog.message} />}
+      </section>
+      {editor && <section className="report-editor" aria-labelledby="report-heading" hidden={browsing}>
+        <h3 id="report-heading" ref={reportHeading} tabIndex={-1}>{selected?.label ?? "Report"}</h3>
+        {selected && <p className="status">{selected.grain}</p>}
+        <div className="report-actions report-navigation">
+          <button type="button" className="cancel-pivot" disabled={busy} onClick={() => setBrowsing(true)}>Browse datasets</button>
+          {selected && (editor.dirty || editor.savedId) && <button type="button" className="cancel-pivot" disabled={busy}
+            onClick={() => { if (newReport(selected.id)) reportHeading.current?.focus(); }}>New report</button>}
+        </div>
+        {catalog.status === "loading" && <p role="status">Loading datasets…</p>}
+        {catalog.status === "error" && <ReportError message={catalog.message} />}
+        {datasets && !selected && <ReportError message="This report’s dataset is unavailable in this workspace." />}
+        {selected && <>
           <form className="save-report" onSubmit={(event) => void save(event)} aria-label="Save report">
             <div className="save-report-fields">
               <label>
@@ -593,11 +640,11 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
               setSaveState({ status: "idle" });
             }}
             onRefresh={() => {
-              if (editor.savedId) runner.refresh(editor.savedId, (report) => applyReport(report, editor.openedId));
+              if (editor.savedId) runner.refresh(editor.savedId, (report) => applyReport(report, editor.instance));
             }}
           />
-        </>
-      )}
+        </>}
+      </section>}
     </>
   );
 }

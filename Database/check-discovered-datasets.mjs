@@ -119,6 +119,15 @@ try {
     [source, "discovered"],
     [view, "discovered"],
   ]);
+  assert.deepEqual(available[1], {
+    id: source, label: "rowframe_catalog.inspections", kind: "discovered", grain: "One row per source row",
+    source: { schema: "rowframe_catalog", name: "inspections" }, sourceType: "table",
+    description: "Recorded site inspections and readings.",
+  });
+  assert.deepEqual(available[2], {
+    id: view, label: "rowframe_catalog_views.inspection_summary", kind: "discovered", grain: "One row per source row",
+    source: { schema: "rowframe_catalog_views", name: "inspection_summary" }, sourceType: "view",
+  });
   assert.deepEqual(await json(await restricted.get(datasets), 200), { datasets: [] });
   await json(await restricted.get(`${datasets}/${source}`), 404, "dataset_source_unavailable");
   writeFileSync(policy, JSON.stringify({ fixture: { "fixture-analyst": [] } }), { mode: 0o600 });
@@ -196,7 +205,9 @@ try {
   const freshOperator = await client("fixture-test-admin");
   assert.deepEqual(await json(await freshOperator.get(publication()), 200), { published: record });
   assert.deepEqual(await json(await development.get(publication("fixture")), 200), {});
-  assert.equal((await json(await analyst.get(datasets), 200)).datasets.find(({ id }) => id === curated).label, draft.label);
+  assert.deepEqual((await json(await analyst.get(datasets), 200)).datasets.find(({ id }) => id === curated), {
+    ...available[1], id: curated, label: draft.label, grain: draft.grain, kind: "curated",
+  });
   assert.ok((await json(await analyst.get(datasets), 200)).datasets.some(({ id }) => id === source));
   const shared = await json(await analyst.get(`${datasets}/${curated}`), 200);
   assert.equal(shared.fields.find(({ id }) => id === field).label, "Inspection identifier");

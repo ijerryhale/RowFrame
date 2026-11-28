@@ -260,7 +260,7 @@ struct WorkspaceDatasets: Sendable {
     }
 
     func list(for access: WorkspaceAccess, cursor: String?, on loop: any EventLoop) async throws -> DatasetList {
-        var summaries = cursor == nil ? try await legacyList(for: access, on: loop).map { DatasetSummary($0.catalog) } : []
+        var summaries = cursor == nil ? try await legacyList(for: access, on: loop).map(DatasetSummary.init) : []
         guard hasDatasetGrant(access), try rowPolicy.scope(for: access).rows == .all else {
             return DatasetList(datasets: summaries, nextCursor: nil)
         }
@@ -276,9 +276,11 @@ struct WorkspaceDatasets: Sendable {
         for candidate in page.sources {
             let id = DiscoveredDatasetID(kind: .discovered, name: candidate.name)
             let curatedID = DiscoveredDatasetID(kind: .curated, name: candidate.name)
-            summaries.append(DatasetSummary(id: id, label: "\(id.name.schema).\(id.name.name)", grain: DiscoveredDatasetFactory.grain))
+            summaries.append(DatasetSummary(id: id, label: "\(id.name.schema).\(id.name.name)",
+                                            grain: DiscoveredDatasetFactory.grain, candidate: candidate))
             if let saved = try await curated.read(for: access.workspace, id: curatedID) {
-                summaries.append(DatasetSummary(id: curatedID, label: saved.definition.label, grain: saved.definition.grain))
+                summaries.append(DatasetSummary(id: curatedID, label: saved.definition.label,
+                                                grain: saved.definition.grain, candidate: candidate))
             }
         }
         try requireCurrent(connection, access: access)

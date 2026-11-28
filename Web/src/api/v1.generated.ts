@@ -593,6 +593,11 @@ export interface components {
             grain: string;
             /** @enum {string} */
             kind?: "discovered" | "curated";
+            source: components["schemas"]["MySQLCatalogSourceName"];
+            /** @enum {string} */
+            sourceType: "table" | "view";
+            /** @description Source table comment when available. */
+            description?: string;
         };
         DatasetList: {
             datasets: components["schemas"]["DatasetSummary"][];
@@ -2062,18 +2067,35 @@ export interface operations {
                      *         {
                      *           "id": "inventory",
                      *           "label": "Inventory",
-                     *           "grain": "One row per inventory location"
-                     *         },
-                     *         {
-                     *           "id": "inventory-checks",
-                     *           "label": "Inventory checks",
-                     *           "grain": "One row per inventory check"
+                     *           "grain": "One row per inventory location",
+                     *           "source": {
+                     *             "schema": "analytics",
+                     *             "name": "approved_inventory"
+                     *           },
+                     *           "sourceType": "view"
                      *         },
                      *         {
                      *           "id": "source.YW5hbHl0aWNz.aW5zcGVjdGlvbnM",
                      *           "label": "analytics.inspections",
                      *           "grain": "One row per source row",
-                     *           "kind": "discovered"
+                     *           "kind": "discovered",
+                     *           "source": {
+                     *             "schema": "analytics",
+                     *             "name": "inspections"
+                     *           },
+                     *           "sourceType": "table",
+                     *           "description": "Scheduled equipment inspections."
+                     *         },
+                     *         {
+                     *           "id": "curated.YW5hbHl0aWNz.aW5zcGVjdGlvbnM",
+                     *           "label": "Equipment inspections",
+                     *           "grain": "One row per equipment inspection",
+                     *           "kind": "curated",
+                     *           "source": {
+                     *             "schema": "analytics",
+                     *             "name": "inspections"
+                     *           },
+                     *           "sourceType": "table"
                      *         }
                      *       ]
                      *     }

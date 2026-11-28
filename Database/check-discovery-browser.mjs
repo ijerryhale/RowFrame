@@ -6,6 +6,7 @@ import { until, withDesktop } from "./fixture-desktop.mjs";
 
 const browser = process.argv[2];
 const workspace = browser === "safari" ? "fixture-test" : "fixture";
+const otherWorkspace = workspace === "fixture" ? "fixture-test" : "fixture";
 const admin = workspace === "fixture" ? "fixture-admin" : "fixture-test-admin";
 const cnf = process.env.ROWFRAME_MYSQL_TEST_ADMIN_CNF;
 const certificate = process.env.ROWFRAME_TLS_CERT;
@@ -15,8 +16,10 @@ const mysqlArgs = ["--defaults-file=" + cnf, "--batch", "--skip-column-names", "
 const encode = (name) => Buffer.from(name).toString("base64url");
 const inspections = encode("rowframe_catalog") + "." + encode("inspections");
 const source = "source." + inspections;
-const curated = "curated." + inspections;
-const view = "source." + encode("rowframe_catalog_views") + "." + encode("inspection_summary");
+const tableLabel = "rowframe_catalog.inspections";
+const viewLabel = "rowframe_catalog_views.inspection_summary";
+const sharedLabel = "RF25 shared inspections";
+const pagingSchema = "rowframe_catalog_pages_" + browser;
 const field = (name) => "field." + encode(name);
 const reading = "sum." + encode("reading");
 const reportName = (suffix) => "RF25 " + browser + " " + suffix;
@@ -42,7 +45,7 @@ async function withLockedLines(exercise) {
   }
 }
 
-await withDesktop(browser, certificate, async ({ evaluate, navigate }) => {
+await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, typeText }) => {
   const waitFor = (fn, ...args) => until(() => evaluate(fn, ...args), "Waiting for " + fn.toString());
   const visible = (text) => waitFor((text) => document.body?.innerText.includes(text), text);
   const click = (selector) => waitFor((selector) => {
@@ -90,19 +93,54 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate }) => {
     return true;
   }, label);
 
-  async function signIn(account, scope) {
+  async function finishSignIn(account) {
     const names = {
       "fixture-analyst": "Fixture analyst", "fixture-restricted": "Fixture restricted analyst",
       "fixture-admin": "Fixture Development administrator", "fixture-test-admin": "Fixture Test administrator",
     };
-    await select("#sign-in-workspace", scope);
-    await click(".sign-in-form button");
     await click(`button[name=account][value='${account}']`);
     await waitFor((name) => {
       const consent = document.querySelector('button[value="consent"]');
       if (consent) { consent.click(); return false; }
-      return document.body?.innerText.includes("Signed in as " + name) && !!document.querySelector("#dataset");
+      const browser = document.querySelector(".dataset-browser:not([hidden])");
+      return document.body?.innerText.includes("Signed in as " + name) && browser &&
+        (!!browser.querySelector(".dataset-link") || browser.innerText.includes("This account has no dataset access."));
     }, names[account]);
+  }
+
+  async function signIn(account, scope) {
+    await select("#sign-in-workspace", scope);
+    await click(".sign-in-form button");
+    await finishSignIn(account);
+  }
+
+  const datasetLabels = () => evaluate(() => [...document.querySelectorAll(".dataset-browser:not([hidden]) .dataset-link")]
+    .map((button) => button.textContent));
+
+  async function tabTo(from, to) {
+    const focused = (selector) => document.activeElement.matches(selector);
+    await pressKey("Tab");
+    // Safari can require Option-Tab to include buttons in sequential focus navigation.
+    if (browser === "safari" && !await evaluate(focused, to)) {
+      await evaluate((selector) => document.querySelector(selector).focus(), from);
+      await pressKey("Tab", true);
+    }
+    await waitFor(focused, to);
+  }
+
+  async function keyboardOpen(query, label) {
+    await waitFor(() => {
+      const input = document.querySelector(".dataset-browser:not([hidden]) input[type=search]");
+      if (!input || input.value) return false;
+      input.focus();
+      return document.activeElement === input;
+    });
+    await typeText(query);
+    await waitFor((query, label) => document.activeElement.value === query &&
+      document.querySelector(".dataset-browser:not([hidden]) .dataset-link")?.textContent === label, query, label);
+    await tabTo(".dataset-search input", ".dataset-link");
+    await pressKey("Enter");
+    await waitFor((label) => document.activeElement.id === "report-heading" && document.activeElement.textContent === label, label);
   }
 
   async function reopen(name) {
@@ -155,10 +193,12 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate }) => {
   const inspectionSQL = "SELECT inspection_id, SUM(reading), COUNT(*) FROM rowframe_catalog.inspections " +
     "WHERE BINARY reference = 'West' GROUP BY inspection_id";
 
+  let pagingCreated = false;
+  let pagingGranted = false;
   try {
     await navigate(app + "/");
     await signIn("fixture-restricted", "fixture");
-    await select("#dataset", "order-lines");
+    await keyboardOpen("order lines", "Order lines");
     await addRow("region");
     const values = await waitFor(() => [...(document.querySelector("[aria-label='Add measure']")?.options ?? [])]
       .map(({ value }) => value).filter(Boolean));
@@ -171,7 +211,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate }) => {
     await button("Sign out");
 
     await signIn("fixture-analyst", workspace);
-    await select("#dataset", "order-lines");
+    await button("Order lines");
     await addRow("region");
     await select("[aria-label='Add column field']", "channel");
     await addMeasure("sum-line-amount");
@@ -199,24 +239,42 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate }) => {
     await button("Sign out");
     console.log("Verified the legacy grid, restricted role, save, live refresh, and cancellation.");
 
+    sql(`CREATE SCHEMA ${pagingSchema}`);
+    pagingCreated = true;
+    sql(Array.from({ length: 50 }, (_, index) => `CREATE TABLE ${pagingSchema}.catalog_page_${index} (id INT PRIMARY KEY)`).join("; "));
+    sql(`GRANT SELECT ON ${pagingSchema}.* TO 'rowframe_query'@'127.0.0.1'`);
+    pagingGranted = true;
     await signIn(admin, workspace);
     await button("Connection setup");
     await fill("Database", "rowframe_catalog");
-    await fill("Approved schemas", "rowframe_catalog");
-    await fill("Approved views", "rowframe_catalog_views.inspection_summary");
+    await fill("Approved schemas", "rowframe_catalog\n" + pagingSchema);
+    await fill("Approved views", viewLabel);
     await button("Save connection");
     await visible("Connection saved and active for this workspace.");
     await button("Sign out");
     await signIn("fixture-analyst", workspace);
-    assert.equal(await evaluate(() => [...document.querySelector("#dataset").options]
-      .some(({ value }) => value.startsWith("curated."))), false);
-    await select("#dataset", view);
+    await waitFor((label) => [...document.querySelectorAll(".dataset-link")].some((button) => button.textContent === label), viewLabel);
+    assert.deepEqual(await evaluate(() => [...document.querySelectorAll(".dataset-group h4")].map((heading) => heading.textContent)),
+      ["rowframe_catalog", pagingSchema, "rowframe_catalog_views"]);
+    const labels = await datasetLabels();
+    assert.equal(labels.filter((label) => label.startsWith(pagingSchema + ".")).length, 50);
+    assert.ok(!labels.some((label) => /write_only|outside_location|table_in_view_list/.test(label)));
+    assert.equal(await evaluate(() => [...document.querySelectorAll(".dataset-type")]
+      .some((type) => type.textContent.includes("Shared definition"))), false);
+    await fill("Search datasets", "nothing matches this");
+    await visible("No datasets match your search.");
+    await fill("Search datasets", "");
+    await keyboardOpen("inspection_summary", viewLabel);
     await addMeasure("row-count");
     await run();
     await visible("Pivot results");
     assert.equal(await waitFor(() => document.querySelector(".pivot-results td.number-cell")?.title),
       sql("SELECT COUNT(*) FROM rowframe_catalog_views.inspection_summary"));
-    await select("#dataset", source);
+    await save(reportName("discovered view"));
+    await button("Browse datasets");
+    await fill("Search datasets", "");
+    const search = "  READINGS recorded  ";
+    await keyboardOpen(search, tableLabel);
     await addRow(field("reading"));
     await click("[aria-label='Remove reading from Rows']");
     await addRow(field("inspection_id"));
@@ -239,6 +297,18 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate }) => {
     });
     await button("Apply filter");
     await run();
+    await compareGrid(inspectionSQL, 2, false);
+    await fill("Report name", reportName("unsaved draft"));
+    await evaluate(() => document.querySelector("#report-heading").focus());
+    await tabTo("#report-heading", ".report-navigation button:first-child");
+    await pressKey("Enter");
+    await waitFor((search, label) => document.activeElement.matches(".dataset-link") && document.activeElement.textContent === label &&
+      document.querySelector(".dataset-search input").value === search, search, tableLabel);
+    assert.deepEqual(await datasetLabels(), [tableLabel]);
+    await pressKey("Enter");
+    await waitFor((name) => document.activeElement.id === "report-heading" && document.querySelector(".save-report input").value === name,
+      reportName("unsaved draft"));
+    await visible("reference · West");
     await compareGrid(inspectionSQL, 2, false);
     await save(reportName("discovered inspections"));
     let altered = false;
@@ -264,14 +334,14 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate }) => {
     await button("Connection setup");
     await open("Shared dataset definitions");
     await select(".shared-datasets > label > select", source);
-    await fill("Dataset label", "RF25 shared inspections");
+    await fill("Dataset label", sharedLabel);
     await open("Field labels");
     await fill("inspection_id", "Inspection identifier");
     await button("Publish shared definition");
     await visible("Shared definition published.");
     await button("Sign out");
     await signIn("fixture-analyst", workspace);
-    await select("#dataset", curated);
+    await keyboardOpen("shared definition", sharedLabel);
     await waitFor((id) => [...(document.querySelector("[aria-label='Add row field']")?.options ?? [])]
       .find(({ value }) => value === id)?.textContent === "Inspection identifier", field("inspection_id"));
     await addRow(field("inspection_id"));
@@ -280,10 +350,26 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate }) => {
     await displayIDs();
     await run();
     await compareGrid("SELECT inspection_id, SUM(reading), COUNT(*) FROM rowframe_catalog.inspections GROUP BY inspection_id", 2, false);
-    console.log("Verified", workspace, "analyst-first discovery, field override, profile, filter, save, reopen, live refresh, and publication.");
+    await button("Switch workspace");
+    await select("#sign-in-workspace", otherWorkspace);
+    await click(".sign-in-form button");
+    await finishSignIn("fixture-analyst");
+    assert.equal(await evaluate(() => document.querySelector(".dataset-search input").value), "");
+    await fill("Search datasets", pagingSchema);
+    await visible("No datasets match your search.");
+    if (workspace === "fixture") {
+      await button("Sign out");
+      await signIn("fixture-restricted", workspace);
+      await visible("This account has no dataset access.");
+      assert.deepEqual(await datasetLabels(), []);
+    }
+    console.log("Verified", workspace, "paged schema search, keyboard focus and draft recovery, workspace isolation, analyst-first discovery, and publication.");
   } catch (error) {
     const state = await evaluate(() => document.body?.innerText.slice(0, 1200)).catch(() => undefined);
     if (state) console.error(state);
     throw error;
+  } finally {
+    if (pagingGranted) sql(`REVOKE SELECT ON ${pagingSchema}.* FROM 'rowframe_query'@'127.0.0.1'`);
+    if (pagingCreated) sql(`DROP SCHEMA ${pagingSchema}`);
   }
 });

@@ -75,6 +75,7 @@ struct MySQLCatalogDiscovery: Sendable {
     struct Candidate: Sendable {
         let name: SourceName
         let kind: Source.Kind
+        let description: String?
     }
 
     struct CandidatePage: Sendable {
@@ -254,7 +255,8 @@ struct MySQLCatalogDiscovery: Sendable {
             binds += [.init(string: after.schema), .init(string: after.name)]
         }
         let rows = try await connection.query("""
-            \(Self.select) t.TABLE_SCHEMA AS source_schema, t.TABLE_NAME AS source_name, t.TABLE_TYPE AS source_type
+            \(Self.select) t.TABLE_SCHEMA AS source_schema, t.TABLE_NAME AS source_name, t.TABLE_TYPE AS source_type,
+                CASE WHEN t.TABLE_TYPE = 'BASE TABLE' THEN NULLIF(TRIM(t.TABLE_COMMENT), '') END AS source_description
             FROM information_schema.TABLES AS t
             WHERE \(conditions.joined(separator: " AND "))
                 AND EXISTS (
@@ -268,8 +270,8 @@ struct MySQLCatalogDiscovery: Sendable {
         return try rows.map { row in
             let name = try Self.name(in: row)
             switch row.column("source_type")?.string {
-            case "BASE TABLE": return Candidate(name: name, kind: .table)
-            case "VIEW": return Candidate(name: name, kind: .view)
+            case "BASE TABLE": return Candidate(name: name, kind: .table, description: row.column("source_description")?.string)
+            case "VIEW": return Candidate(name: name, kind: .view, description: nil)
             default: throw MetadataError.invalidRow
             }
         }

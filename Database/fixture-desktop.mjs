@@ -34,7 +34,7 @@ async function loopbackPort() {
 export async function withDesktop(browser, certificate, exercise) {
   assert.equal(process.platform, "darwin", "The automated desktop fixture uses macOS.");
   assert.ok(["safari", "edge"].includes(browser), "Choose safari or edge.");
-  let child, socket, profile, evaluate, navigate, endSession;
+  let child, socket, profile, evaluate, navigate, pressKey, typeText, endSession;
   let launchError;
   function launch(command, args) {
     child = spawn(command, args, { stdio: "ignore" });
@@ -72,6 +72,14 @@ export async function withDesktop(browser, certificate, exercise) {
       evaluate = (fn, ...args) => driver(path + "/execute/sync", "POST", {
         script: "return (" + fn.toString() + ").apply(null, arguments)", args,
       });
+      const stroke = (value) => [{ type: "keyDown", value }, { type: "keyUp", value }];
+      const keys = (actions) => driver(path + "/actions", "POST", { actions: [{ type: "key", id: "keyboard", actions }] });
+      pressKey = (key, withOption = false) => {
+        const actions = stroke({ Tab: "\uE004", Enter: "\uE006" }[key]);
+        const [optionDown, optionUp] = stroke("\uE00A");
+        return keys(withOption ? [optionDown, ...actions, optionUp] : actions);
+      };
+      typeText = (text) => keys([...text].flatMap(stroke));
     } else {
       const app = process.env.ROWFRAME_EDGE_APP ?? "/Applications/Microsoft Edge.app";
       const key = execFileSync("openssl", ["x509", "-in", certificate, "-pubkey", "-noout"]);
@@ -125,9 +133,16 @@ export async function withDesktop(browser, certificate, exercise) {
         if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
         return result.result.value;
       };
+      pressKey = async (key) => {
+        const windowsVirtualKeyCode = { Tab: 9, Enter: 13 }[key];
+        const text = key === "Enter" ? "\r" : "";
+        await send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key, code: key, windowsVirtualKeyCode, text });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", key, code: key, windowsVirtualKeyCode });
+      };
+      typeText = (text) => send("Input.insertText", { text });
     }
     console.log("macOS", execFileSync("sw_vers", ["-productVersion"], { encoding: "utf8" }).trim());
-    await exercise({ evaluate, navigate });
+    await exercise({ evaluate, navigate, pressKey, typeText });
   } finally {
     await endSession?.().catch(() => {});
     socket?.close();

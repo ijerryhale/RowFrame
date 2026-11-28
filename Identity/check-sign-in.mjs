@@ -50,7 +50,10 @@ assert.match(session.csrfToken, /^[A-Za-z0-9_-]{43}$/);
 
 const catalog = await analyst.request(datasetsPath);
 assert.equal(catalog.status, 200);
-assert.deepEqual((await catalog.json()).datasets.map(({ id }) => id), ["order-lines", "order-events"]);
+const fixtureDatasets = (await catalog.json()).datasets;
+assert.deepEqual(fixtureDatasets.map(({ id }) => id), ["order-lines", "order-events"]);
+assert.deepEqual(fixtureDatasets[0].source, { schema: "rowframe_fixture", name: "approved_order_lines" });
+assert.equal(fixtureDatasets[0].sourceType, "view");
 const details = await analyst.request(datasetPath);
 assert.equal(details.status, 200);
 const dataset = await details.json();

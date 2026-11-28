@@ -242,9 +242,15 @@ after approval. The checks use the existing query time limits.
 
 ### Pivots from discovered sources
 
-Analysts with unrestricted row access can choose a readable table or view
-from the dataset picker as soon as it is in the active connection's approved
-scope. They can use exact integer and decimal columns, dates, and short
+The dataset browser groups the active workspace's authorized sources by
+schema and shows each source's type, grain, and any MySQL table comment.
+Search by source name, schema, or the displayed metadata. Use **Browse
+datasets** to return from a report to the same search and **Resume report**
+to continue working on the draft.
+
+Analysts with unrestricted row access can open a readable table or view
+as soon as it is in the active connection's approved scope. They can use
+exact integer and decimal columns, dates, and short
 character columns as dimensions. Exact numeric columns offer Sum, Minimum,
 Maximum, and Average. Supported dimensions offer Distinct count, and each
 source offers Row count. The report keeps stable source and column IDs and
@@ -528,6 +534,8 @@ configuring local HTTPS to verify sign-in, permissions, and connection setup
 against a disposable MySQL fixture. Install the API tools with
 `npm --prefix API ci` before running the workflow. On macOS, add `--browsers`
 to run Safari and Microsoft Edge or use `--browser` to keep the fixture
-open for manual testing. The [RF25 verification record](docs/rf25-verification.md)
-lists the discovery checks and browser setup. The [RF15 verification record](docs/rf15-verification.md)
+open for manual testing. The desktop check covers keyboard search, a source
+on a later catalog page, focus and draft retention, and workspace and role
+access. The [RF25 verification record](docs/rf25-verification.md) lists
+the browser setup and earlier discovery checks. The [RF15 verification record](docs/rf15-verification.md)
 contains the manual session recovery and connection setup checks.

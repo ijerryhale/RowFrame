@@ -116,7 +116,8 @@ h1 {
   cursor: wait;
 }
 
-.dataset-picker,
+.dataset-browser,
+.report-editor,
 .report-builder,
 .pivot-results,
 .connection-setup {
@@ -126,7 +127,7 @@ h1 {
 }
 
 .sign-in-form label,
-.dataset-picker label,
+.dataset-browser label,
 .save-report label,
 .connection-fields label,
 .placement legend {
@@ -140,7 +141,8 @@ h1 {
   gap: 0.75rem 1rem;
 }
 
-.dataset-picker select,
+.dataset-browser select,
+.dataset-search input,
 .dataset-inputs select,
 .dataset-inputs input,
 .save-report input {
@@ -155,6 +157,91 @@ h1 {
   margin-top: 0.75rem;
 }
 
+.dataset-browser h3,
+.report-editor h3 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.dataset-browser .report-pickers {
+  align-items: end;
+  margin-top: 0.75rem;
+}
+
+.dataset-search {
+  display: block;
+  max-width: 32rem;
+  margin-block: 0.9rem 0.5rem;
+}
+
+.dataset-group {
+  margin-top: 1.25rem;
+}
+
+.dataset-group h4 {
+  margin: 0 0 0.4rem;
+  overflow-wrap: anywhere;
+}
+
+.dataset-group ul {
+  margin: 0;
+  padding: 0;
+  border: 1px solid #ccd9e0;
+  border-radius: 0.5rem;
+  list-style: none;
+}
+
+.dataset-item {
+  padding: 0.6rem 0.85rem 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.dataset-item + .dataset-item {
+  border-top: 1px solid #ccd9e0;
+}
+
+.dataset-link {
+  max-width: 100%;
+  min-height: 1.75rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #065b79;
+  font: inherit;
+  font-weight: 650;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.dataset-link:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.dataset-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.85rem;
+  color: #475b6e;
+  font-size: 0.9rem;
+}
+
+.dataset-details p {
+  margin: 0;
+}
+
+.dataset-type {
+  font-weight: 650;
+}
+
+.report-navigation {
+  margin-top: 0.75rem;
+}
+
+.dataset-search input,
 .member-filter input[type="search"] {
   display: block;
   box-sizing: border-box;
@@ -165,6 +252,10 @@ h1 {
   border: 1px solid #859cac;
   border-radius: 0.4rem;
   font: inherit;
+}
+
+.dataset-search input {
+  width: 100%;
 }
 
 .member-choices {
@@ -334,7 +425,6 @@ select:disabled,
   cursor: default;
 }
 
-.report-builder h3,
 .pivot-results h3 {
   margin: 0;
   font-size: 1.05rem;
