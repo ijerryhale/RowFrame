@@ -212,11 +212,13 @@ struct WorkspaceDatasets: Sendable {
     let rowPolicy: FixtureRowPolicy
     let profiles: WorkspaceMySQLProfiles
     let curated: CuratedDatasetStore
+    let joins: JoinReviewStore
 
     init(rowPolicy: FixtureRowPolicy, profiles: WorkspaceMySQLProfiles) {
         self.rowPolicy = rowPolicy
         self.profiles = profiles
         curated = CuratedDatasetStore(directory: profiles.curatedDirectory)
+        joins = JoinReviewStore(directory: profiles.curatedDirectory.deletingLastPathComponent().appendingPathComponent("joins", isDirectory: true))
     }
 
     func hasDatasetGrant(_ access: WorkspaceAccess) -> Bool {
@@ -306,7 +308,7 @@ struct WorkspaceDatasets: Sendable {
     }
 
     func discoveredSource(
-        _ id: DiscoveredDatasetID, for access: WorkspaceAccess, on loop: any EventLoop
+        _ id: DiscoveredDatasetID, for access: WorkspaceAccess, includeKeys: Bool = false, on loop: any EventLoop
     ) async throws -> (MySQLCatalogDiscovery.Source, WorkspaceMySQLConnection) {
         guard hasDatasetGrant(access), try rowPolicy.scope(for: access).rows == .all else {
             throw Self.sourceUnavailable
@@ -316,7 +318,7 @@ struct WorkspaceDatasets: Sendable {
         guard profile.allows(sourceName) else { throw Self.sourceUnavailable }
         let connection = try databaseConnection(profile)
         let parameters = MySQLCatalogDiscovery.Parameters(schema: id.name.schema, source: id.name.name, cursor: nil, limit: 1)
-        let page = try await discover(connection) { try await $0.read(parameters, includeKeys: false, on: loop) }
+        let page = try await discover(connection) { try await $0.read(parameters, includeKeys: includeKeys, on: loop) }
         guard let source = page.sources.first,
               source.kind != .view || !access.workspace.publishedDatasets.contains(where: { $0.view(in: profile.database) == sourceName }) else {
             throw Self.sourceUnavailable
@@ -350,7 +352,7 @@ struct WorkspaceDatasets: Sendable {
         }
     }
 
-    private func discover<T>(_ connection: WorkspaceMySQLConnection, _ read: (MySQLCatalogDiscovery) async throws -> T) async throws -> T {
+    func discover<T>(_ connection: WorkspaceMySQLConnection, _ read: (MySQLCatalogDiscovery) async throws -> T) async throws -> T {
         do {
             let discovery = try MySQLCatalogDiscovery(mysql: profiles.reportingDatabase(for: connection), profile: connection.profile)
             return try await read(discovery)

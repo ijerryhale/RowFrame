@@ -31,10 +31,11 @@ struct DatasetRoutes: Sendable {
         let definitions = routes.grouped("workspaces", ":workspaceId", "dataset-definitions", ":sourceId")
         definitions.get(use: publication)
         definitions.grouped(RequireCSRF()).on(.PUT, body: .collect(maxSize: "16kb"), use: publish)
+        JoinReviewRoutes(datasets: datasets).register(on: definitions)
     }
 
     private func publication(_ request: Request) async throws -> PublicationState {
-        let (access, session, id) = try publicationAccess(request)
+        let (access, session, id) = try Self.publicationAccess(request)
         _ = try await datasets.discoveredSource(id, for: access, on: request.eventLoop)
         let published = try await datasets.curated.read(for: access.workspace, id: id)
         try session.requireActive()
@@ -42,7 +43,7 @@ struct DatasetRoutes: Sendable {
     }
 
     private func publish(_ request: Request) async throws -> CuratedDatasetRecord {
-        let (access, session, id) = try publicationAccess(request)
+        let (access, session, id) = try Self.publicationAccess(request)
         guard let input = try? request.content.decode(Publication.self) else { throw DiscoveredDatasetFactory.invalidDefinition }
         let (metadata, connection) = try await datasets.discoveredSource(id, for: access, on: request.eventLoop)
         let binding = try DiscoveredDatasetFactory.binding(for: metadata, id: id, draft: input.definition)
@@ -53,7 +54,7 @@ struct DatasetRoutes: Sendable {
         }
     }
 
-    private func publicationAccess(_ request: Request) throws -> (WorkspaceAccess, BrowserSession, DiscoveredDatasetID) {
+    static func publicationAccess(_ request: Request) throws -> (WorkspaceAccess, BrowserSession, DiscoveredDatasetID) {
         let access = try request.auth.require(WorkspaceAccess.self)
         let session = try request.auth.require(BrowserSession.self)
         try session.requireActive()

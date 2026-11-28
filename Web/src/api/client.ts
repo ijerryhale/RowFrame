@@ -15,6 +15,11 @@ export type ConnectionProfile = components["schemas"]["MySQLConnectionProfile"];
 export type ConnectionSettings = components["schemas"]["ConnectionSettings"];
 export type CuratedDatasetDraft = components["schemas"]["CuratedDatasetDraft"];
 export type CuratedDatasetRecord = components["schemas"]["CuratedDatasetRecord"];
+export type JoinPath = components["schemas"]["JoinPath"];
+export type JoinReview = components["schemas"]["JoinReview"];
+export type JoinApproval = components["schemas"]["JoinApproval"];
+export type JoinApprovalRequest = components["schemas"]["JoinApprovalRequest"];
+export type VerifiedJoin = components["schemas"]["VerifiedJoin"];
 export type PivotInput = components["schemas"]["PivotInput"];
 export type FieldProfile = components["schemas"]["FieldProfileResponse"];
 export type MemberPage = components["schemas"]["MemberPage"];
@@ -189,6 +194,27 @@ export function createWorkspaceApi(
           params: { path: { workspaceId, sourceId }, header }, body: { definition, expectedRevision },
         });
         if (!data) throw new Error(error?.message ?? "Could not publish the shared definition.");
+        return data;
+      },
+      async reviewJoins(sourceId: string, signal: AbortSignal) {
+        const { data, error } = await api.GET("/api/v1/workspaces/{workspaceId}/dataset-definitions/{sourceId}/join-paths", {
+          params: { path: { workspaceId, sourceId } }, signal,
+        });
+        if (!data) throw new Error(error?.message ?? "Could not read the join review.");
+        return data;
+      },
+      async verifyJoin(sourceId: string, body: JoinPath) {
+        const { data, error } = await api.POST("/api/v1/workspaces/{workspaceId}/dataset-definitions/{sourceId}/join-paths/verify", {
+          params: { path: { workspaceId, sourceId }, header }, body,
+        });
+        if (!data) throw new Error(error?.message ?? "Could not verify the join.");
+        return data;
+      },
+      async approveJoin(sourceId: string, body: JoinApprovalRequest) {
+        const { data, error } = await api.PUT("/api/v1/workspaces/{workspaceId}/dataset-definitions/{sourceId}/join-paths", {
+          params: { path: { workspaceId, sourceId }, header }, body,
+        });
+        if (!data) throw new Error(error?.message ?? "Could not approve the join.");
         return data;
       },
       async read(signal: AbortSignal): Promise<ConnectionSettings> {

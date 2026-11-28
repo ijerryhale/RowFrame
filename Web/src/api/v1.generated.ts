@@ -149,6 +149,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{workspaceId}/dataset-definitions/{sourceId}/join-paths": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                sourceId: components["parameters"]["DiscoveredSourceId"];
+            };
+            cookie?: never;
+        };
+        /** Propose direct join paths and check saved approvals for the selected base */
+        get: operations["reviewJoinPaths"];
+        /** Approve an explicitly reviewed join path */
+        put: operations["approveJoinPath"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspaceId}/dataset-definitions/{sourceId}/join-paths/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                sourceId: components["parameters"]["DiscoveredSourceId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify the key evidence for an explicit mapping
+         * @description A view target requires readable definition metadata and a bounded duplicate check over all matchable keys.
+         */
+        post: operations["verifyJoinPath"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/session/sign-out": {
         parameters: {
             query?: never;
@@ -410,6 +454,8 @@ export interface components {
             columnType?: string;
             nullable: boolean;
             position: number;
+            characterSet?: string;
+            collation?: string;
         };
         MySQLCatalogIndex: {
             name: components["schemas"]["MySQLCatalogName"];
@@ -447,6 +493,58 @@ export interface components {
         MySQLCatalogPage: {
             sources: components["schemas"]["MySQLCatalogSource"][];
             nextCursor?: string;
+        };
+        JoinPath: {
+            target: components["schemas"]["MySQLCatalogSourceName"];
+            pairs: {
+                baseColumn: components["schemas"]["MySQLCatalogName"];
+                targetColumn: components["schemas"]["MySQLCatalogName"];
+            }[];
+        };
+        /** @constant */
+        JoinDirection: "baseToTarget";
+        /** @enum {string} */
+        JoinRelationship: "manyToOne" | "oneToOne";
+        /** @enum {string} */
+        JoinType: "left" | "inner";
+        JoinEvidenceRevision: string;
+        VerifiedJoin: {
+            id: components["schemas"]["Identifier"];
+            base: components["schemas"]["MySQLCatalogSourceName"];
+            path: components["schemas"]["JoinPath"];
+            direction: components["schemas"]["JoinDirection"];
+            relationship: components["schemas"]["JoinRelationship"];
+            evidenceRevision: components["schemas"]["JoinEvidenceRevision"];
+            evidence: {
+                /** @enum {string} */
+                method: "uniqueIndex" | "viewScan";
+                foreignKey?: components["schemas"]["MySQLCatalogName"];
+                baseUniqueKey?: components["schemas"]["MySQLCatalogName"];
+                targetUniqueKey?: components["schemas"]["MySQLCatalogName"];
+            };
+        };
+        JoinReview: {
+            candidates: components["schemas"]["VerifiedJoin"][];
+            approvals: components["schemas"]["JoinApproval"][];
+        };
+        JoinApprovalRequest: {
+            path: components["schemas"]["JoinPath"];
+            direction: components["schemas"]["JoinDirection"];
+            relationship: components["schemas"]["JoinRelationship"];
+            joinType: components["schemas"]["JoinType"];
+            baseGrain: string;
+            evidenceRevision: components["schemas"]["JoinEvidenceRevision"];
+            /** @description Use the current approval revision when reviewing the same path again. */
+            expectedRevision?: string;
+        };
+        JoinApproval: {
+            revision: string;
+            candidate: components["schemas"]["VerifiedJoin"];
+            baseGrain: string;
+            joinType: components["schemas"]["JoinType"];
+            preserveUnmatched: boolean;
+            /** @enum {string} */
+            status: "approved" | "needsReview";
         };
         MySQLConnectionProfile: {
             name: string;
@@ -1139,6 +1237,7 @@ export interface components {
         };
     };
     parameters: {
+        DiscoveredSourceId: components["schemas"]["Identifier"];
         /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
         CSRFHeader: components["schemas"]["CSRFToken"];
         DatasetId: components["schemas"]["Identifier"];
@@ -1623,6 +1722,255 @@ export interface operations {
             401: components["responses"]["AuthenticationRequired"];
             403: components["responses"]["DatasetPublicationDenied"];
             409: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    reviewJoinPaths: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                sourceId: components["parameters"]["DiscoveredSourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Verified candidates and the current state of saved approvals. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "approvals": [],
+                     *       "candidates": [
+                     *         {
+                     *           "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                     *           "base": {
+                     *             "schema": "gallery",
+                     *             "name": "visits"
+                     *           },
+                     *           "path": {
+                     *             "target": {
+                     *               "schema": "directory",
+                     *               "name": "galleries"
+                     *             },
+                     *             "pairs": [
+                     *               {
+                     *                 "baseColumn": "gallery_id",
+                     *                 "targetColumn": "id"
+                     *               },
+                     *               {
+                     *                 "baseColumn": "site_id",
+                     *                 "targetColumn": "site_id"
+                     *               }
+                     *             ]
+                     *           },
+                     *           "direction": "baseToTarget",
+                     *           "relationship": "manyToOne",
+                     *           "evidence": {
+                     *             "method": "uniqueIndex",
+                     *             "foreignKey": "visit_gallery",
+                     *             "targetUniqueKey": "PRIMARY"
+                     *           },
+                     *           "evidenceRevision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["JoinReview"];
+                };
+            };
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["DatasetPublicationDenied"];
+            default: components["responses"]["Error"];
+        };
+    };
+    approveJoinPath: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
+                "X-CSRF-Token": components["parameters"]["CSRFHeader"];
+            };
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                sourceId: components["parameters"]["DiscoveredSourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "path": {
+                 *         "target": {
+                 *           "schema": "directory",
+                 *           "name": "galleries"
+                 *         },
+                 *         "pairs": [
+                 *           {
+                 *             "baseColumn": "gallery_id",
+                 *             "targetColumn": "id"
+                 *           },
+                 *           {
+                 *             "baseColumn": "site_id",
+                 *             "targetColumn": "site_id"
+                 *           }
+                 *         ]
+                 *       },
+                 *       "direction": "baseToTarget",
+                 *       "relationship": "manyToOne",
+                 *       "joinType": "left",
+                 *       "baseGrain": "One row per visit",
+                 *       "evidenceRevision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                 *     }
+                 */
+                "application/json": components["schemas"]["JoinApprovalRequest"];
+            };
+        };
+        responses: {
+            /** @description Saved approval and its revision. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "revision": "example-approval-revision",
+                     *       "candidate": {
+                     *         "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                     *         "base": {
+                     *           "schema": "gallery",
+                     *           "name": "visits"
+                     *         },
+                     *         "path": {
+                     *           "target": {
+                     *             "schema": "directory",
+                     *             "name": "galleries"
+                     *           },
+                     *           "pairs": [
+                     *             {
+                     *               "baseColumn": "gallery_id",
+                     *               "targetColumn": "id"
+                     *             },
+                     *             {
+                     *               "baseColumn": "site_id",
+                     *               "targetColumn": "site_id"
+                     *             }
+                     *           ]
+                     *         },
+                     *         "direction": "baseToTarget",
+                     *         "relationship": "manyToOne",
+                     *         "evidence": {
+                     *           "method": "uniqueIndex",
+                     *           "foreignKey": "visit_gallery",
+                     *           "targetUniqueKey": "PRIMARY"
+                     *         },
+                     *         "evidenceRevision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                     *       },
+                     *       "baseGrain": "One row per visit",
+                     *       "joinType": "left",
+                     *       "preserveUnmatched": true,
+                     *       "status": "approved"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["JoinApproval"];
+                };
+            };
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["DatasetPublicationDenied"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    verifyJoinPath: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
+                "X-CSRF-Token": components["parameters"]["CSRFHeader"];
+            };
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                sourceId: components["parameters"]["DiscoveredSourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "target": {
+                 *         "schema": "directory",
+                 *         "name": "galleries"
+                 *       },
+                 *       "pairs": [
+                 *         {
+                 *           "baseColumn": "gallery_id",
+                 *           "targetColumn": "id"
+                 *         },
+                 *         {
+                 *           "baseColumn": "site_id",
+                 *           "targetColumn": "site_id"
+                 *         }
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["JoinPath"];
+            };
+        };
+        responses: {
+            /** @description Verified mapping ready for administrator review. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                     *       "base": {
+                     *         "schema": "gallery",
+                     *         "name": "visits"
+                     *       },
+                     *       "path": {
+                     *         "target": {
+                     *           "schema": "directory",
+                     *           "name": "galleries"
+                     *         },
+                     *         "pairs": [
+                     *           {
+                     *             "baseColumn": "gallery_id",
+                     *             "targetColumn": "id"
+                     *           },
+                     *           {
+                     *             "baseColumn": "site_id",
+                     *             "targetColumn": "site_id"
+                     *           }
+                     *         ]
+                     *       },
+                     *       "direction": "baseToTarget",
+                     *       "relationship": "manyToOne",
+                     *       "evidence": {
+                     *         "method": "uniqueIndex",
+                     *         "foreignKey": "visit_gallery",
+                     *         "targetUniqueKey": "PRIMARY"
+                     *       },
+                     *       "evidenceRevision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["VerifiedJoin"];
+                };
+            };
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["DatasetPublicationDenied"];
             422: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };

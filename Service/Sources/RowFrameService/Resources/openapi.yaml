@@ -254,6 +254,104 @@ paths:
         '422': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
 
+  /api/v1/workspaces/{workspaceId}/dataset-definitions/{sourceId}/join-paths:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspaceId' }
+      - { $ref: '#/components/parameters/DiscoveredSourceId' }
+    get:
+      operationId: reviewJoinPaths
+      summary: Propose direct join paths and check saved approvals for the selected base
+      security: [{ SessionCookie: [] }]
+      responses:
+        '200':
+          description: Verified candidates and the current state of saved approvals.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JoinReview' }
+              example:
+                approvals: []
+                candidates:
+                  - &verifiedJoinExample
+                    id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                    base: { schema: gallery, name: visits }
+                    path: &exampleJoinPath
+                      target: { schema: directory, name: galleries }
+                      pairs:
+                        - { baseColumn: gallery_id, targetColumn: id }
+                        - { baseColumn: site_id, targetColumn: site_id }
+                    direction: baseToTarget
+                    relationship: manyToOne
+                    evidence: { method: uniqueIndex, foreignKey: visit_gallery, targetUniqueKey: PRIMARY }
+                    evidenceRevision: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/DatasetPublicationDenied' }
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      operationId: approveJoinPath
+      summary: Approve an explicitly reviewed join path
+      security: [{ SessionCookie: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/CSRFHeader' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/JoinApprovalRequest' }
+            example:
+              path: *exampleJoinPath
+              direction: baseToTarget
+              relationship: manyToOne
+              joinType: left
+              baseGrain: One row per visit
+              evidenceRevision: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      responses:
+        '200':
+          description: Saved approval and its revision.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JoinApproval' }
+              example:
+                revision: example-approval-revision
+                candidate: *verifiedJoinExample
+                baseGrain: One row per visit
+                joinType: left
+                preserveUnmatched: true
+                status: approved
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/DatasetPublicationDenied' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /api/v1/workspaces/{workspaceId}/dataset-definitions/{sourceId}/join-paths/verify:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspaceId' }
+      - { $ref: '#/components/parameters/DiscoveredSourceId' }
+    post:
+      operationId: verifyJoinPath
+      summary: Verify the key evidence for an explicit mapping
+      description: A view target requires readable definition metadata and a bounded duplicate check over all matchable keys.
+      security: [{ SessionCookie: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/CSRFHeader' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/JoinPath' }
+            example: *exampleJoinPath
+      responses:
+        '200':
+          description: Verified mapping ready for administrator review.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VerifiedJoin' }
+              example: *verifiedJoinExample
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/DatasetPublicationDenied' }
+        '422': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
   /api/v1/session/sign-out:
     post:
       operationId: signOut
@@ -712,6 +810,11 @@ components:
       in: cookie
       name: __Host-rowframe-session
   parameters:
+    DiscoveredSourceId:
+      name: sourceId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Identifier' }
     CSRFHeader:
       name: X-CSRF-Token
       in: header
@@ -1038,6 +1141,8 @@ components:
           maxLength: 256
         nullable: { type: boolean }
         position: { type: integer, minimum: 1 }
+        characterSet: { type: string }
+        collation: { type: string }
     MySQLCatalogIndex:
       type: object
       additionalProperties: false
@@ -1107,6 +1212,77 @@ components:
           maxItems: 50
           items: { $ref: '#/components/schemas/MySQLCatalogSource' }
         nextCursor: { type: string, minLength: 1, maxLength: 2048 }
+    JoinPath:
+      type: object
+      additionalProperties: false
+      required: [target, pairs]
+      properties:
+        target: { $ref: '#/components/schemas/MySQLCatalogSourceName' }
+        pairs:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items:
+            type: object
+            additionalProperties: false
+            required: [baseColumn, targetColumn]
+            properties:
+              baseColumn: { $ref: '#/components/schemas/MySQLCatalogName' }
+              targetColumn: { $ref: '#/components/schemas/MySQLCatalogName' }
+    JoinDirection: { type: string, const: baseToTarget }
+    JoinRelationship: { type: string, enum: [manyToOne, oneToOne] }
+    JoinType: { type: string, enum: [left, inner] }
+    JoinEvidenceRevision: { type: string, pattern: '^[0-9a-f]{64}$' }
+    VerifiedJoin:
+      type: object
+      additionalProperties: false
+      required: [id, base, path, direction, relationship, evidence, evidenceRevision]
+      properties:
+        id: { $ref: '#/components/schemas/Identifier' }
+        base: { $ref: '#/components/schemas/MySQLCatalogSourceName' }
+        path: { $ref: '#/components/schemas/JoinPath' }
+        direction: { $ref: '#/components/schemas/JoinDirection' }
+        relationship: { $ref: '#/components/schemas/JoinRelationship' }
+        evidenceRevision: { $ref: '#/components/schemas/JoinEvidenceRevision' }
+        evidence:
+          type: object
+          additionalProperties: false
+          required: [method]
+          properties:
+            method: { type: string, enum: [uniqueIndex, viewScan] }
+            foreignKey: { $ref: '#/components/schemas/MySQLCatalogName' }
+            baseUniqueKey: { $ref: '#/components/schemas/MySQLCatalogName' }
+            targetUniqueKey: { $ref: '#/components/schemas/MySQLCatalogName' }
+    JoinReview:
+      type: object
+      additionalProperties: false
+      required: [candidates, approvals]
+      properties:
+        candidates: { type: array, items: { $ref: '#/components/schemas/VerifiedJoin' } }
+        approvals: { type: array, items: { $ref: '#/components/schemas/JoinApproval' } }
+    JoinApprovalRequest:
+      type: object
+      additionalProperties: false
+      required: [path, direction, relationship, joinType, baseGrain, evidenceRevision]
+      properties:
+        path: { $ref: '#/components/schemas/JoinPath' }
+        direction: { $ref: '#/components/schemas/JoinDirection' }
+        relationship: { $ref: '#/components/schemas/JoinRelationship' }
+        joinType: { $ref: '#/components/schemas/JoinType' }
+        baseGrain: { type: string, minLength: 1, maxLength: 240 }
+        evidenceRevision: { $ref: '#/components/schemas/JoinEvidenceRevision' }
+        expectedRevision: { type: string, description: Use the current approval revision when reviewing the same path again. }
+    JoinApproval:
+      type: object
+      additionalProperties: false
+      required: [revision, candidate, baseGrain, joinType, preserveUnmatched, status]
+      properties:
+        revision: { type: string, minLength: 1 }
+        candidate: { $ref: '#/components/schemas/VerifiedJoin' }
+        baseGrain: { type: string, minLength: 1, maxLength: 240 }
+        joinType: { $ref: '#/components/schemas/JoinType' }
+        preserveUnmatched: { type: boolean }
+        status: { type: string, enum: [approved, needsReview] }
     MySQLConnectionProfile:
       type: object
       additionalProperties: false

@@ -1,3 +1,4 @@
+import Crypto
 import Foundation
 import MySQLKit
 import NIOCore
@@ -38,6 +39,8 @@ struct MySQLCatalogDiscovery: Sendable {
         let columnType: String?
         let nullable: Bool
         let position: Int
+        let characterSet: String?
+        let collation: String?
     }
 
     struct Index: Content {
@@ -106,6 +109,37 @@ struct MySQLCatalogDiscovery: Sendable {
                 """, [.init(string: zone)]).get()
             guard let supported = rows.first?.column("supported")?.int else { throw MetadataError.invalidRow }
             return supported == 1
+        }
+    }
+
+    func viewKeyEvidence(_ source: SourceName, columns: [String], on loop: any EventLoop) async throws -> String {
+        try await mysql.withMetadataConnection(on: loop) { connection in
+            let target = MySQLCatalogView(schema: source.schema, view: source.name)
+            func definitionSignature() async throws -> String {
+                do {
+                    let rows = try await connection.simpleQuery("SHOW CREATE VIEW \(target.sql)").get()
+                    guard let row = rows.first, let definition = row.column("Create View")?.string,
+                          let charset = row.column("character_set_client")?.string,
+                          let collation = row.column("collation_connection")?.string else { throw JoinVerification.viewUnverified }
+                    let bytes = Data([definition, charset, collation].joined(separator: "\0").utf8)
+                    return Data(SHA256.hash(data: bytes)).base64EncodedString()
+                } catch MySQLError.server(let packet) where [.TABLEACCESS_DENIED_ERROR, .COLUMNACCESS_DENIED_ERROR,
+                    .NO_SUCH_TABLE, .VIEW_INVALID].contains(packet.errorCode) {
+                    throw JoinVerification.viewUnverified
+                }
+            }
+            let signature = try await definitionSignature()
+            let names = columns.map(MySQLCatalogView.quote)
+            let present = names.map { "\($0) IS NOT NULL" }.joined(separator: " AND ")
+            let duplicates = try await connection.query("""
+                \(Self.select) 1 FROM \(target.sql)
+                WHERE \(present)
+                GROUP BY \(names.joined(separator: ", "))
+                HAVING COUNT(*) > 1 LIMIT 1
+                """).get()
+            guard duplicates.isEmpty else { throw JoinVerification.fanOut }
+            guard try await definitionSignature() == signature else { throw JoinVerification.changed }
+            return signature
         }
     }
 
@@ -246,7 +280,8 @@ struct MySQLCatalogDiscovery: Sendable {
             \(Self.select) c.TABLE_SCHEMA AS source_schema, c.TABLE_NAME AS source_name,
                 c.COLUMN_NAME AS column_name, c.DATA_TYPE AS data_type,
                 IF(OCTET_LENGTH(c.COLUMN_TYPE) <= 256, c.COLUMN_TYPE, NULL) AS column_type,
-                c.IS_NULLABLE AS nullable, c.ORDINAL_POSITION AS position
+                c.IS_NULLABLE AS nullable, c.ORDINAL_POSITION AS position,
+                c.CHARACTER_SET_NAME AS character_set, c.COLLATION_NAME AS column_collation
             FROM information_schema.COLUMNS AS c
             WHERE \(scope.predicate(alias: "c")) AND FIND_IN_SET('select', c.PRIVILEGES) > 0
             ORDER BY BINARY c.TABLE_SCHEMA, BINARY c.TABLE_NAME, c.ORDINAL_POSITION
@@ -260,7 +295,8 @@ struct MySQLCatalogDiscovery: Sendable {
                   nullable == "YES" || nullable == "NO" else { throw MetadataError.invalidRow }
             result[try Self.name(in: row), default: []].append(
                 Column(name: name, dataType: type, columnType: row.column("column_type")?.string,
-                       nullable: nullable == "YES", position: position)
+                       nullable: nullable == "YES", position: position,
+                       characterSet: row.column("character_set")?.string, collation: row.column("column_collation")?.string)
             )
         }
         return result

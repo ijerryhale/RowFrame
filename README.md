@@ -200,6 +200,29 @@ columns are readable. Views and sources that return no usable key
 metadata report unavailable evidence. The catalog is for source review
 and provides the metadata for later dataset and join workflows.
 
+### Review join paths
+
+In **Connection setup → Shared dataset definitions**, select a source
+and open **Join paths**. RowFrame proposes direct paths from the base
+table's visible foreign keys. For each path, confirm the base grain,
+direction, join type, and every column pair. A left join preserves
+unmatched base rows. An inner join keeps rows with a match.
+
+Table targets need a complete primary key or unique index over the
+mapped columns. A complete unique key on the base mapping also proves a
+one-to-one relationship. Matchable keys require compatible types and
+collations. Use **Verify mapping** to supply a direct mapping explicitly.
+For a view target, the reporting account needs `SHOW VIEW` and readable
+key columns. RowFrame checks all non-NULL key tuples for duplicates
+within the database time limit and fingerprints the view definition.
+[MySQL SHOW CREATE VIEW](https://dev.mysql.com/doc/refman/8.4/en/show-create-view.html)
+
+The join review records the mapping and its evidence in the workspace.
+Open the review or select **Recheck evidence** to check it again. A
+changed or unavailable key moves the approval to **Needs review** until
+an administrator approves current evidence. RF24 uses approved paths for
+pivot execution.
+
 ### Pivots from discovered sources
 
 Analysts with unrestricted row access can choose a readable table or view

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { CuratedDatasetDraft, CuratedDatasetRecord, Dataset, DatasetSummary, WorkspaceApi } from "./api/client";
+import { JoinPathReview } from "./JoinPathReview";
 import { measureLabel } from "./reports/measureDisplay";
 
 type ConnectionApi = ReturnType<WorkspaceApi["connectionSetup"]>;
@@ -294,7 +295,10 @@ function SelectedSource({ id, api, connection, onPublished }: {
   }, [api, connection, id]);
   if (error) return <p className="report-error" role="alert">{error}</p>;
   if (!loaded) return <p role="status">Loading source fields…</p>;
-  return <SharedDefinitionForm dataset={loaded.dataset} initial={loaded.record} connection={connection} onPublished={onPublished} />;
+  return <>
+    <SharedDefinitionForm dataset={loaded.dataset} initial={loaded.record} connection={connection} onPublished={onPublished} />
+    <JoinPathReview sourceId={id} grain={loaded.record?.definition.grain ?? loaded.dataset.grain} connection={connection} />
+  </>;
 }
 
 export function SharedDatasetSetup({ api, workspaceId, onPublished }: {

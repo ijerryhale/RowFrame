@@ -161,6 +161,8 @@ zoneinfo_dir=${ROWFRAME_TEST_ZONEINFO_DIR:-/usr/share/zoneinfo}
 "$tzinfo_bin" "$zoneinfo_dir/America/New_York" America/New_York | "${mysql[@]}" mysql
 "${mysql[@]}" < Database/date-bucket-fixture.sql
 node Database/check-date-buckets.mjs
+"${mysql[@]}" < Database/join-fixture.sql
+node Database/check-joins.mjs
 
 if [[ ${1:-} == --browser ]]; then
     printf '\nBrowser fixture running at https://127.0.0.1:8443/\n'
