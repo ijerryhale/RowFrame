@@ -94,7 +94,7 @@ export interface paths {
         put?: never;
         /**
          * Test a proposed workspace MySQL profile
-         * @description Checks the allowed endpoint, verifies TLS, and reads the approved catalog source. The active profile is retained.
+         * @description Checks the allowed endpoint, verifies TLS, and reads the approved catalog sources. The active profile is retained.
          */
         post: operations["testWorkspaceConnection"];
         delete?: never;
@@ -213,7 +213,7 @@ export interface paths {
         };
         /**
          * Get the caller's query state and completed result
-         * @description Available to the original browser session while the query's dataset and effective row permissions remain current.
+         * @description Available to the original browser session while the dataset revision, source, and effective row permissions remain current.
          */
         get: operations["getPivot"];
         put?: never;
@@ -379,6 +379,8 @@ export interface components {
             id: components["schemas"]["Identifier"];
             label: string;
             grain: string;
+            /** @description Published definition revision in this workspace. */
+            revision: string;
             fields: components["schemas"]["FieldDefinition"][];
             measures: components["schemas"]["MeasureDefinition"][];
             inputs: components["schemas"]["InputDefinition"][];
@@ -387,6 +389,7 @@ export interface components {
             id: components["schemas"]["Identifier"];
             label: string;
             valueType: components["schemas"]["ValueType"];
+            format: components["schemas"]["DisplayFormat"];
             allowedPlacements: ("rows" | "columns" | "filters")[];
         };
         MeasureDefinition: {
@@ -395,17 +398,29 @@ export interface components {
             /** @constant */
             aggregation: "sum";
             fieldId: components["schemas"]["Identifier"];
+            format: components["schemas"]["DisplayFormat"];
+            unit: string;
+            validRollups: components["schemas"]["MeasureRollups"];
         } | {
             id: components["schemas"]["Identifier"];
             label: string;
             /** @constant */
             aggregation: "rowCount";
+            format: components["schemas"]["DisplayFormat"];
+            unit: string;
+            validRollups: components["schemas"]["MeasureRollups"];
         };
+        /** @enum {string} */
+        DisplayFormat: "text" | "integer" | "decimal" | "boolean" | "date" | "member";
+        /** @description Totals this measure can return. A row total collapses columns and a column total collapses rows. */
+        MeasureRollups: ("rowTotal" | "columnTotal" | "grandTotal")[];
         InputDefinition: {
             id: components["schemas"]["Identifier"];
             label: string;
             valueType: components["schemas"]["ValueType"];
             required: boolean;
+            /** @description Field whose authorized members can be used as choices for this member input. */
+            memberFieldId?: components["schemas"]["Identifier"];
         };
         MemberPage: {
             members: {
@@ -1102,6 +1117,11 @@ export interface operations {
                      *           "id": "inventory",
                      *           "label": "Inventory",
                      *           "grain": "One row per inventory location"
+                     *         },
+                     *         {
+                     *           "id": "inventory-checks",
+                     *           "label": "Inventory checks",
+                     *           "grain": "One row per inventory check"
                      *         }
                      *       ]
                      *     }
@@ -1133,14 +1153,16 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "id": "inventory",
-                     *       "label": "Inventory",
-                     *       "grain": "One row per inventory location",
+                     *       "id": "inventory-checks",
+                     *       "label": "Inventory checks",
+                     *       "grain": "One row per inventory check",
+                     *       "revision": "1",
                      *       "fields": [
                      *         {
                      *           "id": "warehouse",
                      *           "label": "Warehouse",
                      *           "valueType": "member",
+                     *           "format": "member",
                      *           "allowedPlacements": [
                      *             "rows",
                      *             "columns",
@@ -1148,38 +1170,40 @@ export interface operations {
                      *           ]
                      *         },
                      *         {
-                     *           "id": "stock-state",
-                     *           "label": "Stock state",
+                     *           "id": "check-type",
+                     *           "label": "Check type",
                      *           "valueType": "member",
+                     *           "format": "member",
                      *           "allowedPlacements": [
                      *             "rows",
                      *             "columns",
-                     *             "filters"
-                     *           ]
-                     *         },
-                     *         {
-                     *           "id": "quantity-on-hand",
-                     *           "label": "Quantity on hand",
-                     *           "valueType": "decimal",
-                     *           "allowedPlacements": [
                      *             "filters"
                      *           ]
                      *         }
                      *       ],
                      *       "measures": [
                      *         {
-                     *           "id": "sum-quantity-on-hand",
-                     *           "label": "Quantity on hand",
-                     *           "aggregation": "sum",
-                     *           "fieldId": "quantity-on-hand"
-                     *         },
-                     *         {
                      *           "id": "row-count",
                      *           "label": "Row count",
-                     *           "aggregation": "rowCount"
+                     *           "aggregation": "rowCount",
+                     *           "format": "integer",
+                     *           "unit": "rows",
+                     *           "validRollups": [
+                     *             "rowTotal",
+                     *             "columnTotal",
+                     *             "grandTotal"
+                     *           ]
                      *         }
                      *       ],
-                     *       "inputs": []
+                     *       "inputs": [
+                     *         {
+                     *           "id": "selected-warehouse",
+                     *           "label": "Warehouse",
+                     *           "valueType": "member",
+                     *           "required": true,
+                     *           "memberFieldId": "warehouse"
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": components["schemas"]["Dataset"];
@@ -1196,7 +1220,7 @@ export interface operations {
             query?: {
                 /** @example West */
                 q?: string;
-                /** @description Use the preceding page's cursor with the original session, field, search text, and permissions. Start a new search when permissions change. */
+                /** @description Use the preceding page's cursor with the original session, dataset revision, field, search text, and permissions. Start a new search when these change. */
                 cursor?: string;
                 /** @example 25 */
                 limit?: number;

@@ -23,13 +23,17 @@ struct MySQLFixtureDatabase: Sendable {
     let mysql: LocalMySQL
     let source: MySQLCatalogView
 
-    func test(on eventLoop: any EventLoop) async throws -> MySQLConnectionReading {
+    func test(_ datasets: [PublishedDataset], schema: String, on eventLoop: any EventLoop) async throws -> MySQLConnectionReading {
         try await withProbeConnection(on: eventLoop) { connection in
             let tls = try await tlsStatus(using: connection)
-            _ = try await connection.query("""
-                SELECT /*+ MAX_EXECUTION_TIME(2000) */ order_line_id, region_id, region_label, channel_id, channel_label, line_amount
-                FROM \(source.sql) LIMIT 1
-                """).get()
+            for dataset in datasets {
+                let view = dataset.view(in: schema)
+                let columns = Set(dataset.fields.values.flatMap(\.columns)).sorted()
+                    .map(MySQLCatalogView.quote).joined(separator: ", ")
+                _ = try await connection.query("""
+                    SELECT /*+ MAX_EXECUTION_TIME(2000) */ \(columns) FROM \(view.sql) LIMIT 1
+                    """).get()
+            }
             return tls
         }
     }

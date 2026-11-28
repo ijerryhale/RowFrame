@@ -91,7 +91,7 @@ paths:
     post:
       operationId: testWorkspaceConnection
       summary: Test a proposed workspace MySQL profile
-      description: Checks the allowed endpoint, verifies TLS, and reads the approved catalog source. The active profile is retained.
+      description: Checks the allowed endpoint, verifies TLS, and reads the approved catalog sources. The active profile is retained.
       security: [{ SessionCookie: [] }]
       parameters:
         - { $ref: '#/components/parameters/CSRFHeader' }
@@ -141,7 +141,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/DatasetList' }
               example:
-                datasets: [{ id: inventory, label: Inventory, grain: One row per inventory location }]
+                datasets:
+                  - { id: inventory, label: Inventory, grain: One row per inventory location }
+                  - { id: inventory-checks, label: Inventory checks, grain: One row per inventory check }
         '401': { $ref: '#/components/responses/AuthenticationRequired' }
         '403': { $ref: '#/components/responses/DatasetAccessDenied' }
         default: { $ref: '#/components/responses/Error' }
@@ -160,17 +162,22 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Dataset' }
               example:
-                id: inventory
-                label: Inventory
-                grain: One row per inventory location
+                id: inventory-checks
+                label: Inventory checks
+                grain: One row per inventory check
+                revision: '1'
                 fields:
-                  - { id: warehouse, label: Warehouse, valueType: member, allowedPlacements: [rows, columns, filters] }
-                  - { id: stock-state, label: Stock state, valueType: member, allowedPlacements: [rows, columns, filters] }
-                  - { id: quantity-on-hand, label: Quantity on hand, valueType: decimal, allowedPlacements: [filters] }
+                  - { id: warehouse, label: Warehouse, valueType: member, format: member, allowedPlacements: [rows, columns, filters] }
+                  - { id: check-type, label: Check type, valueType: member, format: member, allowedPlacements: [rows, columns, filters] }
                 measures:
-                  - { id: sum-quantity-on-hand, label: Quantity on hand, aggregation: sum, fieldId: quantity-on-hand }
-                  - { id: row-count, label: Row count, aggregation: rowCount }
-                inputs: []
+                  - id: row-count
+                    label: Row count
+                    aggregation: rowCount
+                    format: integer
+                    unit: rows
+                    validRollups: [rowTotal, columnTotal, grandTotal]
+                inputs:
+                  - { id: selected-warehouse, label: Warehouse, valueType: member, required: true, memberFieldId: warehouse }
         '401': { $ref: '#/components/responses/AuthenticationRequired' }
         '403': { $ref: '#/components/responses/DatasetAccessDenied' }
         '404': { $ref: '#/components/responses/Error' }
@@ -195,7 +202,7 @@ paths:
           example: West
         - name: cursor
           in: query
-          description: Use the preceding page's cursor with the original session, field, search text, and permissions. Start a new search when permissions change.
+          description: Use the preceding page's cursor with the original session, dataset revision, field, search text, and permissions. Start a new search when these change.
           schema: { type: string, minLength: 1, maxLength: 2048 }
         - name: limit
           in: query
@@ -232,6 +239,16 @@ paths:
             schema: { $ref: '#/components/schemas/PivotDefinition' }
             examples:
               inventory: { $ref: '#/components/examples/InventoryPivot' }
+              countOnly:
+                value:
+                  datasetId: inventory-checks
+                  rows: [warehouse]
+                  columns: [check-type]
+                  measures: [row-count]
+                  filters: []
+                  inputs:
+                    - inputId: selected-warehouse
+                      value: { type: member, value: '9007199254740993' }
               exactAmount:
                 value:
                   datasetId: inventory
@@ -266,7 +283,7 @@ paths:
     get:
       operationId: getPivot
       summary: Get the caller's query state and completed result
-      description: Available to the original browser session while the query's dataset and effective row permissions remain current.
+      description: Available to the original browser session while the dataset revision, source, and effective row permissions remain current.
       security: [{ SessionCookie: [] }]
       responses:
         '200':
@@ -805,22 +822,24 @@ components:
     Dataset:
       type: object
       additionalProperties: false
-      required: [id, label, grain, fields, measures, inputs]
+      required: [id, label, grain, revision, fields, measures, inputs]
       properties:
         id: { $ref: '#/components/schemas/Identifier' }
         label: { type: string }
         grain: { type: string }
+        revision: { type: string, minLength: 1, description: Published definition revision in this workspace. }
         fields: { type: array, items: { $ref: '#/components/schemas/FieldDefinition' } }
         measures: { type: array, items: { $ref: '#/components/schemas/MeasureDefinition' } }
         inputs: { type: array, items: { $ref: '#/components/schemas/InputDefinition' } }
     FieldDefinition:
       type: object
       additionalProperties: false
-      required: [id, label, valueType, allowedPlacements]
+      required: [id, label, valueType, format, allowedPlacements]
       properties:
         id: { $ref: '#/components/schemas/Identifier' }
         label: { type: string }
         valueType: { $ref: '#/components/schemas/ValueType' }
+        format: { $ref: '#/components/schemas/DisplayFormat' }
         allowedPlacements:
           type: array
           uniqueItems: true
@@ -829,19 +848,33 @@ components:
       oneOf:
         - type: object
           additionalProperties: false
-          required: [id, label, aggregation, fieldId]
+          required: [id, label, aggregation, fieldId, format, unit, validRollups]
           properties:
             id: { $ref: '#/components/schemas/Identifier' }
             label: { type: string }
             aggregation: { type: string, const: sum }
             fieldId: { $ref: '#/components/schemas/Identifier' }
+            format: { $ref: '#/components/schemas/DisplayFormat' }
+            unit: { type: string, minLength: 1 }
+            validRollups: { $ref: '#/components/schemas/MeasureRollups' }
         - type: object
           additionalProperties: false
-          required: [id, label, aggregation]
+          required: [id, label, aggregation, format, unit, validRollups]
           properties:
             id: { $ref: '#/components/schemas/Identifier' }
             label: { type: string }
             aggregation: { type: string, const: rowCount }
+            format: { $ref: '#/components/schemas/DisplayFormat' }
+            unit: { type: string, minLength: 1 }
+            validRollups: { $ref: '#/components/schemas/MeasureRollups' }
+    DisplayFormat:
+      type: string
+      enum: [text, integer, decimal, boolean, date, member]
+    MeasureRollups:
+      description: Totals this measure can return. A row total collapses columns and a column total collapses rows.
+      type: array
+      uniqueItems: true
+      items: { type: string, enum: [rowTotal, columnTotal, grandTotal] }
     InputDefinition:
       type: object
       additionalProperties: false
@@ -851,6 +884,9 @@ components:
         label: { type: string }
         valueType: { $ref: '#/components/schemas/ValueType' }
         required: { type: boolean }
+        memberFieldId:
+          description: Field whose authorized members can be used as choices for this member input.
+          $ref: '#/components/schemas/Identifier'
     MemberPage:
       type: object
       additionalProperties: false

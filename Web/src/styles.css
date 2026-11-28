@@ -141,11 +141,17 @@ h1 {
 }
 
 .dataset-picker select,
+.dataset-inputs select,
 .save-report input {
   display: block;
   box-sizing: border-box;
   width: 100%;
   margin-top: 0.4rem;
+}
+
+.dataset-inputs {
+  max-width: 24rem;
+  margin-top: 0.75rem;
 }
 
 select,

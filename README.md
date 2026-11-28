@@ -175,10 +175,17 @@ swift run --package-path Service --skip-build RowFrameService configure-mysql-pr
 }
 ```
 
-The Order lines catalog reads `approved_order_lines` in the profile database.
-Approve that view explicitly or include its schema in `allowedSchemas`. Grant
-the reporting account `SELECT` on approved sources only. Saved reports use the
-separate account configured for `rowframe_reports.saved_reports`.
+The published Order lines and Order events datasets read `approved_order_lines`
+and `approved_order_events` in the profile database. Approve each view
+explicitly or include its schema in `allowedSchemas`. Grant the reporting
+account `SELECT` on approved sources only. Saved reports use the separate
+account configured for `rowframe_reports.saved_reports`.
+
+Order events has one row per event and exposes only Row count. Choose a Region
+input, then optionally put Region on Rows and Event type on Columns. The input
+scopes detail, both axis totals, and the grand total. The default profile in
+each fixture workspace approves both views. For an existing database, rerun
+`Database/provision-local.sh` to add and grant the Order events view.
 
 The default references resolve to the local MySQL CA and query password file
 configured above. To define other references, point

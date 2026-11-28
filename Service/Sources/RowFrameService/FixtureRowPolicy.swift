@@ -10,18 +10,24 @@ enum FixtureRowScope: Codable, Equatable, Sendable {
 struct PivotPermissions: Codable, Equatable, Sendable {
     let workspace: String
     let dataset: String
-    let sourceRevision: String?
+    let definitionRevision: String
+    let sourceRevision: String
     let role: FixtureRole
     let rows: FixtureRowScope
     let policyRevision: String?
 }
 
 struct FixtureRowPolicy: Sendable {
+    private static let restrictedRegions: [UInt64] = [9007199254740993, 9007199254740994]
+    static let fixtureRegions = Set(restrictedRegions + [9007199254740995])
+
     let file: String?
 
-    func permissions(for access: WorkspaceAccess, dataset: String, sourceRevision: String? = nil) throws -> PivotPermissions {
-        _ = try access.dataset(dataset)
-        let assignedRegions: [UInt64]? = access.role == .restrictedAnalyst ? [9007199254740993, 9007199254740994] : nil
+    func permissions(for access: WorkspaceAccess, dataset: PublishedDataset, sourceRevision: String) throws -> PivotPermissions {
+        guard let field = dataset.rowPolicyField, case .unsignedMember = dataset.fields[field] else {
+            throw Self.unavailable
+        }
+        let assignedRegions = access.role == .restrictedAnalyst ? Self.restrictedRegions : nil
         var regions = assignedRegions
         var revision: String?
         if let file {
@@ -46,8 +52,9 @@ struct FixtureRowPolicy: Sendable {
                 throw Self.unavailable
             }
         }
-        return PivotPermissions(workspace: access.workspace.rawValue, dataset: dataset, sourceRevision: sourceRevision, role: access.role,
-                                rows: regions.map(FixtureRowScope.regions) ?? .all, policyRevision: revision)
+        return PivotPermissions(workspace: access.workspace.rawValue, dataset: dataset.id, definitionRevision: dataset.revision,
+                                sourceRevision: sourceRevision, role: access.role, rows: regions.map(FixtureRowScope.regions) ?? .all,
+                                policyRevision: revision)
     }
 
     private static let unavailable = APIProblem(.serviceUnavailable, code: "row_policy_unavailable",

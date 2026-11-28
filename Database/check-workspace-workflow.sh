@@ -91,15 +91,22 @@ done
 CREATE USER 'rowframe_query'@'127.0.0.1' IDENTIFIED BY '$(< "$ROWFRAME_MYSQL_QUERY_PASSWORD_FILE")' REQUIRE SSL;
 CREATE USER 'rowframe_report_store'@'127.0.0.1' IDENTIFIED BY '$(< "$ROWFRAME_MYSQL_REPORT_PASSWORD_FILE")' REQUIRE SSL;
 GRANT SELECT ON rowframe_fixture.approved_order_lines TO 'rowframe_query'@'127.0.0.1';
+GRANT SELECT ON rowframe_fixture.approved_order_events TO 'rowframe_query'@'127.0.0.1';
 GRANT SELECT, INSERT, UPDATE ON rowframe_reports.saved_reports TO 'rowframe_report_store'@'127.0.0.1';
 CREATE SCHEMA rowframe_fixture_test;
 CREATE SQL SECURITY DEFINER VIEW rowframe_fixture_test.approved_order_lines AS
     SELECT * FROM rowframe_fixture.approved_order_lines WHERE region_id = 9007199254740995;
 GRANT SELECT ON rowframe_fixture_test.approved_order_lines TO 'rowframe_query'@'127.0.0.1';
+CREATE SQL SECURITY DEFINER VIEW rowframe_fixture_test.approved_order_events AS
+    SELECT * FROM rowframe_fixture.approved_order_events WHERE territory_id = 9007199254740995;
+GRANT SELECT ON rowframe_fixture_test.approved_order_events TO 'rowframe_query'@'127.0.0.1';
 CREATE SCHEMA rowframe_fixture_rf15;
 CREATE SQL SECURITY DEFINER VIEW rowframe_fixture_rf15.approved_order_lines AS
     SELECT * FROM rowframe_fixture.approved_order_lines WHERE order_line_id <> 1;
 GRANT SELECT ON rowframe_fixture_rf15.approved_order_lines TO 'rowframe_query'@'127.0.0.1';
+CREATE SQL SECURITY DEFINER VIEW rowframe_fixture_rf15.approved_order_events AS
+    SELECT * FROM rowframe_fixture.approved_order_events WHERE event_id <> 1;
+GRANT SELECT ON rowframe_fixture_rf15.approved_order_events TO 'rowframe_query'@'127.0.0.1';
 SQL
 rm "$work/init.sql" "$work/root-password"
 
@@ -140,6 +147,7 @@ node Database/check-reports.mjs
 node Database/check-connection-profiles.mjs
 node Database/check-connection-setup.mjs
 node Database/check-row-permissions.mjs --saved-profile
+node Database/check-published-datasets.mjs
 
 if [[ ${1:-} == --browser ]]; then
     printf '\nBrowser fixture running at https://127.0.0.1:8443/\n'

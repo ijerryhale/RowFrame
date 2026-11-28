@@ -50,7 +50,7 @@ assert.match(session.csrfToken, /^[A-Za-z0-9_-]{43}$/);
 
 const catalog = await analyst.request(datasetsPath);
 assert.equal(catalog.status, 200);
-assert.deepEqual((await catalog.json()).datasets.map(({ id }) => id), ["order-lines"]);
+assert.deepEqual((await catalog.json()).datasets.map(({ id }) => id), ["order-lines", "order-events"]);
 const details = await analyst.request(datasetPath);
 assert.equal(details.status, 200);
 const dataset = await details.json();
@@ -141,7 +141,7 @@ assert.equal(testSession.status, "signedIn");
 assert.equal(testSession.user.id, "fixture-analyst");
 assert.equal(testSession.user.issuer, testIssuer);
 assert.deepEqual(testSession.workspace, test);
-assert.deepEqual((await (await retry.request(datasetsPath)).json()).datasets.map(({ id }) => id), ["order-lines"]);
+assert.deepEqual((await (await retry.request(datasetsPath)).json()).datasets.map(({ id }) => id), ["order-lines", "order-events"]);
 assert.equal((await retry.request(datasetPath)).status, 200);
 
 const replacement = await signIn(retry, "fixture-analyst", development.id);

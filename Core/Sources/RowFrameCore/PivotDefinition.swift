@@ -89,16 +89,34 @@ public enum FieldPlacement: String, Sendable {
     case rows, columns, filters
 }
 
+public enum DisplayFormat: String, Sendable {
+    case text, integer, decimal, boolean, date, member
+
+    fileprivate init(_ type: ValueType) {
+        switch type {
+        case .text: self = .text
+        case .integer: self = .integer
+        case .decimal: self = .decimal
+        case .boolean: self = .boolean
+        case .date: self = .date
+        case .member: self = .member
+        }
+    }
+}
+
 public struct FieldDefinition: Sendable {
     public let id: FieldID
     public let label: String
     public let valueType: ValueType
+    public let format: DisplayFormat
     public let allowedPlacements: Set<FieldPlacement>
 
-    public init(id: FieldID, label: String, valueType: ValueType, allowedPlacements: Set<FieldPlacement>) {
+    public init(id: FieldID, label: String, valueType: ValueType, format: DisplayFormat? = nil,
+                allowedPlacements: Set<FieldPlacement>) {
         self.id = id
         self.label = label
         self.valueType = valueType
+        self.format = format ?? DisplayFormat(valueType)
         self.allowedPlacements = allowedPlacements
     }
 }
@@ -108,15 +126,26 @@ public enum MeasureAggregation: Equatable, Sendable {
     case rowCount
 }
 
+public enum MeasureRollup: String, CaseIterable, Sendable {
+    case rowTotal, columnTotal, grandTotal
+}
+
 public struct MeasureDefinition: Sendable {
     public let id: MeasureID
     public let label: String
     public let aggregation: MeasureAggregation
+    public let format: DisplayFormat
+    public let unit: String
+    public let validRollups: Set<MeasureRollup>
 
-    public init(id: MeasureID, label: String, aggregation: MeasureAggregation) {
+    public init(id: MeasureID, label: String, aggregation: MeasureAggregation, format: DisplayFormat,
+                unit: String, validRollups: Set<MeasureRollup>) {
         self.id = id
         self.label = label
         self.aggregation = aggregation
+        self.format = format
+        self.unit = unit
+        self.validRollups = validRollups
     }
 }
 

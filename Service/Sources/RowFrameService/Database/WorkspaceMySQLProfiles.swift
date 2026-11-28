@@ -58,26 +58,17 @@ struct WorkspaceMySQLProfiles: Sendable {
     private func fixtureProfile(for workspace: FixtureWorkspace) -> MySQLConnectionProfile {
         MySQLConnectionProfile(name: "\(workspace.summary.label) MySQL", host: fixtureHost, port: fixturePort,
             database: "rowframe_fixture", tlsTrust: "fixture-ca", secretRef: "fixture-reporting", allowedSchemas: [],
-            allowedViews: [.init(schema: "rowframe_fixture", view: "approved_order_lines")])
+            allowedViews: workspace.publishedDatasets.map { $0.view(in: "rowframe_fixture") })
     }
 
-    func source(for workspace: FixtureWorkspace, dataset: String) throws -> WorkspaceMySQLSource {
+    func source(for workspace: FixtureWorkspace, dataset: PublishedDataset) throws -> WorkspaceMySQLSource {
         try source(for: activeProfile(for: workspace), dataset: dataset)
     }
 
-    private func source(for profile: MySQLConnectionProfile, dataset: String) throws -> WorkspaceMySQLSource {
-        guard !profile.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, profile.name.utf8.count <= 120,
-              Self.isHost(profile.host), (1 ... 65_535).contains(profile.port),
-              MySQLCatalogView.isIdentifier(profile.database), Self.isReference(profile.tlsTrust), Self.isReference(profile.secretRef),
-              profile.allowedSchemas.allSatisfy(MySQLCatalogView.isIdentifier),
-              profile.allowedViews.allSatisfy({ MySQLCatalogView.isIdentifier($0.schema) && MySQLCatalogView.isIdentifier($0.view) }) else {
-            throw MySQLProfileError.invalidProfile
-        }
-        let view = MySQLCatalogView(schema: profile.database, view: "approved_order_lines")
-        guard dataset == FixtureWorkspace.dataset.id.rawValue,
-              profile.allowedSchemas.contains(view.schema) || profile.allowedViews.contains(where: {
-                  $0.schema == view.schema && $0.view == view.view
-              }) else {
+    func source(for profile: MySQLConnectionProfile, dataset: PublishedDataset) throws -> WorkspaceMySQLSource {
+        try Self.validate(profile)
+        let view = dataset.view(in: profile.database)
+        guard profile.allows(view) else {
             throw MySQLProfileError.sourceNotAllowed
         }
         let address = try network.address(for: profile)
@@ -110,24 +101,40 @@ struct WorkspaceMySQLProfiles: Sendable {
         )
     }
 
-    func test(_ profile: MySQLConnectionProfile, on loop: any EventLoop) async throws -> MySQLConnectionReading {
-        let source = try source(for: profile, dataset: FixtureWorkspace.dataset.id.rawValue)
-        return try await database(for: source).test(on: loop)
+    func test(_ profile: MySQLConnectionProfile, for workspace: FixtureWorkspace, on loop: any EventLoop) async throws -> MySQLConnectionReading {
+        try await test(probeSource(for: profile, workspace: workspace), for: workspace, on: loop)
+    }
+
+    func test(_ source: WorkspaceMySQLSource, for workspace: FixtureWorkspace, on loop: any EventLoop) async throws -> MySQLConnectionReading {
+        let definitions = approvedDatasets(for: source.profile, workspace: workspace)
+        return try await database(for: source).test(definitions, schema: source.profile.database, on: loop)
     }
 
     func save(_ profile: MySQLConnectionProfile, for workspace: FixtureWorkspace, on loop: any EventLoop) async throws -> MySQLConnectionReading {
-        let reading = try await test(profile, on: loop)
+        let reading = try await test(profile, for: workspace, on: loop)
         try persist(profile, for: workspace)
         return reading
     }
 
     func setupCandidate(_ profile: MySQLConnectionProfile, for workspace: FixtureWorkspace,
                         current: MySQLConnectionProfile) throws -> WorkspaceMySQLSource {
-        let source = try source(for: profile, dataset: FixtureWorkspace.dataset.id.rawValue)
+        let source = try probeSource(for: profile, workspace: workspace)
         guard setupSelections(for: workspace, current: current).contains(profile.selection) else {
             throw MySQLProfileError.selectionNotAllowed
         }
         return source
+    }
+
+    private func approvedDatasets(for profile: MySQLConnectionProfile, workspace: FixtureWorkspace) -> [PublishedDataset] {
+        workspace.publishedDatasets.filter { profile.allows($0.view(in: profile.database)) }
+    }
+
+    private func probeSource(for profile: MySQLConnectionProfile, workspace: FixtureWorkspace) throws -> WorkspaceMySQLSource {
+        guard let dataset = approvedDatasets(for: profile, workspace: workspace).first else {
+            try Self.validate(profile)
+            throw MySQLProfileError.sourceNotAllowed
+        }
+        return try source(for: profile, dataset: dataset)
     }
 
     func persist(_ profile: MySQLConnectionProfile, for workspace: FixtureWorkspace) throws {
@@ -147,6 +154,16 @@ struct WorkspaceMySQLProfiles: Sendable {
 
     private func profileURL(_ workspace: FixtureWorkspace) -> URL {
         directory.appendingPathComponent(workspace.rawValue + ".json", isDirectory: false)
+    }
+
+    private static func validate(_ profile: MySQLConnectionProfile) throws {
+        guard !profile.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, profile.name.utf8.count <= 120,
+              isHost(profile.host), (1 ... 65_535).contains(profile.port),
+              MySQLCatalogView.isIdentifier(profile.database), isReference(profile.tlsTrust), isReference(profile.secretRef),
+              profile.allowedSchemas.allSatisfy(MySQLCatalogView.isIdentifier),
+              profile.allowedViews.allSatisfy({ MySQLCatalogView.isIdentifier($0.schema) && MySQLCatalogView.isIdentifier($0.view) }) else {
+            throw MySQLProfileError.invalidProfile
+        }
     }
 
     private static func isReference(_ value: String) -> Bool {

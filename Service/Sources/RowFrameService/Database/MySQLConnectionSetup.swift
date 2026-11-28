@@ -38,7 +38,7 @@ actor MySQLConnectionSetup {
         do {
             let current = try profiles.activeProfile(for: workspace)
             let candidate = try profiles.setupCandidate(profile, for: workspace, current: current)
-            let result = try await profiles.database(for: candidate).test(on: request.eventLoop)
+            let result = try await profiles.test(candidate, for: workspace, on: request.eventLoop)
             try session.requireActive()
             return result
         } catch let error as MySQLProfileError {
@@ -53,7 +53,7 @@ actor MySQLConnectionSetup {
         do {
             let current = try profiles.activeProfile(for: workspace)
             let candidate = try profiles.setupCandidate(profile, for: workspace, current: current)
-            _ = try await profiles.database(for: candidate).test(on: request.eventLoop)
+            _ = try await profiles.test(candidate, for: workspace, on: request.eventLoop)
             try session.requireActive()
             // Actor isolation keeps the final comparison and activation together across browser saves.
             guard try profiles.activeProfile(for: workspace) == current,

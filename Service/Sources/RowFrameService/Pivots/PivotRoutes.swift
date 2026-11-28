@@ -3,13 +3,11 @@ import Vapor
 
 struct PivotRoutes: Sendable {
     let jobs: PivotJobs
-    private let rowPolicy: FixtureRowPolicy
-    private let profiles: WorkspaceMySQLProfiles
+    let datasets: WorkspaceDatasets
 
-    init(rowPolicy: FixtureRowPolicy, profiles: WorkspaceMySQLProfiles) {
-        self.rowPolicy = rowPolicy
-        self.profiles = profiles
-        jobs = PivotJobs(rowPolicy: rowPolicy, profiles: profiles)
+    init(datasets: WorkspaceDatasets) {
+        self.datasets = datasets
+        jobs = PivotJobs(datasets: datasets)
     }
 
     func register(on signedIn: any RoutesBuilder) {
@@ -35,45 +33,46 @@ struct PivotRoutes: Sendable {
 
     func start(_ input: PivotRequest, for request: Request) async throws -> PivotJobStatus {
         let access = try request.auth.require(WorkspaceAccess.self)
-        let (plan, source) = try authorizedPlan(input, access: access)
+        let dataset = try datasets.resolve(input.datasetId, for: access)
+        let plan = try plan(input, dataset: dataset)
         let session = try request.auth.require(BrowserSession.self)
-        return try await jobs.start(plan, session: session, access: access, database: requireDatabase(source), on: request.eventLoop, logger: request.logger)
+        return try await jobs.start(plan, session: session, access: access, database: requireDatabase(dataset.source),
+                                    on: request.eventLoop, logger: request.logger)
     }
 
     func validateReportPivot(_ input: PivotRequest, access: WorkspaceAccess) throws {
-        try withAuthorizedDefinition(input, access: access) { definition, catalog in
-            _ = try rowPolicy.permissions(for: access, dataset: input.datasetId)
-            try definition.validate(against: catalog)
-            _ = try MySQLPivotPlan.filterConditions(for: definition)
-        }
+        _ = try plan(input, dataset: datasets.resolve(input.datasetId, for: access))
     }
 
-    private func authorizedPlan(_ input: PivotRequest, access: WorkspaceAccess) throws -> (MySQLPivotPlan, WorkspaceMySQLSource) {
-        try withAuthorizedDefinition(input, access: access) { definition, catalog in
-            let source = try requireSource(for: access, dataset: input.datasetId)
-            let permissions = try rowPolicy.permissions(for: access, dataset: input.datasetId, sourceRevision: source.revision)
-            return (try MySQLPivotPlan(definition, catalog: catalog, source: source.view, permissions: permissions), source)
-        }
-    }
-
-    private func withAuthorizedDefinition<Result>(
-        _ input: PivotRequest, access: WorkspaceAccess,
-        _ run: (PivotDefinition, DatasetDefinition) throws -> Result
-    ) throws -> Result {
-        let catalog = try access.dataset(input.datasetId)
+    private func plan(_ input: PivotRequest, dataset: AuthorizedDataset) throws -> MySQLPivotPlan {
         let definition = try input.definition()
         do {
-            return try run(definition, catalog)
+            return try MySQLPivotPlan(definition, dataset: dataset)
         } catch let error as PivotValidationError {
-            throw Self.validationProblem(error, definition: definition)
+            throw Self.validationProblem(error, definition: definition, catalog: dataset.catalog)
         } catch MySQLReadFailure.invalidFilter(let field) {
             let index = definition.filters.firstIndex { $0.fieldID == field }
             let detail = APIErrorBody.Detail(
                 path: index.map { "/filters/\($0)" } ?? "/filters",
-                message: "The value cannot be represented by this fixture field."
+                message: "The value cannot be represented by the dataset field."
             )
             throw APIProblem(.unprocessableEntity, code: "invalid_pivot", message: detail.message, details: [detail])
+        } catch MySQLReadFailure.invalidInput(let id) {
+            throw Self.inputProblem(.unprocessableEntity, code: "invalid_pivot", id: id, definition: definition,
+                                    message: "Choose an approved input value.")
+        } catch MySQLReadFailure.deniedInput(let id) {
+            throw Self.inputProblem(.forbidden, code: "input_forbidden", id: id, definition: definition,
+                                    message: "This account cannot use the selected input value.")
+        } catch MySQLReadFailure.invalidPlan {
+            throw APIProblem(.serviceUnavailable, code: "dataset_unavailable", message: "The dataset definition could not be used.")
         }
+    }
+
+    private static func inputProblem(
+        _ status: HTTPResponseStatus, code: String, id: InputID, definition: PivotDefinition, message: String
+    ) -> APIProblem {
+        let path = definition.inputs.firstIndex { $0.inputID == id }.map { "/inputs/\($0)/value" } ?? "/inputs"
+        return APIProblem(status, code: code, message: message, details: [.init(path: path, message: message)])
     }
 
     private func state(_ request: Request) async throws -> PivotJobStatus {
@@ -89,7 +88,9 @@ struct PivotRoutes: Sendable {
 
     private func queryIdentity(_ request: Request) throws -> (String, BrowserSession, WorkspaceAccess) {
         let access = try request.auth.require(WorkspaceAccess.self)
-        _ = try access.dataset(FixtureWorkspace.dataset.id.rawValue)
+        guard datasets.hasDatasetGrant(access) else {
+            throw APIProblem(.forbidden, code: "dataset_forbidden", message: "This account cannot read the dataset.")
+        }
         let session = try request.auth.require(BrowserSession.self)
         return (try request.parameters.require("queryId"), session, access)
     }
@@ -103,24 +104,22 @@ struct PivotRoutes: Sendable {
     private func members(_ request: Request) async throws -> MemberPage {
         let session = try request.auth.require(BrowserSession.self)
         let access = try request.auth.require(WorkspaceAccess.self)
-        let catalog = try access.dataset(request.parameters.get("datasetId"))
+        let dataset = try datasets.resolve(request.parameters.get("datasetId"), for: access)
         let field = FieldID(try request.parameters.require("fieldId"))
-        guard catalog.fields.contains(where: { $0.id == field && $0.valueType == .member }),
-              MySQLMemberSearch.supports(field) else {
+        guard dataset.catalog.fields.contains(where: { $0.id == field && $0.valueType == .member }),
+              case .unsignedMember = dataset.published.fields[field] else {
             throw APIProblem(.notFound, code: "field_not_found", message: "Searchable field not found.")
         }
-        let source = try requireSource(for: access, dataset: catalog.id.rawValue)
-        let permissions = try rowPolicy.permissions(for: access, dataset: catalog.id.rawValue, sourceRevision: source.revision)
         let plan: MySQLMemberSearch
         do {
             let parameters = try request.query.decode(SearchParameters.self)
             plan = try MySQLMemberSearch(field: field, query: parameters.q ?? "", cursor: parameters.cursor,
-                                         limit: parameters.limit ?? 25, owner: session.id, source: source.view, permissions: permissions)
+                                         limit: parameters.limit ?? 25, owner: session.id, dataset: dataset)
         } catch {
             throw APIProblem(.badRequest, code: "invalid_member_search", message: "Check the search text, limit, and cursor.")
         }
         do {
-            return try await jobs.search(plan, session: session, access: access, database: requireDatabase(source), on: request.eventLoop, logger: request.logger)
+            return try await jobs.search(plan, session: session, access: access, database: requireDatabase(dataset.source), on: request.eventLoop, logger: request.logger)
         } catch let problem as APIProblem {
             throw problem
         } catch MySQLReadFailure.timedOut {
@@ -132,23 +131,17 @@ struct PivotRoutes: Sendable {
         }
     }
 
-    private func requireSource(for access: WorkspaceAccess, dataset: String) throws -> WorkspaceMySQLSource {
-        do {
-            return try profiles.source(for: access.workspace, dataset: dataset)
-        } catch {
-            throw MySQLProfileError.queryUnavailable
-        }
-    }
-
     private func requireDatabase(_ source: WorkspaceMySQLSource) throws -> MySQLFixtureDatabase {
         do {
-            return try profiles.database(for: source)
+            return try datasets.profiles.database(for: source)
         } catch {
             throw MySQLProfileError.queryUnavailable
         }
     }
 
-    private static func validationProblem(_ error: PivotValidationError, definition: PivotDefinition) -> APIProblem {
+    private static func validationProblem(
+        _ error: PivotValidationError, definition: PivotDefinition, catalog: DatasetDefinition
+    ) -> APIProblem {
         let path: String
         let message: String
         switch error {
@@ -167,7 +160,11 @@ struct PivotRoutes: Sendable {
         case .emptyFilter, .wrongValueType(.filter, _, _), .malformedValue(.filter):
             path = "/filters"
             message = "Check the filter values and their field types."
-        case .unknownInput, .duplicateInput, .missingInput, .wrongValueType(.input, _, _), .malformedValue(.input):
+        case .missingInput(let id):
+            path = "/inputs"
+            let label = catalog.inputs.first { $0.id == id }?.label ?? id.rawValue
+            message = "Choose or enter a value for \(label)."
+        case .unknownInput, .duplicateInput, .wrongValueType(.input, _, _), .malformedValue(.input):
             path = "/inputs"
             message = "Check the inputs against the dataset catalog."
         case .wrongDataset:

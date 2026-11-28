@@ -18,7 +18,7 @@ struct BrowserAuthRoutes: Sendable {
 
     init(providers: [FixtureWorkspace: DevelopmentOIDC], sessionLifetime: Int, rowPolicy: FixtureRowPolicy) {
         let profiles = WorkspaceMySQLProfiles()
-        let pivots = PivotRoutes(rowPolicy: rowPolicy, profiles: profiles)
+        let pivots = PivotRoutes(datasets: .init(rowPolicy: rowPolicy, profiles: profiles))
         self.providers = providers
         self.pivots = pivots
         connectionSetup = MySQLConnectionSetup(profiles: profiles)
@@ -39,7 +39,7 @@ struct BrowserAuthRoutes: Sendable {
             return SessionStatus(session: current?.session, access: current?.access)
         }
         let signedIn = api.grouped(RequireBrowserSession(sessions: sessions))
-        FixtureWorkspace.register(on: signedIn)
+        DatasetRoutes(datasets: pivots.datasets).register(on: signedIn)
         pivots.register(on: signedIn)
         ReportRoutes(pivots: pivots).register(on: signedIn)
         connectionSetup.register(on: signedIn)

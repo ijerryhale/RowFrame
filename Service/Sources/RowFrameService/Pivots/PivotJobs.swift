@@ -18,15 +18,13 @@ actor PivotJobs {
         var finishedAt: ContinuousClock.Instant?
     }
 
-    private let rowPolicy: FixtureRowPolicy
-    private let profiles: WorkspaceMySQLProfiles
+    private let datasets: WorkspaceDatasets
     private var entries: [String: Entry] = [:]
     private var searches: [UUID: (owner: String, work: MySQLReadControl)] = [:]
     private var activeReads = 0
 
-    init(rowPolicy: FixtureRowPolicy, profiles: WorkspaceMySQLProfiles) {
-        self.rowPolicy = rowPolicy
-        self.profiles = profiles
+    init(datasets: WorkspaceDatasets) {
+        self.datasets = datasets
     }
 
     func start(
@@ -163,13 +161,11 @@ actor PivotJobs {
     }
 
     private func isCurrent(_ permissions: PivotPermissions, access: WorkspaceAccess) throws -> Bool {
-        let source: WorkspaceMySQLSource
         do {
-            source = try profiles.source(for: access.workspace, dataset: permissions.dataset)
-        } catch {
-            throw MySQLProfileError.queryUnavailable
+            return try datasets.resolve(permissions.dataset, for: access).permissions == permissions
+        } catch let problem as APIProblem where problem.status == .notFound || problem.status == .forbidden {
+            return false
         }
-        return try rowPolicy.permissions(for: access, dataset: permissions.dataset, sourceRevision: source.revision) == permissions
     }
 
     private func requireCurrentSearch(_ permissions: PivotPermissions, access: WorkspaceAccess) throws {

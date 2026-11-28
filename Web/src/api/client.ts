@@ -76,6 +76,15 @@ export function createWorkspaceApi(
     return data;
   }
 
+  async function readMembers(datasetId: string, fieldId: string, signal: AbortSignal) {
+    const { data, error } = await api.GET("/api/v1/datasets/{datasetId}/fields/{fieldId}/members", {
+      params: { path: { datasetId, fieldId }, query: { limit: 100 } },
+      signal,
+    });
+    if (!data) throw new Error(error?.message ?? "Could not read the input choices.");
+    return data.members;
+  }
+
   function pivotTransport(): PivotTransport {
     return {
       async start(body) {
@@ -161,7 +170,8 @@ export function createWorkspaceApi(
     };
   }
 
-  return { signal: sessionSignal, listDatasets, readDataset, pivotTransport, listReports, readReport, saveReport, connectionSetup };
+  return { signal: sessionSignal, listDatasets, readDataset, readMembers, pivotTransport, listReports, readReport,
+    saveReport, connectionSetup };
 }
 
 export async function endSession(csrfToken: string): Promise<void> {

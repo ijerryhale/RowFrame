@@ -86,6 +86,52 @@ function valueLabel(value: DraftValue | null): string {
   }
 }
 
+function MemberInput({ datasetId, fieldId, label, required, value, api, onChange }: {
+  datasetId: string;
+  fieldId: string;
+  label: string;
+  required: boolean;
+  value: string;
+  api: WorkspaceApi;
+  onChange: (id: string) => void;
+}) {
+  const [choices, setChoices] = useState<Resource<Awaited<ReturnType<WorkspaceApi["readMembers"]>>>>({ status: "loading" });
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, api.signal]);
+    void api.readMembers(datasetId, fieldId, signal).then(
+      (members) => {
+        if (!signal.aborted) setChoices({ status: "ready", value: members });
+      },
+      (error: Error) => {
+        if (!signal.aborted) setChoices({ status: "error", message: error.message });
+      },
+    );
+    return () => controller.abort();
+  }, [api, datasetId, fieldId]);
+
+  const members = choices.status === "ready" ? choices.value : [];
+  const labelCounts = new Map<string, number>();
+  for (const member of members) labelCounts.set(member.label, (labelCounts.get(member.label) ?? 0) + 1);
+
+  return (
+    <div>
+      <label>
+        {label}
+        <select required={required} value={value} onChange={({ target }) => onChange(target.value)}>
+          <option value="">{choices.status === "loading" ? "Loading choices…" : `Choose ${label.toLowerCase()}`}</option>
+          {value && !members.some(({ id }) => id === value) && <option value={value}>{value}</option>}
+          {members.map(({ id, label }) =>
+            <option key={id} value={id}>{(labelCounts.get(label) ?? 0) > 1 ? `${label} (${id})` : label}</option>
+          )}
+        </select>
+      </label>
+      {choices.status === "error" && <p className="report-error" role="alert">{choices.message}</p>}
+      {choices.status === "ready" && members.length === 0 && <p className="status">No available choices.</p>}
+    </div>
+  );
+}
+
 function DisplaySettings({ display, disabled, onChange }: {
   display: ReportDraft["display"];
   disabled: boolean;
@@ -125,8 +171,9 @@ function DisplaySettings({ display, disabled, onChange }: {
   );
 }
 
-function ReportBuilder({ dataset, editor, runner, grid, disabled, onEdit, onRefresh }: {
+function ReportBuilder({ dataset, api, editor, runner, grid, disabled, onEdit, onRefresh }: {
   dataset: Dataset;
+  api: WorkspaceApi;
   editor: Editor;
   runner: Runner;
   grid: PivotGridState;
@@ -158,6 +205,14 @@ function ReportBuilder({ dataset, editor, runner, grid, disabled, onEdit, onRefr
     onEdit({ ...draft, [placement]: ids });
   }
 
+  function updateMemberInput(inputId: string, memberId: string) {
+    runner.clear();
+    setValidation(undefined);
+    const inputs = draft.inputs.filter((input) => input.inputId !== inputId);
+    if (memberId) inputs.push({ inputId, value: { type: "member", memberId } });
+    onEdit({ ...draft, inputs });
+  }
+
   function run(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     try {
@@ -187,18 +242,28 @@ function ReportBuilder({ dataset, editor, runner, grid, disabled, onEdit, onRefr
             />
           ))}
         </div>
-        {(draft.filters.length > 0 || draft.inputs.length > 0) && (
+        {dataset.inputs.length > 0 && (
+          <fieldset className="dataset-inputs placement" disabled={disabled}>
+            <legend>Inputs</legend>
+            {dataset.inputs.map(({ id, label, required, memberFieldId }) => {
+              const value = draft.inputs.find(({ inputId }) => inputId === id)?.value;
+              return memberFieldId && (
+                <MemberInput key={id} api={api} datasetId={dataset.id} fieldId={memberFieldId} label={label}
+                  required={required} value={value?.type === "member" ? value.memberId ?? "" : ""}
+                  onChange={(memberId) => updateMemberInput(id, memberId)} />
+              );
+            })}
+          </fieldset>
+        )}
+        {draft.filters.length > 0 && (
           <details className="report-display">
-            <summary>Saved filters and inputs</summary>
+            <summary>Saved filters</summary>
             <ul>
               {draft.filters.map((filter, index) => (
                 <li key={index}>
                   {fieldOptions.get(filter.fieldId ?? "")?.label ?? filter.fieldId}
                   {filter.operator === "oneOf" ? ` is one of ${filter.values.map(valueLabel).join(", ")}` : ` equals ${valueLabel(filter.value)}`}
                 </li>
-              ))}
-              {draft.inputs.map(({ inputId, value }) => (
-                <li key={inputId}>{dataset.inputs.find(({ id }) => inputId === id)?.label ?? inputId} = {valueLabel(value)}</li>
               ))}
             </ul>
           </details>
@@ -232,7 +297,7 @@ function ReportBuilder({ dataset, editor, runner, grid, disabled, onEdit, onRefr
   );
 }
 
-function SelectedDataset({ id, api, recoveredDataset, ...builder }: Omit<Parameters<typeof ReportBuilder>[0], "dataset"> & {
+function SelectedDataset({ id, api, recoveredDataset, ...builder }: Omit<Parameters<typeof ReportBuilder>[0], "dataset" | "api"> & {
   id: string;
   api: WorkspaceApi;
   recoveredDataset?: Dataset;
@@ -253,10 +318,10 @@ function SelectedDataset({ id, api, recoveredDataset, ...builder }: Omit<Paramet
     return () => controller.abort();
   }, [api, id, recoveredDataset]);
 
-  if (recoveredDataset) return <ReportBuilder key={builder.editor.openedId} dataset={recoveredDataset} {...builder} />;
+  if (recoveredDataset) return <ReportBuilder key={builder.editor.openedId} dataset={recoveredDataset} api={api} {...builder} />;
   if (state.status === "loading") return <p role="status">Loading dataset fields…</p>;
   if (state.status === "error") return <p className="report-error" role="alert">{state.message}</p>;
-  return <ReportBuilder key={builder.editor.openedId} dataset={state.value} {...builder} />;
+  return <ReportBuilder key={builder.editor.openedId} dataset={state.value} api={api} {...builder} />;
 }
 
 export function ReportWorkspace({ api, draftScope, connectionRevision }: {

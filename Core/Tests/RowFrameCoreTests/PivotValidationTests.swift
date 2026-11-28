@@ -22,9 +22,12 @@ struct PivotValidationTests {
                 FieldDefinition(id: amount, label: "Line amount", valueType: .decimal, allowedPlacements: [.filters]),
             ],
             measures: [
-                MeasureDefinition(id: total, label: "Line amount", aggregation: .sum(amount)),
-                MeasureDefinition(id: count, label: "Row count", aggregation: .rowCount),
-                MeasureDefinition(id: invalidSum, label: "Invalid sum", aggregation: .sum(region)),
+                MeasureDefinition(id: total, label: "Line amount", aggregation: .sum(amount),
+                                  format: .decimal, unit: "currency", validRollups: [.rowTotal, .columnTotal, .grandTotal]),
+                MeasureDefinition(id: count, label: "Row count", aggregation: .rowCount,
+                                  format: .integer, unit: "rows", validRollups: [.rowTotal, .columnTotal, .grandTotal]),
+                MeasureDefinition(id: invalidSum, label: "Invalid sum", aggregation: .sum(region),
+                                  format: .decimal, unit: "currency", validRollups: []),
             ],
             inputs: [InputDefinition(id: asOf, label: "As of", valueType: .date, isRequired: true)]
         )

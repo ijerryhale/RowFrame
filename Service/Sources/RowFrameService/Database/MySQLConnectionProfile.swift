@@ -15,13 +15,21 @@ struct MySQLConnectionProfile: Content, Equatable {
     var selection: MySQLProfileSelection {
         .init(host: host.lowercased(), port: port, tlsTrust: tlsTrust, secretRef: secretRef)
     }
+
+    func allows(_ source: MySQLCatalogView) -> Bool {
+        allowedSchemas.contains(source.schema) || allowedViews.contains(source)
+    }
 }
 
 struct MySQLCatalogView: Codable, Equatable, Sendable {
     let schema: String
     let view: String
 
-    var sql: String { "`\(schema)`.`\(view)`" }
+    var sql: String { "\(Self.quote(schema)).\(Self.quote(view))" }
+
+    static func quote(_ identifier: String) -> String {
+        "`" + identifier.replacingOccurrences(of: "`", with: "``") + "`"
+    }
 
     static func isIdentifier(_ value: String) -> Bool {
         (1 ... 64).contains(value.utf8.count) && value.utf8.allSatisfy {
@@ -63,13 +71,13 @@ enum MySQLProfileError: String, Error, CustomStringConvertible {
         case .networkPolicyUnavailable: "The operator's database network policy could not be read."
         case .targetNotAllowed: "The MySQL host and port are outside the approved network policy."
         case .selectionNotAllowed: "Choose a credential and TLS trust combination approved for this workspace and endpoint."
-        case .sourceNotAllowed: "Approve the fixture catalog view in the connection profile."
+        case .sourceNotAllowed: "Approve a published dataset source in the connection profile."
         case .credentialsUnavailable: "Check the server-side reporting credential reference."
         case .trustUnavailable: "Check the server-side MySQL CA reference."
         case .tlsVerificationFailed: "Verify the MySQL certificate chain and hostname."
         case .connectionTimedOut: "MySQL did not respond within the connection test limit."
         case .connectionFailed: "Check that MySQL is reachable and accepts the reporting credentials."
-        case .sourceUnavailable: "Check the catalog view and its read grants."
+        case .sourceUnavailable: "Check the approved sources, columns, and read grants."
         }
     }
 }

@@ -56,35 +56,38 @@ struct ReportRoutes: Sendable {
     private func list(_ request: Request) async throws -> ReportList {
         let session = try request.auth.require(BrowserSession.self)
         let access = try request.auth.require(WorkspaceAccess.self)
-        let datasets = access.datasets.map { $0.id.rawValue }
+        let datasets = try pivots.datasets.list(for: access).map { $0.catalog.id.rawValue }
         guard !datasets.isEmpty else { return ReportList(reports: []) }
         let reports = try await withStore { store in
             try await store.list(owner: ReportOwner(access), datasets: datasets, on: request.eventLoop)
         }
         try session.requireActive()
-        return ReportList(reports: reports.compactMap { report in
-            guard Self.permits(report, access: access) else { return nil }
+        return ReportList(reports: try reports.compactMap { report in
+            guard try permits(report, access: access) else { return nil }
             return .init(id: report.id, name: report.name, datasetId: report.definition.pivot.datasetId, updatedAt: report.updatedAt)
         })
     }
 
     private func open(_ request: Request) async throws -> SavedReport {
         let access = try request.auth.require(WorkspaceAccess.self)
-        guard !access.datasets.isEmpty else { throw Self.forbidden }
+        guard pivots.datasets.hasDatasetGrant(access) else { throw Self.forbidden }
         let session = try request.auth.require(BrowserSession.self)
         let id = try request.parameters.require("reportId")
         let report = try await withStore { store in
             try await store.find(id: id, owner: ReportOwner(access), on: request.eventLoop)
         }
         try session.requireActive()
-        guard Self.permits(report, access: access) else { throw Self.forbidden }
+        guard try permits(report, access: access) else { throw Self.forbidden }
         return report
     }
 
-    private static func permits(_ report: SavedReport, access: WorkspaceAccess) -> Bool {
-        let input = report.definition.pivot
-        guard let catalog = try? access.dataset(input.datasetId), let definition = try? input.definition() else { return false }
-        return (try? definition.validate(against: catalog)) != nil
+    private func permits(_ report: SavedReport, access: WorkspaceAccess) throws -> Bool {
+        do {
+            try pivots.validateReportPivot(report.definition.pivot, access: access)
+            return true
+        } catch let problem as APIProblem where [.forbidden, .notFound, .unprocessableEntity].contains(problem.status) {
+            return false
+        }
     }
 
     private func create(_ request: Request) async throws -> Response {

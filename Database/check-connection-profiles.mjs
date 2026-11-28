@@ -148,6 +148,7 @@ try {
   await result(test, oldQuery.queryId);
 
   await configure(candidate);
+  await configure({ ...candidate, allowedViews: [{ ...approvedView, view: "approved_order_events" }] });
   await configure({ ...candidate, allowedViews: [], allowedSchemas: [approvedView.schema] });
   await configure({ ...candidate, allowedViews: [] }, { error: "source_not_allowed" });
   await configure({ ...candidate, host: "outside-policy.example" }, { error: "target_not_allowed" });
@@ -164,6 +165,9 @@ try {
   assert.equal(readFileSync(savedProfile, "utf8"), stored);
   await checkMembers(development, allRegions);
   await checkMembers(test, [east]);
+  const catalog = await json(await test.get("/api/v1/datasets"), 200);
+  assert.deepEqual(catalog.datasets.map(({ id }) => id), ["order-lines"]);
+  await json(await test.get("/api/v1/datasets/order-events"), 404);
   await json(await test.get(`${pivots}/${oldQuery.queryId}`), 404);
   await json(await test.get(members + "?limit=1&cursor=" + encodeURIComponent(nextCursor)), 400);
 
