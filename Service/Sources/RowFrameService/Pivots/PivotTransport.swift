@@ -2,29 +2,101 @@ import RowFrameCore
 import Vapor
 
 struct PivotRequest: Content {
-    struct Input: Codable, Sendable {
-        let inputId: String
-        let value: Value
+    private enum Operands: Codable, Sendable {
+        case single(Value), list([Value]), range(Value, Value), none
 
-        var definition: PivotInput { PivotInput(inputID: InputID(inputId), value: value.scalar) }
+        private enum CodingKeys: String, CodingKey { case value, values, lower, upper }
+
+        init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            switch Set(fields.allKeys) {
+            case [.value]: self = .single(try fields.decode(Value.self, forKey: .value))
+            case [.values]: self = .list(try fields.decode([Value].self, forKey: .values))
+            case [.lower, .upper]:
+                self = .range(try fields.decode(Value.self, forKey: .lower), try fields.decode(Value.self, forKey: .upper))
+            case []: self = .none
+            default: throw InvalidShape.operands
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var fields = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .single(let value): try fields.encode(value, forKey: .value)
+            case .list(let values): try fields.encode(values, forKey: .values)
+            case .range(let lower, let upper):
+                try fields.encode(lower, forKey: .lower)
+                try fields.encode(upper, forKey: .upper)
+            case .none: break
+            }
+        }
+    }
+
+    struct Input: Codable, Sendable {
+        private enum CodingKeys: String, CodingKey { case inputId }
+        let inputId: String
+        private let operands: Operands
+
+        init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            inputId = try fields.decode(String.self, forKey: .inputId)
+            operands = try Operands(from: decoder)
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var fields = encoder.container(keyedBy: CodingKeys.self)
+            try fields.encode(inputId, forKey: .inputId)
+            try operands.encode(to: encoder)
+        }
+
+        func definition() throws -> PivotInput {
+            let selection: PivotInput.Selection
+            switch operands {
+            case .single(let value): selection = .scalar(value.scalar)
+            case .list(let values):
+                selection = .members(try values.map {
+                    guard case .member(let id) = $0.scalar else { throw InvalidShape.operands }
+                    return id
+                })
+            case .range(let lower, let upper): selection = .range(lower: lower.scalar, upper: upper.scalar)
+            case .none: throw InvalidShape.operands
+            }
+            return PivotInput(inputID: InputID(inputId), selection: selection)
+        }
     }
 
     struct Filter: Codable, Sendable {
-        enum Operator: String, Codable, Sendable { case equals, oneOf }
+        private enum CodingKeys: String, CodingKey { case fieldId, `operator` }
         let fieldId: String
-        let `operator`: Operator
-        let value: Value?
-        let values: [Value]?
+        let `operator`: PivotFilter.Operator
+        private let operands: Operands
+
+        init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            fieldId = try fields.decode(String.self, forKey: .fieldId)
+            `operator` = try fields.decode(PivotFilter.Operator.self, forKey: .operator)
+            operands = try Operands(from: decoder)
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var fields = encoder.container(keyedBy: CodingKeys.self)
+            try fields.encode(fieldId, forKey: .fieldId)
+            try fields.encode(`operator`, forKey: .operator)
+            try operands.encode(to: encoder)
+        }
 
         func definition() throws -> PivotFilter {
             let predicate: PivotFilter.Predicate
-            switch self.operator {
-            case .equals:
-                guard let value, values == nil else { throw InvalidShape.filter }
-                predicate = .equals(value.scalar)
-            case .oneOf:
-                guard let values, value == nil else { throw InvalidShape.filter }
-                predicate = .oneOf(values.map(\.scalar))
+            switch (self.operator, operands) {
+            case (.equals, .single(let value)): predicate = .equals(value.scalar)
+            case (.oneOf, .list(let values)): predicate = .oneOf(values.map(\.scalar))
+            case (.between, .range(let lower, let upper)): predicate = .between(lower: lower.scalar, upper: upper.scalar)
+            case (.isNull, .none): predicate = .isNull
+            case (.isBlank, .none): predicate = .isBlank
+            case (let operation, .single(let value)):
+                guard let comparison = PivotFilter.Comparison(rawValue: operation.rawValue) else { throw InvalidShape.operands }
+                predicate = .compare(comparison, value.scalar)
+            default: throw InvalidShape.operands
             }
             return PivotFilter(fieldID: FieldID(fieldId), predicate: predicate)
         }
@@ -66,7 +138,7 @@ struct PivotRequest: Content {
         }
     }
 
-    private enum InvalidShape: Error { case filter }
+    private enum InvalidShape: Error { case operands }
 
     let datasetId: String
     let rows: [String]
@@ -76,22 +148,33 @@ struct PivotRequest: Content {
     let inputs: [Input]
 
     func definition() throws -> PivotDefinition {
-        let valueCount = filters.reduce(0) { $0 + ($1.values?.count ?? 1) }
-        guard filters.count <= 16, valueCount <= 128 else {
-            throw APIProblem(.unprocessableEntity, code: "invalid_pivot", message: "A pivot supports up to 16 filters and 128 filter values.")
-        }
+        let filters: [PivotFilter]
         do {
-            return try PivotDefinition(
-                datasetID: DatasetID(datasetId),
-                rows: rows.map(FieldID.init),
-                columns: columns.map(FieldID.init),
-                measures: measures.map(MeasureID.init),
-                filters: filters.map { try $0.definition() },
-                inputs: inputs.map(\.definition)
-            )
+            filters = try self.filters.map { try $0.definition() }
         } catch {
             throw APIProblem(.unprocessableEntity, code: "invalid_pivot", message: "Check the filter operator and its values.")
         }
+        guard filters.count <= 16, filters.reduce(0, { $0 + $1.predicate.operands.count }) <= 128 else {
+            throw APIProblem(.unprocessableEntity, code: "invalid_pivot", message: "A pivot supports up to 16 filters and 128 filter values.")
+        }
+        return try PivotDefinition(datasetID: DatasetID(datasetId), rows: rows.map(FieldID.init), columns: columns.map(FieldID.init),
+                                   measures: measures.map(MeasureID.init), filters: filters, inputs: Self.inputDefinitions(inputs))
+    }
+
+    static func inputDefinitions(_ inputs: [Input]) throws -> [PivotInput] {
+        let definitions = try inputs.enumerated().map { index, input in
+            do { return try input.definition() } catch {
+                let message = "Check the input selection and its values."
+                throw APIProblem(.unprocessableEntity, code: "invalid_pivot", message: message,
+                                 details: [.init(path: "/inputs/\(index)", message: message)])
+            }
+        }
+        guard definitions.reduce(0, { $0 + $1.selection.predicate.operands.count }) <= 128 else {
+            let message = "A pivot supports up to 128 input values."
+            throw APIProblem(.unprocessableEntity, code: "invalid_pivot", message: message,
+                             details: [.init(path: "/inputs", message: message)])
+        }
+        return definitions
     }
 }
 

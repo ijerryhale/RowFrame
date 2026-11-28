@@ -184,7 +184,8 @@ try {
   const definition = {
     label: "Reporting calendar", grain: "One row per event", fields: [],
     measures: [{ measureId: "row-count", label: "Events", unit: "events" }],
-    inputs: [{ fieldId: field("id"), label: "Event", required: false }],
+    inputs: [{ fieldId: field("id"), label: "Event", required: false },
+      { fieldId: field("booked_on"), label: "Booking dates", required: false, kind: "range" }],
     dateBuckets: { calendar: "gregorian", timeZone: zone, fiscalYearStartMonth: fiscalStart },
   };
   for (const dateBuckets of [{ ...definition.dateBuckets, fiscalYearStartMonth: 13 }, { ...definition.dateBuckets, timeZone: "Invalid/Zone" }]) {
@@ -193,6 +194,9 @@ try {
   await json(await operator.put(publication, {
     definition: { ...definition, dateBuckets: { ...definition.dateBuckets, timeZone: "Europe/Paris" } },
   }), 422, "bucket_time_zone_unavailable");
+  await json(await operator.put(publication, { definition: { ...definition,
+    inputs: [{ fieldId: field("id"), label: "Event", required: false, kind: "members" }],
+  } }), 422, "invalid_dataset_definition");
   const record = await json(await operator.put(publication, { definition }), 200);
   assert.deepEqual(record.definition, definition);
   const configured = await json(await analyst.get(datasets + "/" + curated), 200);
@@ -228,6 +232,38 @@ try {
     inputId: configured.inputs[0].id, value: { type: "integer", value: "1" },
   }] }), 200);
   assert.deepEqual(oneEvent.members.map(({ id }) => id), ["2024-02-01"]);
+  const rangeId = configured.inputs.find(({ kind, valueType }) => kind === "range" && valueType === "date").id;
+  const lower = { type: "date", value: "2024-03-10" };
+  const upper = { type: "date", value: "2024-04-01" };
+  const inputs = [{ inputId: rangeId, lower, upper }];
+  const dateField = field("booked_on");
+  const background = [{ fieldId: field("id"), operator: "greaterThanOrEqual", value: { type: "integer", value: "4" } }];
+  const scoped = pivot(curated, [dateField], [], background, inputs);
+  const expected = sql("SELECT booked_on, COUNT(*) FROM rowframe_calendar.events WHERE " +
+    "booked_on BETWEEN '2024-03-10' AND '2024-04-01' AND id >= 4 GROUP BY booked_on ORDER BY booked_on").split("\n");
+  const scopedResult = await run(analyst, scoped);
+  assert.deepEqual(scopedResult.cells.map(({ row, values }) => [scopedResult.rows[row].members[0].memberId, values[0].value].join("\t")), expected);
+  assert.deepEqual(expected.map((row) => row.split("\t")[0]), [lower.value, upper.value]);
+  assert.equal(scopedResult.totals.at(-1).values[0].value, "3");
+  assert.deepEqual(await run(analyst, pivot(curated, [dateField], [], [
+    ...background, { fieldId: dateField, operator: "between", lower, upper },
+  ])), scopedResult);
+  const scopedDates = await json(await analyst.post(members(curated, dateField), { inputs }), 200);
+  assert.deepEqual(scopedDates.members.map(({ id }) => id), [lower.value, upper.value]);
+  const dateReport = await json(await analyst.post(reports, { name: "Typed date range", definition: {
+    formatVersion: 1, pivot: scoped, display: { memberLabels: "both", measureAxis: "columns", excludeZeros: false },
+  } }), 201);
+  savings.push(dateReport.id);
+  assert.deepEqual((await json(await analyst.get(reports + "/" + dateReport.id), 200)).definition.pivot, scoped);
+  assert.deepEqual(await run(analyst, undefined, reports + "/" + dateReport.id + "/refresh"), scopedResult);
+  for (const invalid of [
+    { inputId: rangeId, lower: upper, upper: lower },
+    { inputId: rangeId, lower: { type: "date", value: "2024-02-30" }, upper },
+    { inputId: rangeId, lower: { type: "integer", value: "4" }, upper },
+    { inputId: rangeId, value: lower },
+  ]) {
+    await json(await analyst.post(pivots, { ...scoped, inputs: [invalid] }), 422, "invalid_pivot");
+  }
   const profileRequest = profileFields(curated, [localMonth.id]);
   const estimate = await json(await analyst.post(profileRequest.path, profileRequest.body), 200);
   assert.equal(estimate.fields[0].sampledDistinctCount, memberPage.length);

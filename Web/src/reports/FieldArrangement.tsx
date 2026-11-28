@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import type { Dataset, PivotInput, WorkspaceApi } from "../api/client";
-import { arrangeFields, filterValues, remainingFilterValues, zoneLabels, type Dimension, type Item, type Measure,
+import { arrangeFields, filterValues, remainingFilterValues, usesMemberEditor, zoneLabels, type Dimension, type Item, type Measure,
   type PlacementCommand, type PlacementOption, type Position, type Zone } from "./fieldPlacement";
 import { FilterEditor, filterSummary } from "./MemberFilters";
 import type { DraftFilter, ReportDraft } from "./state";
@@ -96,6 +96,7 @@ export function FieldArrangement({ dataset, api, inputs, inputScope, draft, fiel
       const label = catalog.fields.get(result.id)?.label ?? result.id;
       if (!inputs) setError(`Complete the required inputs before editing the ${label} filter.`);
       else if (filterLocked) setError(`Apply or cancel the current filter before editing the ${label} filter.`);
+      else if (result.existing && !usesMemberEditor(draft.filters[result.index])) setError(`The ${label} filter has a saved operator. Remove it to apply a member selection.`);
       else editFilter(result);
     } else if (result.status === "changed") {
       if (result.focus?.zone === "filters" && filterLocked) {
@@ -175,7 +176,7 @@ export function FieldArrangement({ dataset, api, inputs, inputScope, draft, fiel
     const locked = disabled || (zone === "filters" && filterLocked);
     const earlier = index > 0;
     const later = index + 1 < draft[zone].length;
-    const editable = !!filter && !!inputs && field?.allowedPlacements.includes("filters");
+    const editable = !!filter && usesMemberEditor(filter) && !!inputs && field?.allowedPlacements.includes("filters");
     return <li key={zone === "filters" ? index : id} data-placement-index={index} data-placement-id={id}
       data-drop-before={dropTarget?.zone === zone && dropTarget.index === index || undefined}>
       <span draggable={!locked} onDragStart={(event) => startDrag(event, item)} onDragEnd={stopDrag}>

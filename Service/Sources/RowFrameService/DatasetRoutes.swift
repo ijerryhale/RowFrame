@@ -133,6 +133,7 @@ private struct DatasetMetadata: Content {
         let valueType: String
         let format: String
         let allowedPlacements: [String]
+        let filterOperators: [PivotFilter.Operator]
         let dateBucket: DateBucket?
         let joined: JoinedField?
     }
@@ -189,6 +190,7 @@ private struct DatasetMetadata: Content {
         let valueType: String
         let required: Bool
         let memberFieldId: String?
+        let kind: InputDefinition.Kind?
     }
 
     let id: String
@@ -222,7 +224,7 @@ private struct DatasetMetadata: Content {
                 format: field.format.rawValue,
                 allowedPlacements: [FieldPlacement.rows, .columns, .filters]
                     .filter { field.allowedPlacements.contains($0) }.map(\.rawValue),
-                dateBucket: bucket, joined: joined[field.id]
+                filterOperators: field.filterOperators, dateBucket: bucket, joined: joined[field.id]
             )
         }
         measures = definition.measures.map {
@@ -237,7 +239,7 @@ private struct DatasetMetadata: Content {
                 memberFieldId = nil
             }
             return Input(id: input.id.rawValue, label: input.label, valueType: input.valueType.rawValue, required: input.isRequired,
-                         memberFieldId: memberFieldId)
+                         memberFieldId: memberFieldId, kind: input.kind == .scalar ? nil : input.kind)
         }
     }
 }

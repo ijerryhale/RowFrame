@@ -178,7 +178,7 @@ struct DatasetBinding: Sendable {
                 .init(id: eventType, label: "Event type", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
             ],
             measures: [rowCount],
-            inputs: [.init(id: regionInput, label: "Region", valueType: .member, isRequired: true)]
+            inputs: [.init(id: regionInput, label: "Region", valueType: .member, isRequired: true, kind: .members)]
         ),
         revision: "1", viewName: "approved_order_events",
         fields: [

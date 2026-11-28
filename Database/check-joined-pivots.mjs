@@ -32,7 +32,7 @@ const members = (id) => datasets + "/" + curated + "/fields/" + id + "/members";
 
 function sql(statement) {
   return execFileSync(process.env.MYSQL_BIN ?? "mysql", ["--defaults-file=" + cnf, "--batch", "--skip-column-names",
-    "--execute", statement], { encoding: "utf8", timeout: 5000 }).trim();
+    "--execute", statement], { encoding: "utf8", timeout: 5000 }).trimEnd();
 }
 
 async function client(account, scope = workspace) {
@@ -157,6 +157,39 @@ try {
   const filter = choices.find(({ id }) => id === "unmatched").value;
   const filtered = await run(analyst, { ...definition, filters: [{ fieldId: customer, operator: "equals", value: filter }] });
   assertMySQL(filtered.result, "LEFT", "AND o.site_id IS NULL");
+  const nullPivot = { ...definition, filters: [{ fieldId: customer, operator: "isNull" }] };
+  const nullOnly = await run(analyst, nullPivot);
+  assertMySQL(nullOnly.result, "LEFT", "AND o.site_id IS NOT NULL AND o.customer_label IS NULL");
+  assert.equal(nullOnly.result.rows[0].members[0].memberId, null);
+  assert.equal(nullOnly.result.totals.at(-1).values[1].value, "1");
+  const savedNulls = await json(await analyst.write("POST", reports, { name: "Matched NULL customers", definition: {
+    formatVersion: 1, pivot: nullPivot, display: { memberLabels: "label", measureAxis: "columns", excludeZeros: false },
+  } }), 201);
+  savedIds.push(savedNulls.id);
+  assert.deepEqual((await json(await analyst.get(`${reports}/${savedNulls.id}`), 200)).definition.pivot, nullPivot);
+  assert.deepEqual((await run(analyst, undefined, `${reports}/${savedNulls.id}/refresh`)).result, nullOnly.result);
+  assert.ok(metadata.fields.find(({ id }) => id === customer).filterOperators.includes("isBlank"));
+  assert.ok(!metadata.fields.find(({ id }) => id === parentAmount).filterOperators.includes("isBlank"));
+
+  sql("UPDATE rowframe_join_target.orders SET customer_label = '' WHERE site_id=2 AND order_id=45; " +
+    "UPDATE rowframe_join_target.orders SET customer_label = ' ' WHERE site_id=2 AND order_id=42; " +
+    "UPDATE rowframe_join_base.order_lines SET channel = '' WHERE line_id=7; " +
+    "UPDATE rowframe_join_base.order_lines SET channel = ' ' WHERE line_id=3");
+  try {
+    for (const [fieldId, predicate] of [[customer, "o.site_id IS NOT NULL AND OCTET_LENGTH(o.customer_label)=0"],
+      [field("channel"), "OCTET_LENGTH(l.channel)=0"]]) {
+      const blankOnly = await run(analyst, { ...definition, filters: [{ fieldId, operator: "isBlank" }] });
+      assertMySQL(blankOnly.result, "LEFT", "AND " + predicate);
+      assert.equal(blankOnly.result.rows[0].members[0].memberId, "value.");
+      assert.equal(blankOnly.result.columns[0].members[0].memberId, "text.");
+      assert.equal(blankOnly.result.totals.at(-1).values[1].value, "1");
+    }
+  } finally {
+    sql("UPDATE rowframe_join_target.orders SET customer_label = 'Retail' WHERE site_id=2 AND order_id=45; " +
+      "UPDATE rowframe_join_target.orders SET customer_label = 'Business' WHERE site_id=2 AND order_id=42; " +
+      "UPDATE rowframe_join_base.order_lines SET channel = 'Store' WHERE line_id=7; " +
+      "UPDATE rowframe_join_base.order_lines SET channel = 'Web' WHERE line_id=3");
+  }
   const baseAlias = await run(analyst, { ...definition, rows: [field("rf_join_column_0")], columns: [] });
   assert.equal(baseAlias.result.rows[0].members[0].label, "base field");
   const saved = await json(await analyst.write("POST", reports, { name: "Joined order lines", definition: {

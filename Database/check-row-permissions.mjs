@@ -191,9 +191,32 @@ try {
   const broadReport = await checkRefresh(broad, broadPivot, amountFilter);
   await checkRun(restricted, restrictedPivot, assigned);
   const restrictedReport = await checkRefresh(restricted, restrictedPivot, assigned);
-  await checkRun(restricted, { ...restrictedPivot, filters: [
-    { fieldId: "region", operator: "equals", value: { type: "member", value: east } },
-  ] }, `${assigned} AND region_id = ${east}`);
+  const member = (value) => ({ type: "member", value });
+  for (const condition of [{ operator: "equals", value: member(east) }, { operator: "oneOf", values: [member(west[0]), member(east)] }]) {
+    const denied = { ...restrictedPivot, filters: [{ fieldId: "region", ...condition }] };
+    assert.equal((await json(await restricted.post(queries, denied), 403)).code, "filter_forbidden");
+  }
+  const decimal = (value) => ({ type: "decimal", value });
+  const endpoints = ["0.20", "12345678901234567890.05"];
+  await checkRun(broad, { ...broadPivot, filters: [
+    { fieldId: "region", operator: "oneOf", values: west.map(member) },
+    { fieldId: "line-amount", operator: "between", lower: decimal(endpoints[0]), upper: decimal(endpoints[1]) },
+  ] }, `${assigned} AND line_amount BETWEEN ${endpoints.join(" AND ")}`);
+  for (const [operator, symbol] of [["lessThan", "<"], ["lessThanOrEqual", "<="], ["greaterThan", ">"],
+    ["greaterThanOrEqual", ">="], ["notEquals", "<>"]]) {
+    await checkRun(broad, { ...broadPivot, filters: [{ fieldId: "line-amount", operator, value: decimal(endpoints[0]) }] },
+      `line_amount ${symbol} ${endpoints[0]}`);
+  }
+  for (const condition of [
+    { operator: "between", lower: decimal(endpoints[1]), upper: decimal(endpoints[0]) },
+    { operator: "between", lower: decimal("0.201"), upper: decimal(endpoints[1]) },
+    { operator: "greaterThan", value: decimal("1e2") },
+    { operator: "isBlank" },
+    { operator: "isNull", value: null },
+  ]) {
+    const rejected = { ...broadPivot, filters: [{ fieldId: "line-amount", ...condition }] };
+    assert.equal((await json(await broad.post(queries, rejected), 422)).code, "invalid_pivot");
+  }
 
   if (useSavedProfile) {
     const path = `${reports}/${broadReport.saved.id}`;

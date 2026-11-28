@@ -65,7 +65,7 @@ struct PivotRoutes: Sendable {
         do {
             return try build()
         } catch let error as PivotValidationError {
-            throw Self.validationProblem(error, definition: definition, dataset: dataset)
+            throw Self.validationProblem(error, definition: definition, inputs: inputs, dataset: dataset)
         } catch MySQLReadFailure.invalidFilter(let field) {
             let index = definition?.filters.firstIndex { $0.fieldID == field }
             let detail = APIErrorBody.Detail(
@@ -73,6 +73,11 @@ struct PivotRoutes: Sendable {
                 message: "The value cannot be represented by the dataset field."
             )
             throw APIProblem(.unprocessableEntity, code: "invalid_pivot", message: detail.message, details: [detail])
+        } catch MySQLReadFailure.deniedFilter(let field) {
+            let index = definition?.filters.firstIndex { $0.fieldID == field }
+            let message = "This account cannot use the selected filter value."
+            throw APIProblem(.forbidden, code: "filter_forbidden", message: message,
+                             details: [.init(path: index.map { "/filters/\($0)" } ?? "/filters", message: message)])
         } catch MySQLReadFailure.invalidInput(let id) {
             throw Self.inputProblem(.unprocessableEntity, code: "invalid_pivot", id: id, inputs: inputs,
                                     message: "Choose an approved input value.")
@@ -90,7 +95,11 @@ struct PivotRoutes: Sendable {
     private static func inputProblem(
         _ status: HTTPResponseStatus, code: String, id: InputID, inputs: [PivotInput], message: String
     ) -> APIProblem {
-        let path = inputs.firstIndex { $0.inputID == id }.map { "/inputs/\($0)/value" } ?? "/inputs"
+        var path = "/inputs"
+        if let index = inputs.firstIndex(where: { $0.inputID == id }) {
+            path += "/\(index)"
+            if case .scalar = inputs[index].selection { path += "/value" }
+        }
         return APIProblem(status, code: code, message: message, details: [.init(path: path, message: message)])
     }
 
@@ -165,7 +174,7 @@ struct PivotRoutes: Sendable {
     }
 
     private func inputScope(_ transport: [PivotRequest.Input]?, dataset: AuthorizedDataset) throws -> MySQLPivotSQL.Predicates {
-        let inputs = transport?.map(\.definition) ?? []
+        let inputs = try PivotRequest.inputDefinitions(transport ?? [])
         return try withValidation(dataset: dataset, inputs: inputs) {
             if transport != nil { try dataset.catalog.validateInputs(inputs) }
             return try MySQLPivotSQL.predicates(for: dataset, inputs: inputs)
@@ -217,7 +226,7 @@ struct PivotRoutes: Sendable {
     }
 
     private static func validationProblem(
-        _ error: PivotValidationError, definition: PivotDefinition?, dataset: AuthorizedDataset
+        _ error: PivotValidationError, definition: PivotDefinition?, inputs: [PivotInput], dataset: AuthorizedDataset
     ) -> APIProblem {
         let path: String
         let message: String
@@ -241,6 +250,20 @@ struct PivotRoutes: Sendable {
         case .emptyFilter, .wrongValueType(.filter, _, _), .malformedValue(.filter):
             path = "/filters"
             message = "Check the filter values and their field types."
+        case .unsupportedFilterOperator(let id, _):
+            let index = definition?.filters.firstIndex { $0.fieldID == id }
+            path = index.map { "/filters/\($0)/operator" } ?? "/filters"
+            message = "Choose a filter operator supported by the field type."
+        case .reversedRange(.filter(let id)):
+            let index = definition?.filters.firstIndex { $0.fieldID == id }
+            path = index.map { "/filters/\($0)" } ?? "/filters"
+            message = "The filter range lower endpoint must be at or below its upper endpoint."
+        case .reversedRange(.input(let id)):
+            return inputProblem(.unprocessableEntity, code: "invalid_pivot", id: id, inputs: inputs,
+                                message: "The input range lower endpoint must be at or below its upper endpoint.")
+        case .invalidInputSelection(let id):
+            return inputProblem(.unprocessableEntity, code: "invalid_pivot", id: id, inputs: inputs,
+                                message: "Choose a selection supported by the dataset input.")
         case .missingInput(let id):
             path = "/inputs"
             let label = dataset.catalog.inputs.first { $0.id == id }?.label ?? id.rawValue

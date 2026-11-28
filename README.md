@@ -258,8 +258,8 @@ rechecks metadata and grants on rerun and refresh.
 
 Administrators can optionally publish a shared definition per source from
 **Connection setup → Shared dataset definitions**. A shared definition can
-set labels and grain, choose measures and their units, and require typed
-equality inputs. The service saves revisions under the workspace profile
+set labels and grain, choose measures and their units, and configure typed
+scalar or range inputs. The service saves revisions under the workspace profile
 directory. Analysts can still choose the original source directly.
 
 The disposable workspace workflow includes `rowframe_catalog.inspections`
@@ -434,6 +434,20 @@ CI validates the documented examples against their operation schemas and checks
 that the generated TypeScript is current. The Swift core validates catalog rules
 such as field placements, required inputs, and matching filter value types.
 Decimal values, large integers, and database member IDs are strings in JSON.
+
+Dataset metadata lists each field’s filter operators and each non-scalar
+input’s `kind`. The v1 API accepts a scalar `value`, member `values`, or
+`lower` and `upper` range endpoints according to the input definition.
+Member inputs also accept the existing scalar member form. Shared definitions
+can set `kind: range` for integer, decimal, or date fields.
+
+All filterable fields support equality, inequality, member selection, and
+`isNull`. Integer, decimal, and date fields also support ordering comparisons
+and inclusive `between`. `isBlank` selects zero-length text, including text
+on matched joined rows. Whitespace is a text value. Select an unmatched
+joined row with its `unmatched` member ID. Member searches apply row
+permissions and the supplied inputs. A selection containing a member denied
+by row policy is rejected as a whole.
 
 ## Run and cancel fixture pivots
 

@@ -73,7 +73,7 @@ function checkGroups(actual, region, scope = "TRUE") {
   const expected = [[1, 1], [1, 0], [0, 1], [0, 0]].flatMap(([row, column]) => {
     const keys = [...(row ? ["territory_id"] : []), ...(column ? ["event_type_id"] : [])];
     return sql(`SELECT ${row ? "territory_id" : "NULL"}, ${column ? "event_type_id" : "NULL"}, COUNT(*)
-      FROM rowframe_fixture.approved_order_events WHERE territory_id = ${region} AND ${scope}
+      FROM rowframe_fixture.approved_order_events WHERE territory_id IN (${[].concat(region).join(", ")}) AND ${scope}
       ${keys.length ? "GROUP BY " + keys.join(", ") : ""}`);
   });
   const cell = ({ row, column, values }) => {
@@ -102,7 +102,7 @@ try {
       id: "row-count", label: "Row count", aggregation: "rowCount", format: "integer", unit: "rows",
       validRollups: ["rowTotal", "columnTotal", "grandTotal"],
     }]);
-    assert.deepEqual(metadata.inputs, [{ id: "selected-region", label: "Region", valueType: "member", required: true, memberFieldId: "region" }]);
+    assert.deepEqual(metadata.inputs, [{ id: "selected-region", label: "Region", valueType: "member", required: true, memberFieldId: "region", kind: "members" }]);
   }
   assert.deepEqual((await json(await restricted.get(members), 200)).members.map(({ id }) => id), [westA, westB]);
   assert.deepEqual((await json(await broad.get(members), 200)).members.map(({ id }) => id), [westA, westB, east]);
@@ -111,12 +111,44 @@ try {
   assert.ok(nextCursor);
   assert.equal((await broad.get(catalog + "/order-lines/fields/region/members?cursor=" + encodeURIComponent(nextCursor))).status, 400);
 
+  const multiple = (regions) => [{ inputId: "selected-region", values: regions.map((value) => ({ type: "member", value })) }];
+  const scopedEvents = events + "/fields/event-type/members";
+  for (const [caller, regions] of [[broad, [westA, east]], [restricted, [westA, westB]]]) {
+    const inputs = multiple(regions);
+    const query = { ...pivot(), inputs };
+    const run = await json(await caller.post(queries, query), 202);
+    checkGroups(await result(caller, run.queryId), regions);
+    const saved = await json(await caller.post(reports, report(query)), 201);
+    savedIds.push(saved.id);
+    assert.deepEqual((await json(await caller.get(`${reports}/${saved.id}`), 200)).definition.pivot, query);
+    const refreshed = await json(await caller.post(`${reports}/${saved.id}/refresh`), 202);
+    checkGroups(await result(caller, refreshed.queryId), regions);
+    const first = await json(await caller.post(members, { inputs, limit: 1 }), 200);
+    assert.equal(first.members[0].id, regions[0]);
+    assert.ok(first.nextCursor);
+    const second = await json(await caller.post(members, { inputs, limit: 1, cursor: first.nextCursor }), 200);
+    assert.equal(second.members[0].id, regions[1]);
+    assert.equal(second.nextCursor, undefined);
+    await json(await caller.post(members, { inputs: multiple([westA]), limit: 1, cursor: first.nextCursor }), 400);
+  }
+  const types = await json(await broad.post(scopedEvents, { inputs: multiple([westA, east]) }), 200);
+  assert.deepEqual(types.members.map(({ id }) => id), ["1", "2"]);
+  for (const path of [queries, scopedEvents]) {
+    const inputs = multiple([westA, east]);
+    const denied = await json(await restricted.post(path, path === queries ? { ...pivot(), inputs } : { inputs }), 403);
+    assert.equal(denied.code, "input_forbidden");
+    assert.equal(denied.details[0].path, "/inputs/0");
+  }
+
   for (const [caller, definition, status, code] of [
     [broad, pivot(), 422, "invalid_pivot"],
     [broad, pivot("12.5"), 422, "invalid_pivot"],
     [broad, pivot("999"), 422, "invalid_pivot"],
     [broad, { ...pivot(), inputs: [{ inputId: "selected-region", value: { type: "text", value: "West" } }] }, 422, "invalid_pivot"],
     [restricted, pivot(east), 403, "input_forbidden"],
+    [broad, { ...pivot(), inputs: multiple([]) }, 422, "invalid_pivot"],
+    [broad, { ...pivot(), inputs: multiple([westA, "999"]) }, 422, "invalid_pivot"],
+    [broad, { ...pivot(), inputs: multiple(Array(129).fill(westA)) }, 422, "invalid_pivot"],
   ]) {
     for (const [path, request] of [[queries, definition], [reports, report(definition)]]) {
       const error = await json(await caller.post(path, request), status);
@@ -160,7 +192,7 @@ try {
   ]) {
     assert.equal((await json(response, 503)).code, "row_policy_unavailable");
   }
-  console.log("Verified published catalogs, required inputs, SQL detail and totals, saved-report refresh, and fail-closed row policy.");
+  console.log("Verified scalar and multi-member inputs, scoped member pages, denied selections, SQL detail and totals, and saved-report refresh.");
 } finally {
   replacePolicy(originalPolicy);
   if (savedIds.length) sql(`DELETE FROM rowframe_reports.saved_reports WHERE id IN (${savedIds.map((id) => `'${id}'`).join(", ")})`);

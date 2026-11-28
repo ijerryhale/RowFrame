@@ -65,7 +65,7 @@ extension WorkspaceDatasets {
             var visible: [AttachedJoin.Field] = []
             for field in request.fields {
                 guard let column = source.columns.first(where: { $0.name.utf8.elementsEqual(field.column.utf8) }),
-                      DiscoveredDatasetFactory.field(column) != nil else {
+                      let targetBinding = DiscoveredDatasetFactory.field(column) else {
                     if publishing { throw Self.invalidJoinedField }
                     continue
                 }
@@ -78,7 +78,8 @@ extension WorkspaceDatasets {
                 visible.append(exported)
                 added.insert(id)
                 fields[id] = .joinedDimension(column: alias, missing: missing)
-                definitions.append(.init(id: id, label: field.label, valueType: .member, allowedPlacements: [.rows, .columns, .filters]))
+                definitions.append(.init(id: id, label: field.label, valueType: .member, allowedPlacements: [.rows, .columns, .filters],
+                                         supportsBlankSelection: targetBinding.valueType == .text))
             }
             paths.append(.init(approval: approval, missing: missing, fields: visible))
             evidence.append(.init(approval: approval.revision, columns: source.columns.filter { column in

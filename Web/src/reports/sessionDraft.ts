@@ -96,15 +96,35 @@ export function canRestoreDraft(draft: ReportDraft, dataset: Dataset): boolean {
     if (!filter) return false;
     const field = filter.fieldId === null ? undefined : fields.get(filter.fieldId);
     if (filter.fieldId !== null && !field?.allowedPlacements.includes("filters")) return false;
-    if (filter.operator === "equals") {
-      if (!hasValueType(filter.value, field?.valueType)) return false;
-    } else if (filter.operator !== "oneOf" || !Array.isArray(filter.values) ||
-        !filter.values.every((value: DraftValue) => value !== null && hasValueType(value, field?.valueType))) {
+    if (field?.filterOperators && !field.filterOperators.includes(filter.operator)) return false;
+    switch (filter.operator) {
+      case "oneOf":
+        if (!Array.isArray(filter.values) || !filter.values.every((value: DraftValue) => value !== null && hasValueType(value, field?.valueType))) return false;
+        break;
+      case "between":
+        if (!filter.lower || !filter.upper || !hasValueType(filter.lower, field?.valueType) || !hasValueType(filter.upper, field?.valueType)) return false;
+        break;
+      case "isNull": case "isBlank": break;
+      case "equals": case "notEquals": case "lessThan": case "lessThanOrEqual": case "greaterThan": case "greaterThanOrEqual":
+        if (!hasValueType(filter.value, field?.valueType)) return false;
+        break;
+      default: return false;
+    }
+  }
+  for (const input of draft.inputs) {
+    const definition = input && dataset.inputs.find(({ id }) => id === input.inputId);
+    if (!definition) return false;
+    const { kind, valueType } = definition;
+    if ("values" in input) {
+      if (kind !== "members" || !Array.isArray(input.values) || !input.values.length ||
+          !input.values.every((value: DraftValue) => value !== null && hasValueType(value, "member"))) return false;
+    } else if ("lower" in input) {
+      if (kind !== "range" || !input.lower || !input.upper ||
+          !hasValueType(input.lower, valueType) || !hasValueType(input.upper, valueType)) return false;
+    } else if (kind === "range" || !input.value || !hasValueType(input.value, valueType)) {
       return false;
     }
   }
-  if (!draft.inputs.every((input) => input && dataset.inputs.some(({ id, valueType }) =>
-    id === input.inputId && input.value !== null && hasValueType(input.value, valueType)))) return false;
   return ["label", "id", "both"].includes(draft.display?.memberLabels) &&
     ["rows", "columns"].includes(draft.display?.measureAxis) && typeof draft.display?.excludeZeros === "boolean";
 }

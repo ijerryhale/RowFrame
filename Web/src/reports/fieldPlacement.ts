@@ -23,7 +23,13 @@ type ArrangementResult =
 export const zoneLabels: Record<Zone, string> = { rows: "Rows", columns: "Columns", measures: "Values", filters: "Filters" };
 
 export function filterValues(filter: DraftFilter): readonly DraftValue[] {
-  return filter.operator === "oneOf" ? filter.values : filter.value ? [filter.value] : [];
+  if ("values" in filter) return filter.values;
+  if ("lower" in filter) return [filter.lower, filter.upper];
+  return "value" in filter && filter.value ? [filter.value] : [];
+}
+
+export function usesMemberEditor(filter: DraftFilter): boolean {
+  return filter.operator === "equals" || filter.operator === "oneOf";
 }
 
 export function remainingFilterValues(filters: readonly DraftFilter[], editingIndex?: number): number {

@@ -100,6 +100,44 @@ struct PivotValidationTests {
         }
     }
 
+    @Test func validatesExactRangeOrderAndFilterOperators() throws {
+        func check(_ field: FieldID, _ predicate: PivotFilter.Predicate) throws {
+            try PivotDefinition(datasetID: datasetID, rows: [], columns: [], measures: [count],
+                filters: [.init(fieldID: field, predicate: predicate)], inputs: [.init(inputID: asOf, value: .date("2024-02-29"))])
+                .validate(against: dataset)
+        }
+        try check(amount, .between(lower: .decimal("-012345678901234567890.02"), upper: .decimal("-12345678901234567890.0100")))
+        try check(amount, .between(lower: .decimal("-0.000"), upper: .decimal("0.0")))
+        try check(region, .isNull)
+        #expect(throws: PivotValidationError.reversedRange(.filter(amount))) {
+            try check(amount, .between(lower: .decimal("12345678901234567890.02"), upper: .decimal("12345678901234567890.01")))
+        }
+        #expect(throws: PivotValidationError.unsupportedFilterOperator(region, .greaterThan)) {
+            try check(region, .compare(.greaterThan, .member(MemberID("2"))))
+        }
+        #expect(throws: PivotValidationError.unsupportedFilterOperator(amount, .isBlank)) { try check(amount, .isBlank) }
+    }
+
+    @Test func validatesRangeAndMemberInputSelections() throws {
+        let locations = InputID("locations")
+        let withSelections = DatasetDefinition(id: datasetID, label: "Orders", grain: "One row per order", fields: [], measures: [], inputs: [
+            .init(id: asOf, label: "Dates", valueType: .date, isRequired: true, kind: .range),
+            .init(id: locations, label: "Locations", valueType: .member, isRequired: false, kind: .members),
+        ])
+        let range = PivotInput(inputID: asOf, selection: .range(lower: .date("2024-02-29"), upper: .date("2024-03-01")))
+        try withSelections.validateInputs([range, .init(inputID: locations, selection: .members([MemberID("1"), MemberID("2")]))])
+        try withSelections.validateInputs([range, .init(inputID: locations, value: .member(MemberID("1")))])
+        #expect(throws: PivotValidationError.reversedRange(.input(asOf))) {
+            try withSelections.validateInputs([.init(inputID: asOf, selection: .range(lower: .date("2024-03-01"), upper: .date("2024-02-29")))])
+        }
+        #expect(throws: PivotValidationError.invalidInputSelection(locations)) {
+            try withSelections.validateInputs([range, .init(inputID: locations, selection: .members([]))])
+        }
+        #expect(throws: PivotValidationError.invalidInputSelection(asOf)) {
+            try withSelections.validateInputs([.init(inputID: asOf, value: .date("2024-02-29"))])
+        }
+    }
+
     @Test func rejectsSumOfNonnumericField() {
         let definition = PivotDefinition(datasetID: datasetID, rows: [], columns: [], measures: [invalidSum])
         #expect(throws: PivotValidationError.unsupportedAggregation(invalidSum, region)) {

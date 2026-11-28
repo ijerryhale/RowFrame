@@ -7,6 +7,7 @@ import RowFrameCore
 enum MySQLReadFailure: Error {
     case invalidPlan
     case invalidFilter(FieldID)
+    case deniedFilter(FieldID)
     case invalidInput(InputID)
     case deniedInput(InputID)
     case currencyPolicyRequired
@@ -133,18 +134,81 @@ enum MySQLPivotSQL {
         for input in inputs {
             guard let mapping = dataset.published.inputs[input.inputID],
                   let binding = dataset.published.fields[mapping.field] else { throw MySQLReadFailure.invalidPlan }
+            let condition = input.selection.predicate
             if case .member(let field, let approvedIDs) = mapping {
-                guard let id = unsignedMember(input.value) else { throw MySQLReadFailure.invalidInput(input.inputID) }
-                if case .regions(let policyField) = dataset.published.rowPolicy, field == policyField,
-                   case .regions(let allowed) = dataset.permissions.rows, !allowed.contains(id) {
-                    throw MySQLReadFailure.deniedInput(input.inputID)
+                for value in condition.operands {
+                    guard let id = unsignedMember(value) else { throw MySQLReadFailure.invalidInput(input.inputID) }
+                    if excludesMember(id, field: field, dataset: dataset) { throw MySQLReadFailure.deniedInput(input.inputID) }
+                    guard approvedIDs.contains(id) else { throw MySQLReadFailure.invalidInput(input.inputID) }
                 }
-                guard approvedIDs.contains(id) else { throw MySQLReadFailure.invalidInput(input.inputID) }
             }
-            guard let (placeholder, value) = parameter(input.value, binding: binding) else {
-                throw MySQLReadFailure.invalidInput(input.inputID)
+            try append(condition, binding: binding, failure: .invalidInput(input.inputID), to: &predicates)
+        }
+    }
+
+    static func addFilters(_ filters: [PivotFilter], dataset: AuthorizedDataset, to predicates: inout Predicates) throws {
+        for filter in filters {
+            guard let binding = dataset.published.fields[filter.fieldID] else { throw MySQLReadFailure.invalidPlan }
+            if filter.predicate.operands.compactMap(unsignedMember).contains(where: {
+                excludesMember($0, field: filter.fieldID, dataset: dataset)
+            }) { throw MySQLReadFailure.deniedFilter(filter.fieldID) }
+            try append(filter.predicate, binding: binding, failure: .invalidFilter(filter.fieldID), to: &predicates)
+        }
+    }
+
+    private static func excludesMember(_ id: UInt64, field: FieldID, dataset: AuthorizedDataset) -> Bool {
+        guard case .regions(let policyField) = dataset.published.rowPolicy, field == policyField,
+              case .regions(let allowed) = dataset.permissions.rows else { return false }
+        return !allowed.contains(id)
+    }
+
+    private static func append(
+        _ predicate: PivotFilter.Predicate, binding: MySQLFieldBinding, failure: MySQLReadFailure,
+        to predicates: inout Predicates
+    ) throws {
+        let column = comparisonColumn(binding)
+        let parameters = try predicate.operands.map { value in
+            guard let parameter = parameter(value, binding: binding) else { throw failure }
+            return parameter
+        }
+        let condition: String
+        switch predicate {
+        case .equals:
+            condition = "\(column) = \(parameters[0].0)"
+        case .oneOf:
+            condition = "\(column) IN (\(parameters.map(\.0).joined(separator: ", ")))"
+        case .between:
+            condition = "\(column) BETWEEN \(parameters[0].0) AND \(parameters[1].0)"
+        case .compare(let comparison, _):
+            let symbol: String
+            switch comparison {
+            case .notEquals: symbol = "<>"
+            case .lessThan: symbol = "<"
+            case .lessThanOrEqual: symbol = "<="
+            case .greaterThan: symbol = ">"
+            case .greaterThanOrEqual: symbol = ">="
             }
-            predicates.append("\(comparisonColumn(binding)) = \(placeholder)", [value], columns: binding.columns)
+            let test = "\(column) \(symbol) \(parameters[0].0)"
+            condition = comparison == .notEquals ? "(\(test) AND NOT (\(nullTest(binding))))" : test
+        case .isNull:
+            condition = nullTest(binding)
+        case .isBlank:
+            switch binding {
+            case .text: condition = "OCTET_LENGTH(\(column)) = 0"
+            case .joinedDimension(let value, let missing):
+                condition = "(NOT \(MySQLCatalogView.quote(missing)) AND OCTET_LENGTH(\(MySQLCatalogView.quote(value))) = 0)"
+            default: throw failure
+            }
+        }
+        predicates.append(condition, parameters.map(\.1), columns: binding.columns)
+    }
+
+    private static func nullTest(_ binding: MySQLFieldBinding) -> String {
+        switch binding {
+        case .dateBucket: return "\(comparisonColumn(binding)) = ''"
+        case .joinedDimension(let value, let missing):
+            return "(NOT \(MySQLCatalogView.quote(missing)) AND \(MySQLCatalogView.quote(value)) IS NULL)"
+        default: return "\(comparisonColumn(binding)) IS NULL"
         }
     }
 
@@ -349,7 +413,7 @@ struct MySQLPivotPlan: Sendable {
         }
 
         var predicates = try MySQLPivotSQL.predicates(for: dataset, inputs: definition.inputs)
-        try Self.addFilters(definition.filters, fields: fields, to: &predicates)
+        try MySQLPivotSQL.addFilters(definition.filters, dataset: dataset, to: &predicates)
         let source = MySQLJoinedSource(dataset: dataset, columns: readColumns.union(predicates.columns))
         joined = source
         let joinProjection = source.hasJoins ? [source.validationColumn] : []
@@ -383,29 +447,6 @@ struct MySQLPivotPlan: Sendable {
         sql = source.with([scope + currency.cte]) + branches.joined(separator: "\nUNION ALL\n") +
             "\nLIMIT \(MySQLPivotSQL.maxGroups + 1)"
         binds = predicates.binds
-    }
-
-    private static func addFilters(
-        _ filters: [PivotFilter], fields: [FieldID: MySQLFieldBinding], to predicates: inout MySQLPivotSQL.Predicates
-    ) throws {
-        for filter in filters {
-            guard let binding = fields[filter.fieldID] else { throw MySQLReadFailure.invalidPlan }
-            let column = MySQLPivotSQL.comparisonColumn(binding)
-            switch filter.predicate {
-            case .equals(let value):
-                let (placeholder, bind) = try parameter(value, binding: binding, field: filter.fieldID)
-                predicates.append("\(column) = \(placeholder)", [bind], columns: binding.columns)
-            case .oneOf(let choices):
-                let parameters = try choices.map { try parameter($0, binding: binding, field: filter.fieldID) }
-                predicates.append("\(column) IN (\(parameters.map { $0.0 }.joined(separator: ", ")))",
-                                  parameters.map { $0.1 }, columns: binding.columns)
-            }
-        }
-    }
-
-    private static func parameter(_ value: PivotValue, binding: MySQLFieldBinding, field: FieldID) throws -> (String, MySQLData) {
-        guard let parameter = MySQLPivotSQL.parameter(value, binding: binding) else { throw MySQLReadFailure.invalidFilter(field) }
-        return parameter
     }
 
     func result(from groups: [MySQLRow]) throws -> PivotResult {

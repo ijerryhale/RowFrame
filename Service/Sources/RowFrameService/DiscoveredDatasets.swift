@@ -83,6 +83,7 @@ struct CuratedDatasetDraft: Content {
         let fieldId: String
         let label: String
         let required: Bool
+        let kind: InputDefinition.Kind?
     }
 
     let label: String
@@ -230,10 +231,12 @@ struct DiscoveredDatasetFactory {
             for input in draft.inputs {
                 let fieldID = FieldID(input.fieldId)
                 guard let field = fields[fieldID], label(input.label) else { throw invalidDefinition }
+                let kind = input.kind ?? .scalar
+                guard kind == .scalar || (kind == .range && field.valueType.isOrdered) else { throw invalidDefinition }
                 let id = InputID("input." + DiscoveredDatasetID.encode(field.valueColumn))
                 guard inputBindings[id] == nil else { throw invalidDefinition }
                 inputBindings[id] = .scalar(fieldID)
-                inputs.append(.init(id: id, label: input.label, valueType: field.valueType, isRequired: input.required))
+                inputs.append(.init(id: id, label: input.label, valueType: field.valueType, isRequired: input.required, kind: kind))
             }
         }
 

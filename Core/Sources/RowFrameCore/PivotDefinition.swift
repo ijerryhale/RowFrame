@@ -25,6 +25,8 @@ public struct MemberID: Hashable, Sendable {
 
 public enum ValueType: String, Sendable {
     case text, integer, decimal, boolean, date, member
+
+    public var isOrdered: Bool { self == .integer || self == .decimal || self == .date }
 }
 
 public enum PivotValue: Equatable, Sendable {
@@ -110,14 +112,27 @@ public struct FieldDefinition: Sendable {
     public let valueType: ValueType
     public let format: DisplayFormat
     public let allowedPlacements: Set<FieldPlacement>
+    public let supportsBlankSelection: Bool
 
     public init(id: FieldID, label: String, valueType: ValueType, format: DisplayFormat? = nil,
-                allowedPlacements: Set<FieldPlacement>) {
+                allowedPlacements: Set<FieldPlacement>, supportsBlankSelection: Bool = false) {
         self.id = id
         self.label = label
         self.valueType = valueType
         self.format = format ?? DisplayFormat(valueType)
         self.allowedPlacements = allowedPlacements
+        self.supportsBlankSelection = valueType == .text || supportsBlankSelection
+    }
+
+    public var filterOperators: [PivotFilter.Operator] {
+        guard allowedPlacements.contains(.filters) else { return [] }
+        return PivotFilter.Operator.allCases.filter { operation in
+            switch operation {
+            case .between, .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual: valueType.isOrdered
+            case .isBlank: supportsBlankSelection
+            default: true
+            }
+        }
     }
 }
 
@@ -233,16 +248,20 @@ public struct MeasureDefinition: Sendable {
 }
 
 public struct InputDefinition: Sendable {
+    public enum Kind: String, Codable, Sendable { case scalar, members, range }
+
     public let id: InputID
     public let label: String
     public let valueType: ValueType
     public let isRequired: Bool
+    public let kind: Kind
 
-    public init(id: InputID, label: String, valueType: ValueType, isRequired: Bool) {
+    public init(id: InputID, label: String, valueType: ValueType, isRequired: Bool, kind: Kind = .scalar) {
         self.id = id
         self.label = label
         self.valueType = valueType
         self.isRequired = isRequired
+        self.kind = kind
     }
 }
 
@@ -272,9 +291,46 @@ public struct DatasetDefinition: Sendable {
 }
 
 public struct PivotFilter: Equatable, Sendable {
+    public enum Operator: String, Codable, CaseIterable, Sendable {
+        case equals, oneOf, notEquals, lessThan, lessThanOrEqual, greaterThan, greaterThanOrEqual, between, isNull, isBlank
+    }
+
+    public enum Comparison: String, Sendable { case notEquals, lessThan, lessThanOrEqual, greaterThan, greaterThanOrEqual }
+
     public enum Predicate: Equatable, Sendable {
         case equals(PivotValue)
         case oneOf([PivotValue])
+        case compare(Comparison, PivotValue)
+        case between(lower: PivotValue, upper: PivotValue)
+        case isNull
+        case isBlank
+
+        public var operation: Operator {
+            switch self {
+            case .equals: .equals
+            case .oneOf: .oneOf
+            case .compare(let comparison, _):
+                switch comparison {
+                case .notEquals: .notEquals
+                case .lessThan: .lessThan
+                case .lessThanOrEqual: .lessThanOrEqual
+                case .greaterThan: .greaterThan
+                case .greaterThanOrEqual: .greaterThanOrEqual
+                }
+            case .between: .between
+            case .isNull: .isNull
+            case .isBlank: .isBlank
+            }
+        }
+
+        public var operands: [PivotValue] {
+            switch self {
+            case .equals(let value), .compare(_, let value): [value]
+            case .oneOf(let values): values
+            case .between(let lower, let upper): [lower, upper]
+            case .isNull, .isBlank: []
+            }
+        }
     }
 
     public let fieldID: FieldID
@@ -287,12 +343,30 @@ public struct PivotFilter: Equatable, Sendable {
 }
 
 public struct PivotInput: Equatable, Sendable {
+    public enum Selection: Equatable, Sendable {
+        case scalar(PivotValue)
+        case members([MemberID])
+        case range(lower: PivotValue, upper: PivotValue)
+
+        public var predicate: PivotFilter.Predicate {
+            switch self {
+            case .scalar(let value): .equals(value)
+            case .members(let ids): .oneOf(ids.map(PivotValue.member))
+            case .range(let lower, let upper): .between(lower: lower, upper: upper)
+            }
+        }
+    }
+
     public let inputID: InputID
-    public let value: PivotValue
+    public let selection: Selection
 
     public init(inputID: InputID, value: PivotValue) {
+        self.init(inputID: inputID, selection: .scalar(value))
+    }
+
+    public init(inputID: InputID, selection: Selection) {
         self.inputID = inputID
-        self.value = value
+        self.selection = selection
     }
 }
 

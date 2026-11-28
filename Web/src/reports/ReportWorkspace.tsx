@@ -7,7 +7,7 @@ import { FieldEstimates, type AvailableFieldProfile } from "./FieldEstimates";
 import { measureLabel } from "./measureDisplay";
 import { PivotTable } from "./PivotTable";
 import { canRestoreDraft, clearSessionDraft, readSessionDraft, writeSessionDraft, type SessionDraft } from "./sessionDraft";
-import { newDraft, pivotDefinition, pivotInputs, restoreDraft, type DraftValue, type PivotGridState, type ReportDraft } from "./state";
+import { newDraft, pivotDefinition, pivotInputs, restoreDraft, valueLabel, type DraftValue, type PivotGridState, type ReportDraft } from "./state";
 
 type Runner = ReturnType<typeof createPivotRunner>;
 type Resource<T> = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; value: T };
@@ -205,8 +205,12 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, onEdit, o
         {dataset.inputs.length > 0 && (
           <fieldset className="dataset-inputs placement" disabled={disabled}>
             <legend>Inputs</legend>
-            {dataset.inputs.map(({ id, label, required, memberFieldId, valueType }) => {
-              const value = draft.inputs.find(({ inputId }) => inputId === id)?.value;
+            {dataset.inputs.map(({ id, label, required, memberFieldId, valueType, kind }) => {
+              const selected = draft.inputs.find(({ inputId }) => inputId === id);
+              if (selected && "values" in selected) return <p key={id}>{label} · {selected.values.map(valueLabel).join(", ")}</p>;
+              if (selected && "lower" in selected) return <p key={id}>{label} · {valueLabel(selected.lower)} to {valueLabel(selected.upper)}</p>;
+              if (kind === "range") return <p key={id}>{label} · No range selected</p>;
+              const value = selected?.value;
               if (memberFieldId) return <MemberInput key={id} api={api} datasetId={dataset.id} fieldId={memberFieldId} label={label}
                   required={required} value={value?.type === "member" ? value.memberId ?? "" : ""}
                   onChange={(memberId) => updateInput(id, memberId ? { type: "member", memberId } : undefined)} />;

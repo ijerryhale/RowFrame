@@ -633,11 +633,16 @@ export interface components {
                 decimalScale: components["schemas"]["RatioScale"];
                 weightedRatio: components["schemas"]["WeightedRatioSettings"];
             })[];
-            /** @description An equality input for each selected source field. The input type is derived from that field. */
+            /** @description Each input uses the selected source field’s value type. The default is scalar equality. */
             inputs: {
                 fieldId: components["schemas"]["Identifier"];
                 label: string;
                 required: boolean;
+                /**
+                 * @description Range requires an integer, decimal, or date field.
+                 * @enum {string}
+                 */
+                kind?: "scalar" | "range";
             }[];
         };
         CuratedDatasetPublication: {
@@ -671,6 +676,8 @@ export interface components {
             format: components["schemas"]["DisplayFormat"];
             dateBucket?: components["schemas"]["DateBucket"];
             joined?: components["schemas"]["JoinedField"];
+            /** @description Operators supported by the current field. An empty list means the field cannot be filtered. */
+            filterOperators?: components["schemas"]["FilterOperator"][];
             allowedPlacements: ("rows" | "columns" | "filters")[];
         };
         CuratedJoin: {
@@ -787,6 +794,11 @@ export interface components {
             label: string;
             valueType: components["schemas"]["ValueType"];
             required: boolean;
+            /**
+             * @description Omitted for scalar inputs. Member inputs accept a member list or the existing scalar member form.
+             * @enum {string}
+             */
+            kind?: "members" | "range";
             /** @description Field whose authorized members can be used as choices for this member input. */
             memberFieldId?: components["schemas"]["Identifier"];
         };
@@ -838,6 +850,17 @@ export interface components {
             type: "decimal";
             value: components["schemas"]["ExactDecimal"];
         };
+        DateValue: {
+            /** @constant */
+            type: "date";
+            value: components["schemas"]["Date"];
+        };
+        MemberValue: {
+            /** @constant */
+            type: "member";
+            value: components["schemas"]["MemberId"];
+        };
+        OrderedPivotValue: components["schemas"]["IntegerValue"] | components["schemas"]["DecimalValue"] | components["schemas"]["DateValue"];
         PivotValue: components["schemas"]["IntegerValue"] | components["schemas"]["DecimalValue"] | {
             /** @constant */
             type: "text";
@@ -846,29 +869,46 @@ export interface components {
             /** @constant */
             type: "boolean";
             value: boolean;
-        } | {
-            /** @constant */
-            type: "date";
-            value: components["schemas"]["Date"];
-        } | {
-            /** @constant */
-            type: "member";
-            value: components["schemas"]["MemberId"];
-        };
+        } | components["schemas"]["DateValue"] | components["schemas"]["MemberValue"];
+        /** @enum {string} */
+        FilterOperator: "equals" | "oneOf" | "notEquals" | "lessThan" | "lessThanOrEqual" | "greaterThan" | "greaterThanOrEqual" | "between" | "isNull" | "isBlank";
         PivotFilter: {
             fieldId: components["schemas"]["Identifier"];
-            /** @constant */
-            operator: "equals";
+            /** @enum {string} */
+            operator: "equals" | "notEquals";
             value: components["schemas"]["PivotValue"];
         } | {
             fieldId: components["schemas"]["Identifier"];
             /** @constant */
             operator: "oneOf";
             values: components["schemas"]["PivotValue"][];
+        } | {
+            fieldId: components["schemas"]["Identifier"];
+            /** @enum {string} */
+            operator: "lessThan" | "lessThanOrEqual" | "greaterThan" | "greaterThanOrEqual";
+            value: components["schemas"]["OrderedPivotValue"];
+        } | {
+            fieldId: components["schemas"]["Identifier"];
+            /** @constant */
+            operator: "between";
+            lower: components["schemas"]["OrderedPivotValue"];
+            upper: components["schemas"]["OrderedPivotValue"];
+        } | {
+            fieldId: components["schemas"]["Identifier"];
+            /** @enum {string} */
+            operator: "isNull" | "isBlank";
         };
+        /** @description Use the selection shape advertised by the dataset input. A request supports up to 128 input operands in total. */
         PivotInput: {
             inputId: components["schemas"]["Identifier"];
             value: components["schemas"]["PivotValue"];
+        } | {
+            inputId: components["schemas"]["Identifier"];
+            values: components["schemas"]["MemberValue"][];
+        } | {
+            inputId: components["schemas"]["Identifier"];
+            lower: components["schemas"]["OrderedPivotValue"];
+            upper: components["schemas"]["OrderedPivotValue"];
         };
         PivotDefinition: {
             datasetId: components["schemas"]["Identifier"];
@@ -2285,13 +2325,6 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /**
-                 * @example {
-                 *       "inputs": [],
-                 *       "q": "West",
-                 *       "limit": 25
-                 *     }
-                 */
                 "application/json": components["schemas"]["FilterMemberSearch"];
             };
         };

@@ -28,7 +28,18 @@ function selectedLabel(value: DraftValue, field?: Field): string {
 }
 
 export function filterSummary(filter: DraftFilter, field?: Field) {
-  return filterValues(filter).map((value) => selectedLabel(value, field)).join(", ");
+  const values = filterValues(filter).map((value) => selectedLabel(value, field));
+  switch (filter.operator) {
+    case "isNull": return "Is NULL";
+    case "isBlank": return "Is blank";
+    case "between": return `Between ${values[0]} and ${values[1]}`;
+    case "notEquals": return `≠ ${values[0]}`;
+    case "lessThan": return `< ${values[0]}`;
+    case "lessThanOrEqual": return `≤ ${values[0]}`;
+    case "greaterThan": return `> ${values[0]}`;
+    case "greaterThanOrEqual": return `≥ ${values[0]}`;
+    default: return values.join(", ");
+  }
 }
 
 export function FilterEditor({ datasetId, field, api, inputs, initial, maxValues, disabled, onApply, onCancel }: {

@@ -14,11 +14,14 @@ public enum PivotValidationError: Error, Equatable, Sendable {
     case unsupportedAggregation(MeasureID, FieldID)
     case invalidMeasureDefinition(MeasureID)
     case emptyFilter(FieldID)
+    case unsupportedFilterOperator(FieldID, PivotFilter.Operator)
     case unknownInput(InputID)
     case duplicateInput(InputID)
     case missingInput(InputID)
+    case invalidInputSelection(InputID)
     case wrongValueType(ValueLocation, expected: ValueType, actual: ValueType)
     case malformedValue(ValueLocation)
+    case reversedRange(ValueLocation)
 }
 
 extension PivotDefinition {
@@ -42,15 +45,11 @@ extension PivotDefinition {
 
         for filter in filters {
             let field = try dataset.field(filter.fieldID, for: .filters)
-            let values: [PivotValue]
-            switch filter.predicate {
-            case .equals(let value): values = [value]
-            case .oneOf(let options): values = options
+            guard field.filterOperators.contains(filter.predicate.operation) else {
+                throw .unsupportedFilterOperator(field.id, filter.predicate.operation)
             }
-            guard !values.isEmpty else { throw .emptyFilter(field.id) }
-            for value in values {
-                try value.validate(as: field.valueType, at: .filter(field.id))
-            }
+            if case .oneOf(let values) = filter.predicate, values.isEmpty { throw .emptyFilter(field.id) }
+            try filter.predicate.validateOperands(as: field.valueType, at: .filter(field.id))
         }
 
         try dataset.validateInputs(inputs)
@@ -105,7 +104,19 @@ extension DatasetDefinition {
                 throw .unknownInput(input.inputID)
             }
             guard providedInputs.insert(input.inputID).inserted else { throw .duplicateInput(input.inputID) }
-            try input.value.validate(as: definition.valueType, at: .input(definition.id))
+            switch (definition.kind, input.selection) {
+            case (.scalar, .scalar):
+                break
+            case (.members, .scalar) where definition.valueType == .member:
+                break
+            case (.members, .members(let ids)) where definition.valueType == .member && !ids.isEmpty:
+                break
+            case (.range, .range) where definition.valueType.isOrdered:
+                break
+            default:
+                throw .invalidInputSelection(definition.id)
+            }
+            try input.selection.predicate.validateOperands(as: definition.valueType, at: .input(definition.id))
         }
         for input in inputs where input.isRequired && !providedInputs.contains(input.id) {
             throw .missingInput(input.id)
@@ -124,9 +135,49 @@ private extension DatasetDefinition {
     }
 }
 
+private extension PivotFilter.Predicate {
+    func validateOperands(as type: ValueType, at location: PivotValidationError.ValueLocation) throws(PivotValidationError) {
+        for value in operands { try value.validate(as: type, at: location) }
+        if case .between(let lower, let upper) = self, upper.isLower(than: lower) {
+            throw .reversedRange(location)
+        }
+    }
+}
+
 private extension PivotValue {
     func validate(as expected: ValueType, at location: PivotValidationError.ValueLocation) throws(PivotValidationError) {
         guard type == expected else { throw .wrongValueType(location, expected: expected, actual: type) }
         guard isWellFormed else { throw .malformedValue(location) }
+    }
+
+    func isLower(than other: PivotValue) -> Bool {
+        switch (self, other) {
+        case (.date(let left), .date(let right)): left < right
+        case (.integer(let left), .integer(let right)), (.decimal(let left), .decimal(let right)):
+            ExactNumber(left) < ExactNumber(right)
+        default: false
+        }
+    }
+}
+
+private struct ExactNumber: Comparable {
+    let negative: Bool
+    let whole: Substring
+    let fraction: Substring
+
+    init(_ value: String) {
+        let magnitude = value.first == "-" ? value.dropFirst() : value[...]
+        let parts = magnitude.split(separator: ".", maxSplits: 1)
+        whole = parts[0].drop(while: { $0 == "0" })
+        let digits = parts.count == 2 ? parts[1] : ""
+        fraction = digits.lastIndex(where: { $0 != "0" }).map { digits[...$0] } ?? ""
+        negative = value.first == "-" && !(whole.isEmpty && fraction.isEmpty)
+    }
+
+    static func < (left: Self, right: Self) -> Bool {
+        if left.negative != right.negative { return left.negative }
+        let lhs = (left.whole.count, left.whole, left.fraction)
+        let rhs = (right.whole.count, right.whole, right.fraction)
+        return left.negative ? rhs < lhs : lhs < rhs
     }
 }

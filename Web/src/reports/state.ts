@@ -9,8 +9,16 @@ export type DraftValue =
   | { type: "member"; memberId: string | null };
 
 export type DraftFilter =
-  | { fieldId: string | null; operator: "equals"; value: DraftValue | null }
-  | { fieldId: string | null; operator: "oneOf"; values: readonly DraftValue[] };
+  | { fieldId: string | null; operator: "equals" | "notEquals" | "lessThan" | "lessThanOrEqual" | "greaterThan" | "greaterThanOrEqual"; value: DraftValue | null }
+  | { fieldId: string | null; operator: "oneOf"; values: readonly DraftValue[] }
+  | { fieldId: string | null; operator: "between"; lower: DraftValue; upper: DraftValue }
+  | { fieldId: string | null; operator: "isNull" | "isBlank" };
+
+type DraftInput = { inputId: string } & (
+  | { value: DraftValue }
+  | { values: readonly Extract<DraftValue, { type: "member" }>[] }
+  | { lower: DraftValue; upper: DraftValue }
+);
 
 export interface ReportDraft {
   datasetId: string;
@@ -18,7 +26,7 @@ export interface ReportDraft {
   columns: readonly string[];
   measures: readonly string[];
   filters: readonly DraftFilter[];
-  inputs: readonly { inputId: string; value: DraftValue }[];
+  inputs: readonly DraftInput[];
   display: {
     memberLabels: "label" | "id" | "both";
     measureAxis: "rows" | "columns";
@@ -52,10 +60,17 @@ export function restoreDraft({ pivot, display }: Schemas["ReportDefinition"]): R
     rows: pivot.rows,
     columns: pivot.columns,
     measures: pivot.measures,
-    filters: pivot.filters.map((filter) => filter.operator === "equals"
-      ? { ...filter, value: restoreValue(filter.value) }
-      : { ...filter, values: filter.values.map(restoreValue) }),
-    inputs: pivot.inputs.map(({ inputId, value }) => ({ inputId, value: restoreValue(value) })),
+    filters: pivot.filters.map((filter) => {
+      if ("value" in filter) return { ...filter, value: restoreValue(filter.value) };
+      if ("values" in filter) return { ...filter, values: filter.values.map(restoreValue) };
+      if ("lower" in filter) return { ...filter, lower: restoreValue(filter.lower), upper: restoreValue(filter.upper) };
+      return filter;
+    }),
+    inputs: pivot.inputs.map((input) => {
+      if ("value" in input) return { ...input, value: restoreValue(input.value) };
+      if ("values" in input) return { ...input, values: input.values.map(({ value }) => ({ type: "member", memberId: value })) };
+      return { ...input, lower: restoreValue(input.lower), upper: restoreValue(input.upper) };
+    }),
     display,
   };
 }
@@ -77,7 +92,21 @@ export function pivotValue(value: DraftValue | null): Schemas["PivotValue"] {
 }
 
 export function pivotInputs(inputs: ReportDraft["inputs"]): Schemas["PivotInput"][] {
-  return inputs.map(({ inputId, value }) => ({ inputId, value: pivotValue(value) }));
+  return inputs.map((input) => {
+    const { inputId } = input;
+    if ("value" in input) return { inputId, value: pivotValue(input.value) };
+    if ("values" in input) return { inputId, values: input.values.map(({ memberId }) => {
+      if (memberId === null) throw new Error("Choose a member for each input value.");
+      return { type: "member", value: memberId };
+    }) };
+    return { inputId, lower: orderedValue(input.lower), upper: orderedValue(input.upper) };
+  });
+}
+
+function orderedValue(value: DraftValue | null): Schemas["OrderedPivotValue"] {
+  const operand = pivotValue(value);
+  if (operand.type === "integer" || operand.type === "decimal" || operand.type === "date") return operand;
+  throw new Error("Use a date or number for ordered values.");
 }
 
 export function valueLabel(value: DraftValue | null): string {
@@ -98,9 +127,14 @@ export function pivotDefinition(draft: ReportDraft): Schemas["PivotDefinition"] 
     measures: [...draft.measures],
     filters: draft.filters.map((filter) => {
       if (!filter.fieldId) throw new Error("Choose a field for each filter.");
-      return filter.operator === "equals"
-        ? { fieldId: filter.fieldId, operator: "equals", value: pivotValue(filter.value) }
-        : { fieldId: filter.fieldId, operator: "oneOf", values: filter.values.map(pivotValue) };
+      const { fieldId, operator } = filter;
+      switch (operator) {
+        case "equals": case "notEquals": return { fieldId, operator, value: pivotValue(filter.value) };
+        case "oneOf": return { fieldId, operator, values: filter.values.map(pivotValue) };
+        case "between": return { fieldId, operator, lower: orderedValue(filter.lower), upper: orderedValue(filter.upper) };
+        case "isNull": case "isBlank": return { fieldId, operator };
+        default: return { fieldId, operator, value: orderedValue(filter.value) };
+      }
     }),
     inputs: pivotInputs(draft.inputs),
   };
