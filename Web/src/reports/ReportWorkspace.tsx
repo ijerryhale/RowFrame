@@ -1,63 +1,19 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Dataset, DatasetSummary, ReportSummary, SavedReport, WorkspaceApi } from "../api/client";
 import { DatasetBrowser } from "./DatasetBrowser";
+import { FieldArrangement } from "./FieldArrangement";
 import { createPivotRunner, PivotRequestError } from "./pivotRun";
 import { FieldEstimates, type AvailableFieldProfile } from "./FieldEstimates";
-import { MemberFilters } from "./MemberFilters";
 import { measureLabel } from "./measureDisplay";
 import { PivotTable } from "./PivotTable";
 import { canRestoreDraft, clearSessionDraft, readSessionDraft, writeSessionDraft, type SessionDraft } from "./sessionDraft";
 import { newDraft, pivotDefinition, pivotInputs, restoreDraft, type DraftValue, type PivotGridState, type ReportDraft } from "./state";
 
-type Placement = "rows" | "columns" | "measures";
-type Option = { id: string; label: string; suggested?: boolean };
 type Runner = ReturnType<typeof createPivotRunner>;
 type Resource<T> = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; value: T };
 type Editor = SessionDraft & { dirty: boolean; instance: number };
 type SaveState = { status: "idle" | "saving" | "saved" } | { status: "error"; message: string; details?: PivotRequestError["details"] };
 type Recovery = { message: string; dataset?: Dataset };
-
-const placements = [
-  { key: "rows", title: "Rows", action: "Add row field" },
-  { key: "columns", title: "Columns", action: "Add column field" },
-  { key: "measures", title: "Values", action: "Add measure" },
-] as const;
-
-function PlacementPicker({ title, action, selected, available, disabled, onAdd, onRemove }: {
-  title: string;
-  action: string;
-  selected: readonly Option[];
-  available: readonly Option[];
-  disabled: boolean;
-  onAdd: (id: string) => void;
-  onRemove: (id: string) => void;
-}) {
-  const renderOption = ({ id, label }: Option) => <option value={id} key={id}>{label}</option>;
-  const suggested = available.filter((option) => option.suggested);
-  const other = available.filter((option) => !option.suggested);
-  return (
-    <fieldset className="placement" disabled={disabled}>
-      <legend>{title}</legend>
-      {selected.length > 0 && (
-        <ol className="placement-items">
-          {selected.map(({ id, label }) => (
-            <li key={id}>
-              <span>{label}</span>
-              <button type="button" aria-label={`Remove ${label} from ${title}`} onClick={() => onRemove(id)}>×</button>
-            </li>
-          ))}
-        </ol>
-      )}
-      <select aria-label={action} disabled={available.length === 0} value="" onChange={({ target }) => onAdd(target.value)}>
-        <option value="" disabled>{available.length ? action : "No more options"}</option>
-        {suggested.length > 0 ? <>
-          <optgroup label="Suggested">{suggested.map(renderOption)}</optgroup>
-          {other.length > 0 && <optgroup label="Other choices">{other.map(renderOption)}</optgroup>}
-        </> : available.map(renderOption)}
-      </select>
-    </fieldset>
-  );
-}
 
 function ReportError({ message, details }: { message: string; details?: PivotRequestError["details"] }) {
   return (
@@ -199,7 +155,7 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, onEdit, o
   const profile = estimates?.inputScope === inputScope ? estimates.profile : undefined;
   const profiledFields = new Map(profile?.fields.map((field) => [field.fieldId, field]));
   const rank = (id: string) => profiledFields.get(id)?.sampledDistinctCount ?? Number.MAX_SAFE_INTEGER;
-  const isWide = (id: string) => profile && (profiledFields.get(id)?.estimatedColumns ?? 0) > profile.detailColumnLimit;
+  const isWide = (id: string) => !!profile && (profiledFields.get(id)?.estimatedColumns ?? 0) > profile.detailColumnLimit;
   const fieldOptions = new Map(dataset.fields.map((field) => [field.id, field]));
   const measures = dataset.measures.map((measure) => ({
     id: measure.id,
@@ -212,30 +168,10 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, onEdit, o
     measure.aggregation === "sum" && measure.suggested ? [measure.fieldId] : [],
   ));
   const measureOptions = new Map(measures.map((measure) => [measure.id, measure]));
-  const usedFields = new Set([...draft.rows, ...draft.columns]);
   const rows = draft.rows.map((id) => fieldOptions.get(id) ?? { id, label: id });
   const columns = draft.columns.map((id) => fieldOptions.get(id) ?? { id, label: id });
-  const selected = { rows, columns, measures: draft.measures.map((id) => measureOptions.get(id) ?? { id, label: id }) };
-  function availableFields(axis: "rows" | "columns"): Option[] {
-    return dataset.fields.filter((field) => !usedFields.has(field.id) && field.allowedPlacements.includes(axis))
-      .sort((left, right) => rank(left.id) - rank(right.id))
-      .map(({ id, label }) => ({
-        id,
-        label: axis === "columns" && isWide(id) ? `${label} (wide in sample)` : label,
-        suggested: nativeFields && !candidateAmounts.has(id),
-      }));
-  }
-  const available = {
-    rows: availableFields("rows"),
-    columns: availableFields("columns"),
-    measures: measures.filter(({ id, blocked }) => !blocked && !draft.measures.includes(id)),
-  };
-
-  function updatePlacement(placement: Placement, ids: readonly string[]) {
-    runner.clear();
-    setValidation(undefined);
-    onEdit({ ...draft, [placement]: ids });
-  }
+  const dimensions = [...dataset.fields].sort((left, right) => rank(left.id) - rank(right.id))
+    .map((field) => ({ ...field, suggested: nativeFields && !candidateAmounts.has(field.id) }));
 
   function updateInput(inputId: string, value?: DraftValue) {
     runner.clear();
@@ -260,20 +196,12 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, onEdit, o
     <>
       <form className="report-builder" onSubmit={run} aria-labelledby="builder-heading">
         <h3 id="builder-heading">Report builder</h3>
-        <div className="placements">
-          {placements.map(({ key, title, action }) => (
-            <PlacementPicker
-              key={key}
-              title={title}
-              action={action}
-              selected={selected[key]}
-              available={available[key]}
-              disabled={disabled}
-              onAdd={(id) => updatePlacement(key, [...draft[key], id])}
-              onRemove={(id) => updatePlacement(key, draft[key].filter((placed) => placed !== id))}
-            />
-          ))}
-        </div>
+        <FieldArrangement dataset={dataset} api={api} inputs={profileInputs} inputScope={inputScope} draft={draft}
+          fields={dimensions} measures={measures} isWide={isWide} disabled={disabled} onEdit={(next) => {
+            runner.clear();
+            setValidation(undefined);
+            onEdit(next);
+          }} />
         {dataset.inputs.length > 0 && (
           <fieldset className="dataset-inputs placement" disabled={disabled}>
             <legend>Inputs</legend>
@@ -299,12 +227,6 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, onEdit, o
         )}
         <FieldEstimates key={`estimates:${inputScope}`} dataset={dataset} inputs={profileInputs} api={api} disabled={disabled}
           onProfile={(profile) => setEstimates(profile ? { inputScope, profile } : undefined)} />
-        <MemberFilters key={`filters:${inputScope}`} dataset={dataset} api={api} inputs={profileInputs} filters={draft.filters}
-          disabled={disabled} onChange={(filters) => {
-            runner.clear();
-            setValidation(undefined);
-            onEdit({ ...draft, filters });
-          }} />
         <DisplaySettings display={draft.display} disabled={disabled} onChange={(display) => {
           if (grid.status === "loading") runner.clear();
           onEdit({ ...draft, display });

@@ -242,6 +242,7 @@ h1 {
 }
 
 .dataset-search input,
+.field-library input[type="search"],
 .member-filter input[type="search"] {
   display: block;
   box-sizing: border-box;
@@ -267,27 +268,6 @@ h1 {
 
 .member-choices li + li {
   margin-top: 0.3rem;
-}
-
-.report-display .member-filter {
-  display: block;
-  padding: 0.65rem 0.75rem 0.75rem;
-  border: 1px solid #ccd9e0;
-}
-
-.active-filters {
-  width: 100%;
-}
-
-.active-filters li > span {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.active-filters li button {
-  flex: none;
-  font-size: 1rem;
 }
 
 select,
@@ -430,11 +410,66 @@ select:disabled,
   font-size: 1.05rem;
 }
 
-.placements {
+.field-arrangement {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(15rem, 1fr) minmax(0, 2fr);
+  align-items: start;
   gap: 0.875rem;
   margin-block: 0.75rem 1rem;
+}
+
+.field-library {
+  min-width: 0;
+  padding: 0.75rem;
+  border: 1px solid #ccd9e0;
+  border-radius: 0.5rem;
+}
+
+.field-library h4,
+.field-library h5 {
+  margin: 0 0 0.4rem;
+  font-size: 1rem;
+}
+
+.field-library label {
+  font-size: 0.9rem;
+}
+
+.field-library ul {
+  max-height: 14rem;
+  overflow-y: auto;
+  margin: 0 0 0.8rem;
+  padding: 0.15rem;
+  list-style: none;
+}
+
+.field-library ul:last-child {
+  margin-bottom: 0;
+}
+
+.field-library li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.7rem;
+  border-top: 1px solid #dce5e9;
+  overflow-wrap: anywhere;
+}
+
+.field-library li select,
+.placement-controls select {
+  min-height: 2rem;
+  padding: 0.2rem 0.35rem;
+  font-size: 0.85rem;
+}
+
+.placements {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 0.75rem;
+  margin-block: 0.5rem 1rem;
 }
 
 .placement {
@@ -452,6 +487,41 @@ select:disabled,
 
 .placement select {
   width: 100%;
+}
+
+.placements [data-drop-end] {
+  box-shadow: inset 0 -3px #065b79;
+}
+
+.placements [data-drop-before] {
+  box-shadow: 0 -3px #065b79;
+}
+
+.placements .placement-items:empty {
+  margin-bottom: 0;
+}
+
+.field-arrangement [draggable="true"] {
+  cursor: grab;
+}
+
+.placements .placement-items li {
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding-block: 0.15rem;
+}
+
+.placements .placement-items li > span {
+  flex: 1 1 5rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.placement-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-inline-start: auto;
 }
 
 .placement-items {
@@ -603,6 +673,7 @@ select:disabled,
 }
 
 @media (max-width: 40rem) {
+  .field-arrangement,
   .placements,
   .connection-fields,
   .report-pickers,

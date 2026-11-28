@@ -437,6 +437,13 @@ Decimal values, large integers, and database member IDs are strings in JSON.
 
 ## Run and cancel fixture pivots
 
+In a report, search **Available fields** for dimensions and measures. Drag a
+field into a placement or choose its destination from the field’s menu. Use
+**Arrange** on a placed item to move it or change its order. To filter a field,
+place it in **Filters** and apply a member selection. A field can stay
+filtered as it moves between **Rows** and **Columns**. **Swap axes** exchanges
+the row and column fields and keeps the applied filters and ordered values.
+
 Start the local identity provider and RowFrame with the MySQL fixture configured.
 In the browser, choose **Order lines**, add **Region** to **Rows** and
 **Channel** to **Columns**, then add **Sum of line amount** and **Row count**
@@ -536,6 +543,7 @@ against a disposable MySQL fixture. Install the API tools with
 to run Safari and Microsoft Edge or use `--browser` to keep the fixture
 open for manual testing. The desktop check covers keyboard search, a source
 on a later catalog page, focus and draft retention, and workspace and role
-access. The [RF25 verification record](docs/rf25-verification.md) lists
+access. It also compares keyboard and pointer placement, checks rejected
+moves, and matches a swapped pivot to MySQL. The [RF25 verification record](docs/rf25-verification.md) lists
 the browser setup and earlier discovery checks. The [RF15 verification record](docs/rf15-verification.md)
 contains the manual session recovery and connection setup checks.

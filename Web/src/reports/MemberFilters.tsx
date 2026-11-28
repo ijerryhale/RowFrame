@@ -1,14 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { Dataset, MemberPage, PivotInput, WorkspaceApi } from "../api/client";
+import { filterValues } from "./fieldPlacement";
 import { pivotValue, restoreValue, valueLabel, type DraftFilter, type DraftValue } from "./state";
 
 type Field = Dataset["fields"][number];
 type Choice = MemberPage["members"][number];
 type Selection = { value: DraftValue; label: string };
-
-function filterValues(filter: DraftFilter): readonly DraftValue[] {
-  return filter.operator === "oneOf" ? filter.values : filter.value ? [filter.value] : [];
-}
 
 function valueKey(value: DraftValue): string {
   return JSON.stringify(pivotValue(value));
@@ -30,7 +27,11 @@ function selectedLabel(value: DraftValue, field?: Field): string {
   return valueLabel(value) || "Empty text";
 }
 
-function FilterEditor({ datasetId, field, api, inputs, initial, maxValues, disabled, onApply, onCancel }: {
+export function filterSummary(filter: DraftFilter, field?: Field) {
+  return filterValues(filter).map((value) => selectedLabel(value, field)).join(", ");
+}
+
+export function FilterEditor({ datasetId, field, api, inputs, initial, maxValues, disabled, onApply, onCancel }: {
   datasetId: string;
   field: Field;
   api: WorkspaceApi;
@@ -107,7 +108,7 @@ function FilterEditor({ datasetId, field, api, inputs, initial, maxValues, disab
     <fieldset className="placement member-filter" disabled={disabled}>
       <legend>Filter {field.label}</legend>
       <label>Search members by ID or label
-        <input type="search" maxLength={768} value={query} onChange={({ target }) => search(target.value)}
+        <input type="search" autoFocus maxLength={768} value={query} onChange={({ target }) => search(target.value)}
           onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }} />
       </label>
       {!page && !error && <p role="status">Searching members…</p>}
@@ -151,62 +152,5 @@ function FilterEditor({ datasetId, field, api, inputs, initial, maxValues, disab
         <button type="button" onClick={onCancel}>Cancel filter</button>
       </div>
     </fieldset>
-  );
-}
-
-export function MemberFilters({ dataset, api, inputs, filters, disabled, onChange }: {
-  dataset: Dataset;
-  api: WorkspaceApi;
-  inputs: PivotInput[] | undefined;
-  filters: readonly DraftFilter[];
-  disabled: boolean;
-  onChange: (filters: DraftFilter[]) => void;
-}) {
-  const [editing, setEditing] = useState<{ fieldId: string; index: number }>();
-  const fields = dataset.fields.filter(({ allowedPlacements }) => allowedPlacements.includes("filters"));
-  const editable = fields.find((field) => field.id === editing?.fieldId);
-  const remaining = 128 - filters.reduce((total, filter, index) =>
-    total + (editing?.index === index ? 0 : filterValues(filter).length), 0);
-  const unused = fields.filter(({ id }) => !filters.some(({ fieldId }) => id === fieldId));
-
-  if (fields.length === 0 && filters.length === 0) return null;
-
-  return (
-    <details className="report-display">
-      <summary>Filters{filters.length > 0 && ` (${filters.length})`}</summary>
-      <fieldset className="placement" disabled={disabled}>
-        {filters.length > 0 && <ul className="placement-items active-filters">
-          {filters.map((filter, index) => {
-            const field = fields.find(({ id }) => id === filter.fieldId);
-            const label = field?.label ?? filter.fieldId ?? "Unavailable field";
-            return <li key={index}>
-              <span>{label} · {filterValues(filter).map((value) => selectedLabel(value, field)).join(", ")}</span>
-              <button type="button" disabled={!field || !inputs || !!editing}
-                aria-label={`Edit ${label} filter`} onClick={() => field && setEditing({ fieldId: field.id, index })}>Edit</button>
-              <button type="button" disabled={!!editing} aria-label={`Remove ${label} filter`}
-                onClick={() => onChange(filters.filter((_, position) => position !== index))}>Remove</button>
-            </li>;
-          })}
-        </ul>}
-        <label>Add filter field
-          <select value="" disabled={!inputs || !!editing || filters.length >= 16 || remaining <= 0 || unused.length === 0}
-            onChange={({ target }) => setEditing({ fieldId: target.value, index: filters.length })}>
-            <option value="" disabled>Choose a field</option>
-            {unused.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-          </select>
-        </label>
-      </fieldset>
-      {!inputs && <p className="status">Complete the required inputs to search for filter members.</p>}
-      {editing && editable && inputs && (
-        <FilterEditor key={editing.fieldId} api={api} datasetId={dataset.id} field={editable} inputs={inputs}
-          disabled={disabled} initial={filters[editing.index] ? filterValues(filters[editing.index]) : []}
-          maxValues={remaining} onCancel={() => setEditing(undefined)} onApply={(values) => {
-            const next = [...filters];
-            next[editing.index] = { fieldId: editing.fieldId, operator: "oneOf", values };
-            onChange(next);
-            setEditing(undefined);
-          }} />
-      )}
-    </details>
   );
 }

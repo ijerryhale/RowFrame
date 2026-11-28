@@ -34,7 +34,7 @@ async function loopbackPort() {
 export async function withDesktop(browser, certificate, exercise) {
   assert.equal(process.platform, "darwin", "The automated desktop fixture uses macOS.");
   assert.ok(["safari", "edge"].includes(browser), "Choose safari or edge.");
-  let child, socket, profile, evaluate, navigate, pressKey, typeText, endSession;
+  let child, socket, profile, evaluate, navigate, pressKey, typeText, dragBetween, endSession;
   let launchError;
   function launch(command, args) {
     child = spawn(command, args, { stdio: "ignore" });
@@ -75,7 +75,7 @@ export async function withDesktop(browser, certificate, exercise) {
       const stroke = (value) => [{ type: "keyDown", value }, { type: "keyUp", value }];
       const keys = (actions) => driver(path + "/actions", "POST", { actions: [{ type: "key", id: "keyboard", actions }] });
       pressKey = (key, withOption = false) => {
-        const actions = stroke({ Tab: "\uE004", Enter: "\uE006" }[key]);
+        const actions = stroke({ Tab: "\uE004", Enter: "\uE006" }[key] ?? key);
         const [optionDown, optionUp] = stroke("\uE00A");
         return keys(withOption ? [optionDown, ...actions, optionUp] : actions);
       };
@@ -87,7 +87,7 @@ export async function withDesktop(browser, certificate, exercise) {
       const pin = createHash("sha256").update(der).digest("base64");
       profile = mkdtempSync(join(tmpdir(), "rowframe-edge-"));
       launch(join(app, "Contents/MacOS/Microsoft Edge"), [
-        "--headless=new", "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
+        "--headless=new", "--window-size=1400,1000", "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
         "--disable-background-networking", "--no-first-run", "--no-default-browser-check", "--disable-extensions",
         "--disable-component-update", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
         "--user-data-dir=" + profile, "--ignore-certificate-errors-spki-list=" + pin, "about:blank",
@@ -134,15 +134,30 @@ export async function withDesktop(browser, certificate, exercise) {
         return result.result.value;
       };
       pressKey = async (key) => {
-        const windowsVirtualKeyCode = { Tab: 9, Enter: 13 }[key];
-        const text = key === "Enter" ? "\r" : "";
-        await send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key, code: key, windowsVirtualKeyCode, text });
-        await send("Input.dispatchKeyEvent", { type: "keyUp", key, code: key, windowsVirtualKeyCode });
+        const letter = /^[a-z]$/.test(key) ? key.toUpperCase() : undefined;
+        const code = letter ? "Key" + letter : key;
+        const windowsVirtualKeyCode = letter?.charCodeAt(0) ?? { Tab: 9, Enter: 13 }[key];
+        const text = letter ? key : key === "Enter" ? "\r" : "";
+        await send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key, code, windowsVirtualKeyCode, text });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode });
       };
       typeText = (text) => send("Input.insertText", { text });
+      dragBetween = async (from, to) => {
+        const mouse = (type, point, buttons) => send("Input.dispatchMouseEvent", {
+          ...point, type, buttons, button: buttons || type === "mouseReleased" ? "left" : "none", clickCount: 1,
+        });
+        await mouse("mouseMoved", from, 0);
+        await mouse("mousePressed", from, 1);
+        await mouse("mouseMoved", { x: from.x + (to.x < from.x ? -7 : 7), y: from.y }, 1);
+        for (const step of [0.12, 0.35, 0.6, 0.85, 1, 1]) {
+          await mouse("mouseMoved", { x: Math.round(from.x + (to.x - from.x) * step),
+            y: Math.round(from.y + (to.y - from.y) * step) }, 1);
+        }
+        await mouse("mouseReleased", to, 0);
+      };
     }
     console.log("macOS", execFileSync("sw_vers", ["-productVersion"], { encoding: "utf8" }).trim());
-    await exercise({ evaluate, navigate, pressKey, typeText });
+    await exercise({ evaluate, navigate, pressKey, typeText, dragBetween });
   } finally {
     await endSession?.().catch(() => {});
     socket?.close();

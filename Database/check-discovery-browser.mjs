@@ -45,7 +45,7 @@ async function withLockedLines(exercise) {
   }
 }
 
-await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, typeText }) => {
+await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, typeText, dragBetween }) => {
   const waitFor = (fn, ...args) => until(() => evaluate(fn, ...args), "Waiting for " + fn.toString());
   const visible = (text) => waitFor((text) => document.body?.innerText.includes(text), text);
   const click = (selector) => waitFor((selector) => {
@@ -188,6 +188,62 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
   const addRow = (id) => select("[aria-label='Add row field']", id);
   const addMeasure = (id) => select("[aria-label='Add measure']", id);
   const run = () => click(".run-pivot");
+  const zone = (name) => `[data-placement-zone="${name}"]`;
+  const library = (id) => `[data-library-id="${id}"] > span`;
+  const chip = (name, id) => `${zone(name)} [data-placement-id="${id}"]`;
+  const arrange = (name, id, action) => select(`${chip(name, id)} select`, action);
+  const focusIs = (selector) => waitFor((selector) => document.activeElement.matches(selector), selector);
+  const draft = () => evaluate(() => JSON.parse(sessionStorage.getItem("rowframe:unsaved-report:v1")).draft);
+
+  const focus = (selector) => waitFor((selector) => {
+    const control = document.querySelector(selector);
+    if (!control || control.disabled) return false;
+    control.focus();
+    return document.activeElement === control;
+  }, selector);
+
+  async function activate(selector) {
+    await focus(selector);
+    await pressKey("Enter");
+  }
+
+  async function chooseByKeyboard(selector, key) {
+    await focus(selector);
+    await pressKey(key);
+  }
+
+  async function drag(from, to, before = false) {
+    if (!dragBetween) {
+      // SafariDriver's pointer sequence starts a drag but does not deliver the drop on this fixture.
+      return waitFor((from, to, before) => {
+        const source = document.querySelector(from);
+        const target = document.querySelector(to);
+        if (!source || !target) return false;
+        const { top, height } = target.getBoundingClientRect();
+        const dataTransfer = new DataTransfer();
+        const options = { bubbles: true, cancelable: true, dataTransfer, clientY: top + height * (before ? 0.2 : 0.5) };
+        source.dispatchEvent(new DragEvent("dragstart", options));
+        target.dispatchEvent(new DragEvent("dragover", options));
+        target.dispatchEvent(new DragEvent("drop", options));
+        source.dispatchEvent(new DragEvent("dragend", options));
+        return true;
+      }, from, to, before);
+    }
+    const points = await waitFor((from, to, before) => {
+      const source = document.querySelector(from);
+      const target = document.querySelector(to);
+      if (!source || !target) return false;
+      source.scrollIntoView({ block: "nearest", inline: "nearest" });
+      target.scrollIntoView({ block: "nearest", inline: "nearest" });
+      const point = (element, height) => {
+        const box = element.getBoundingClientRect();
+        return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height * height) };
+      };
+      return [point(source, 0.5), point(target, before ? 0.2 : 0.5)];
+    }, from, to, before);
+    await dragBetween(...points);
+  }
+
   const legacySQL = "SELECT region_id, channel_id, SUM(line_amount), COUNT(*) FROM rowframe_fixture.approved_order_lines " +
     "GROUP BY region_id, channel_id";
   const inspectionSQL = "SELECT inspection_id, SUM(reading), COUNT(*) FROM rowframe_catalog.inspections " +
@@ -212,11 +268,51 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
 
     await signIn("fixture-analyst", workspace);
     await button("Order lines");
-    await addRow("region");
-    await select("[aria-label='Add column field']", "channel");
-    await addMeasure("sum-line-amount");
+    const searchFields = "[aria-labelledby='field-library-heading'] input";
+    await focus(searchFields);
+    await typeText("region");
+    await waitFor(() => document.querySelector('[data-library-id="region"]') &&
+      document.querySelector('[data-library-id="distinct-count-region"]') && !document.querySelector('[data-library-id="channel"]'));
+    await chooseByKeyboard("[aria-label='Place Region']", "r");
+    await focusIs(`${chip("rows", "region")} select`);
+    await fill("Search fields and measures", "");
+    await addRow("channel");
+    await chooseByKeyboard(`${chip("rows", "channel")} select`, "m");
+    assert.deepEqual((await draft()).rows, ["channel", "region"]);
+    await arrange("rows", "channel", "columns");
+    await focusIs(`${chip("columns", "channel")} select`);
     await addMeasure("row-count");
+    await addMeasure("sum-line-amount");
+    await chooseByKeyboard(`${chip("measures", "sum-line-amount")} select`, "m");
+    const keyboardDraft = await draft();
+    assert.deepEqual([keyboardDraft.rows, keyboardDraft.columns, keyboardDraft.measures],
+      [["region"], ["channel"], ["sum-line-amount", "row-count"]]);
+    await drag(library("line-amount"), zone("rows"));
+    await visible("Line amount can’t be placed in Rows.");
+    assert.deepEqual(await draft(), keyboardDraft);
+    await activate('[aria-label="Remove Region from Rows"]');
+    await activate('[aria-label="Remove Channel from Columns"]');
+    await activate('[aria-label="Remove Sum of line amount from Values"]');
+    await activate('[aria-label="Remove Row count from Values"]');
+    await drag(library("channel"), zone("rows"));
+    await drag(library("region"), chip("rows", "channel"), true);
+    assert.deepEqual((await draft()).rows, ["region", "channel"]);
+    await drag(`${chip("rows", "channel")} > span`, zone("columns"));
+    await drag(library("row-count"), zone("measures"));
+    await drag(library("sum-line-amount"), `${zone("measures")} [data-placement-add]`);
+    await drag(`${chip("measures", "sum-line-amount")} > span`, chip("measures", "row-count"), true);
+    assert.deepEqual(await draft(), keyboardDraft);
     await displayIDs();
+    await run();
+    await compareGrid(legacySQL, 2, true);
+    const swap = ".field-arrangement > div > .report-actions button";
+    await activate(swap);
+    await focusIs(swap);
+    await run();
+    await compareGrid("SELECT channel_id, region_id, SUM(line_amount), COUNT(*) FROM rowframe_fixture.approved_order_lines " +
+      "GROUP BY channel_id, region_id", 2, true);
+    await activate(swap);
+    assert.deepEqual([(await draft()).rows, (await draft()).columns], [["region"], ["channel"]]);
     await run();
     await compareGrid(legacySQL, 2, true);
     await save(reportName("order lines"));
@@ -237,7 +333,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await button("Refresh saved report");
     await compareGrid(legacySQL, 2, true);
     await button("Sign out");
-    console.log("Verified the legacy grid, restricted role, save, live refresh, and cancellation.");
+    console.log("Verified ordered keyboard and drag placements, rejected moves, focus, the SQL transpose, and the legacy report workflow.");
 
     sql(`CREATE SCHEMA ${pagingSchema}`);
     pagingCreated = true;
@@ -285,8 +381,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await choose("Choose fields to estimate", field("reference"));
     await button("Estimate fields");
     await visible("Sampled 3 of up to");
-    await open("Filters");
-    await choose("Add filter field", field("reference"));
+    await drag(library(field("reference")), zone("filters"));
     await fill("Search members by ID or label", "West");
     await waitFor(() => {
       const label = [...document.querySelectorAll(".member-choices label")].find((item) => item.textContent === "West");
@@ -296,6 +391,14 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
       return true;
     });
     await button("Apply filter");
+    const filtered = await draft();
+    await drag(`${chip("filters", field("reference"))} > span`, zone("columns"));
+    assert.deepEqual((await draft()).filters, filtered.filters);
+    await activate(swap);
+    assert.deepEqual((await draft()).filters, filtered.filters);
+    await activate('[aria-label="Remove reference from Rows"]');
+    await activate(swap);
+    assert.deepEqual(await draft(), filtered);
     await run();
     await compareGrid(inspectionSQL, 2, false);
     await fill("Report name", reportName("unsaved draft"));
@@ -320,7 +423,6 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
       await reopen(reportName("discovered inspections"));
       await waitFor((id) => [...(document.querySelector("[aria-label='Add row field']")?.options ?? [])]
         .some(({ value }) => value === id), field("rf25_browser_group"));
-      await open("Filters (1)");
       await visible("reference · West");
       await button("Refresh saved report");
       await compareGrid(inspectionSQL, 2, false);
