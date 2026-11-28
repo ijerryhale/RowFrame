@@ -29,7 +29,7 @@ export interface LevelLayout {
   subtotal: boolean;
 }
 
-export interface AxisLayout {
+interface AxisLayout {
   levels: ReadonlyMap<string, LevelLayout>;
   collapsed: ReadonlySet<string>;
   showTotal: boolean;

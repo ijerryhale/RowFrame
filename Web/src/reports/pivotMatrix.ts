@@ -11,7 +11,7 @@ export interface Position {
   column: number;
 }
 
-export interface CellRange {
+interface CellRange {
   top: number;
   bottom: number;
   left: number;

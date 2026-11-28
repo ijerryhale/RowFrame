@@ -157,6 +157,7 @@ function Results({ state, fields, draft, measureLabels, measureRollups, disabled
   return <>
     {state.status === "idle" && <p className="status">Run the report to see results.</p>}
     {state.status === "queued" && <p className="status" role="status">Refresh queued.</p>}
+    {state.status === "checking" && <p className="status" role="status">Checking access to the previous result…</p>}
     {state.status === "loading" && <p className="status" role="status">
       {state.operation === "refresh" ? "Refreshing saved report…" : "Running pivot…"}
     </p>}
@@ -401,6 +402,7 @@ function OpenReports({ reports, datasets, activeInstance, queued, disabled, onOp
         const cancelLabel = waiting || (grid.status === "loading" && grid.operation === "refresh") ? "Cancel refresh" : "Cancel run";
         let status;
         if (waiting) status = "Queued";
+        else if (grid.status === "checking") status = "Checking access";
         else if (grid.status === "loading") status = grid.operation === "refresh" ? "Refreshing" : "Running";
         else if (grid.status === "ready") status = "Succeeded";
         else if (grid.status === "cancelled") status = "Cancelled";
@@ -462,6 +464,8 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
       opener?.focus();
       if (!opener || document.activeElement !== opener) searchInput.current?.focus();
     } else if (!browsing && (before.browsing || activeInstance !== before.activeInstance)) {
+      const report = currentReports.current.find(({ editor }) => editor.instance === activeInstance);
+      report?.runner.recheckAccess(report.editor.savedId);
       reportHeading.current?.focus();
     }
   }, [browsing, activeInstance]);
@@ -517,7 +521,6 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
 
     async function restorePending(available: DatasetSummary[]) {
       if (!pending) return;
-      const availableReports = pending.drafts.some(({ savedId }) => savedId) ? await reports.catch(() => []) : [];
       const datasets = new Map<string, Dataset>();
       const restored: OpenReport[] = [];
       let restoredActive: number | undefined;
@@ -533,13 +536,19 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
           if (!canRestoreDraft(draft.draft, dataset)) continue;
 
           const { savedId, savedUpdatedAt } = draft;
-          const canUpdate = !!savedId && !!savedUpdatedAt &&
-            availableReports.some(({ id, datasetId }) => id === savedId && datasetId === dataset.id);
-          const savedReport = canUpdate ? await api.readReport(savedId, signal) : undefined;
+          let savedReport: SavedReport | undefined;
+          if (savedId && savedUpdatedAt) {
+            try {
+              savedReport = await api.readReport(savedId, signal);
+            } catch (error) {
+              if (!(error instanceof ReportAccessError) || error.code !== "report_not_found") throw error;
+            }
+          }
           if (signal.aborted) return;
+          const canUpdate = savedReport?.definition.pivot.datasetId === datasetId;
           const report = createOpenReport({
             ...draft, dirty: true, savedId: canUpdate ? savedId : undefined,
-            savedUpdatedAt: canUpdate ? savedUpdatedAt : undefined, repairIssues: savedReport?.repairIssues,
+            savedUpdatedAt: canUpdate ? savedUpdatedAt : undefined, repairIssues: canUpdate ? savedReport?.repairIssues : undefined,
           }, dataset);
           if (index === pending.active) restoredActive = report.editor.instance;
           if (savedId && !canUpdate) restoredAsNew = true;
@@ -692,11 +701,7 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
   function cancelReport(instance: number) {
     const report = currentReports.current.find(({ editor }) => editor.instance === instance);
     if (!report) return;
-    if (queue.cancel(instance)) {
-      updateReport(instance, (report) => ({ ...report, grid: { status: "cancelled", snapshot: report.grid.snapshot } }));
-    } else {
-      report.runner.cancel();
-    }
+    if (queue.cancel(instance) || report.grid.status === "loading") report.runner.cancel(report.editor.savedId);
   }
 
   async function refreshOpenReport(instance: number) {
@@ -810,7 +815,13 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
       }
       setAction(undefined);
     } catch (error) {
-      if (!api.signal.aborted) setAction({ kind, error: error instanceof Error ? error.message : "Could not change the report." });
+      if (api.signal.aborted) return;
+      if (error instanceof ReportAccessError) {
+        setAction(undefined);
+        reportUnavailable(current.id, error);
+      } else {
+        setAction({ kind, error: error instanceof Error ? error.message : "Could not change the report." });
+      }
     }
   }
 

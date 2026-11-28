@@ -53,7 +53,7 @@ For an existing self-signed certificate trusted by macOS, omit the export.
 Open [https://127.0.0.1:8443](https://127.0.0.1:8443) and choose **Fixture
 workspace — Development**, then **Sign in**. Choose **Fixture analyst** at
 the provider. After consent, choose **Order lines** in the workspace's
-dataset selector. Use **Fixture verification workspace — Test** to verify
+dataset browser. Use **Fixture verification workspace — Test** to verify
 sign-in against a second issuer. **Fixture analyst** can use the same
 synthetic dataset there with a separate set of saved reports.
 
@@ -496,9 +496,12 @@ browser measurements and reproduction steps.
 
 To run a pivot directly through the API, use the current session's CSRF token with
 `POST /api/v1/pivots`. Poll its ID with `GET /api/v1/pivots/{queryId}` or send
-`DELETE` with the session's CSRF token to cancel. A new pivot supersedes any
-queued or running pivot in that session. Lookup and cancellation use the
-session that started the query and its current effective permissions.
+`DELETE` with the session's CSRF token to cancel. Use the same optional
+`X-RowFrame-Report-Scope` UUID on Run and Refresh for one open report.
+A new scoped query supersedes queued or running work in that report scope
+and session. Unscoped requests supersede other unscoped work in the session.
+Lookup and cancellation use the session that started the query and its
+current effective permissions.
 
 The service accepts up to eight concurrent database reads, 500 result groups,
 100 paths per axis, and 10,000 logical measure cells per pivot, including
@@ -559,6 +562,10 @@ Reload the page, then open that report from **Saved reports**. The builder
 restores the ordered fields and measures, typed filters and inputs, per-level
 sorting and subtotals, total visibility, and display options.
 **Refresh saved report** runs the saved definition against current data.
+**Open reports** keeps each draft and result separate. **Refresh All** runs up
+to two eligible saved reports at a time and skips reports with unsaved changes.
+When you return to an open report, RowFrame checks access before showing its
+previous result. Run or refresh again if the previous result has expired.
 Use **Report definition** to see the source, ordered placements, selections,
 sort settings, and display options using current catalog labels.
 

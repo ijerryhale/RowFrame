@@ -194,6 +194,7 @@ export type PivotFailure = {
 
 export type PivotGridState = ({ status: "idle" }
   | { status: "queued" }
+  | { status: "checking" }
   | { status: "loading"; operation: PivotOperation }
   | { status: "cancelled" }
   | PivotFailure) & { snapshot?: PivotSnapshot }

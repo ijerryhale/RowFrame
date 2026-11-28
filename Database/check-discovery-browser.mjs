@@ -995,6 +995,39 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await finishSignIn("fixture-analyst", true);
     assert.deepEqual(await draft(), unsaved);
     assert.equal(await evaluate(() => !!document.querySelector(".pivot-results time, .pivot-results table")), false);
+
+    const savedLink = () => evaluate(() => {
+      const saved = JSON.parse(sessionStorage.getItem("rowframe:unsaved-report:v1"));
+      return saved?.drafts?.[saved.active]?.savedId;
+    });
+    const originalLink = await savedLink();
+    assert.match(originalLink, /^[a-f0-9-]{36}$/);
+    await evaluate(() => {
+      const original = window.fetch;
+      window.fetch = (request, ...args) => {
+        if (request instanceof Request && request.method === "GET" && new URL(request.url).pathname === "/api/v1/reports") {
+          return Promise.resolve(new Response(JSON.stringify({ code: "report_store_unavailable", message: "Fixture list unavailable." }), {
+            status: 503, headers: { "Content-Type": "application/json" },
+          }));
+        }
+        return original(request, ...args);
+      };
+      const entry = new URL(document.querySelector('script[type="module"][src]').src);
+      entry.searchParams.set("fixture", "unavailable-report-list");
+      const root = document.createElement("div");
+      root.id = "root";
+      document.getElementById("root").replaceWith(root);
+      const script = document.createElement("script");
+      script.type = "module";
+      script.src = entry;
+      document.body.append(script);
+    });
+    await visible("Unsaved draft restored.");
+    await waitFor(() => document.querySelector(".dataset-browser .report-error")?.textContent.includes("Fixture list unavailable."));
+    assert.equal(await savedLink(), originalLink);
+    assert.deepEqual(await draft(), unsaved);
+    await navigate(app + "/");
+    await visible("Unsaved draft restored.");
     await activate(swap);
     await save(reportName("order lines"));
 
@@ -1269,7 +1302,38 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
       await select(".report-pickers label select", repairId);
       await visible("The source is no longer available.");
       assert.equal(await evaluate(() => !!document.querySelector(".report-definition, .report-repair, .pivot-results table")), false);
-      console.log("Verified interactive same-ID repair, readable definitions, and cleared report content after source revocation.");
+
+      const grant = () => {
+        sql("GRANT SELECT ON rowframe_catalog.inspections TO 'rowframe_query'@'127.0.0.1'");
+        inspectionGranted = true;
+      };
+      const revoke = () => {
+        sql("REVOKE SELECT ON rowframe_catalog.inspections FROM 'rowframe_query'@'127.0.0.1'");
+        inspectionGranted = false;
+      };
+      const refreshInspections = async () => {
+        await button("Refresh saved report");
+        await compareGrid("SELECT inspection_id, COUNT(*) FROM rowframe_catalog.inspections GROUP BY inspection_id", 1, false);
+      };
+      grant();
+      await reopen(repairName);
+      await refreshInspections();
+      await button("Browse datasets");
+      revoke();
+      await button("Resume report");
+      await visible("The previous result could not be verified.");
+      assert.equal(await evaluate(() => !!document.querySelector(".pivot-results time, .pivot-results table")), false);
+
+      grant();
+      await refreshInspections();
+      revoke();
+      await button("Rename report");
+      await fill("New report name", reportName("denied rename"));
+      await click(".report-action-dialog[open] button[type=submit]");
+      await visible("The source is no longer available.");
+      assert.equal(await evaluate(() => !!document.querySelector(".report-editor, .report-action-dialog[open]")), false);
+      assert.equal(sql(`SELECT name FROM rowframe_reports.saved_reports WHERE id = '${repairId}'`), repairName);
+      console.log("Verified same-ID repair and cleared content after source revocation on refresh, resume, and rename.");
     } finally {
       if (!inspectionGranted) sql("GRANT SELECT ON rowframe_catalog.inspections TO 'rowframe_query'@'127.0.0.1'");
       if (altered) sql("ALTER TABLE rowframe_catalog.inspections DROP COLUMN rf25_browser_group");

@@ -258,6 +258,56 @@ test("changing reports aborts pending result verification even if the response s
   assert.deepEqual(states.at(-1), { status: "idle" });
 });
 
+test("reopening a report hides its cached result until the query and report are authorized", async () => {
+  const proof = Promise.withResolvers();
+  let checks = 0;
+  const { runner, states } = setup({
+    confirmReport: (id) => {
+      assert.equal(id, savedReport.id);
+      return ++checks === 1 ? proof.promise : Promise.reject(new Error("Report access changed"));
+    },
+  });
+  runner.run(definition);
+  await setImmediate();
+  const previous = states.at(-1).snapshot;
+  runner.recheckAccess(savedReport.id);
+  assert.deepEqual(states.at(-1), { status: "checking" });
+  proof.resolve();
+  await setImmediate();
+  assert.equal(states.at(-1).snapshot, previous);
+
+  runner.recheckAccess(savedReport.id);
+  await setImmediate();
+  assert.equal(states.at(-1).kind, "access");
+  assert.equal(states.at(-1).snapshot, undefined);
+  runner.run(definition);
+  assert.equal(states.at(-1).snapshot, undefined);
+});
+
+test("canceling a queued refresh replaces an in-flight access check without reviving the old status", async () => {
+  const oldProof = Promise.withResolvers();
+  let oldSignal;
+  let checks = 0;
+  const { runner, states, cancellations } = setup({
+    confirmReport: (_id, signal) => {
+      if (++checks !== 1) return Promise.resolve();
+      oldSignal = signal;
+      return oldProof.promise;
+    },
+  });
+  runner.run(definition);
+  await setImmediate();
+  const previous = states.at(-1).snapshot;
+  runner.recheckAccess(savedReport.id);
+  runner.cancel(savedReport.id);
+  assert.ok(oldSignal.aborted);
+  assert.deepEqual(cancellations, []);
+  oldProof.resolve();
+  await setImmediate();
+  assert.equal(states.at(-1).status, "cancelled");
+  assert.equal(states.at(-1).snapshot, previous);
+});
+
 test("freshness follows the query definition, including axis order and exact filter values", () => {
   const filter = { value: { value: "9007199254740993", type: "integer" }, operator: "equals", fieldId: "event-id" };
   const pivot = { ...definition, filters: [filter], rows: ["region", "event-type"] };

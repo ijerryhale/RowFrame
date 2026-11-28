@@ -83,23 +83,25 @@ function failure(run: Run, error: unknown): PivotFailure {
 
 export function createPivotRunner(api: PivotTransport, publish: (state: PivotGridState) => void) {
   let active: Run | undefined;
+  let grid: PivotGridState = { status: "idle" };
   let generation = 0;
   let starts = Promise.resolve();
   let lastSuccess: PivotSnapshot | undefined;
   let confirmed = false;
   let verification: AbortController | undefined;
 
-  async function settle(outcome: Outcome, reportId?: string) {
-    const snapshot = lastSuccess;
+  function update(state: PivotGridState) {
+    grid = state;
+    publish(state);
+  }
+
+  function stopVerification() {
     verification?.abort();
     verification = undefined;
-    confirmed = false;
-    publish(outcome);
+  }
 
-    if (outcome.status === "error" && outcome.kind === "access") {
-      lastSuccess = undefined;
-      return;
-    }
+  async function verifyPrevious(state: PivotGridState, reportId?: string, unavailable?: PivotFailure) {
+    const snapshot = lastSuccess;
     if (!snapshot) return;
 
     // Job reads recheck the dataset, connection and row permissions used by that result.
@@ -113,17 +115,28 @@ export function createPivotRunner(api: PivotTransport, publish: (state: PivotGri
       if (controller.signal.aborted) return;
       if (previous.status === "completed") {
         confirmed = true;
-        publish({ ...outcome, snapshot });
+        update({ ...state, snapshot });
       }
     } catch {
       // An unavailable proof keeps the result hidden.
     } finally {
       if (!controller.signal.aborted) {
         verification = undefined;
-        if (!confirmed) lastSuccess = undefined;
         controller.abort();
+        if (!confirmed) {
+          lastSuccess = undefined;
+          if (unavailable) update(unavailable);
+        }
       }
     }
+  }
+
+  function settle(outcome: Outcome, reportId?: string) {
+    stopVerification();
+    confirmed = false;
+    if (outcome.status === "error" && outcome.kind === "access") lastSuccess = undefined;
+    update(outcome);
+    void verifyPrevious(outcome, reportId);
   }
 
   function cancelQuery(queryId: string, run: Run) {
@@ -131,14 +144,13 @@ export function createPivotRunner(api: PivotTransport, publish: (state: PivotGri
       if (generation !== run.cancelledAt) return;
       const failed = failure(run, error);
       const message = `Could not confirm cancellation. ${failed.message}`;
-      void settle({ ...failed, message }, run.reportId);
+      settle({ ...failed, message }, run.reportId);
     });
   }
 
   function discard(explicit = false) {
     generation += 1;
-    verification?.abort();
-    verification = undefined;
+    stopVerification();
     const run = active;
     active = undefined;
     if (!run) return;
@@ -165,18 +177,19 @@ export function createPivotRunner(api: PivotTransport, publish: (state: PivotGri
         switch (query.status) {
           case "completed":
             active = undefined;
+            stopVerification();
             lastSuccess = { queryId, definition, result: query.result, completedAt: new Date().toISOString() };
             confirmed = true;
             if (report) run.onReport?.(report);
-            publish({ status: "ready", snapshot: lastSuccess });
+            update({ status: "ready", snapshot: lastSuccess });
             return;
           case "cancelled":
             active = undefined;
-            void settle({ status: "cancelled" }, run.reportId);
+            settle({ status: "cancelled" }, run.reportId);
             return;
           case "failed":
             active = undefined;
-            void settle({
+            settle({
               status: "error", operation: run.operation, kind: failureKind(query.error.code),
               message: query.error.message, details: query.error.details, definition,
             }, run.reportId);
@@ -187,7 +200,7 @@ export function createPivotRunner(api: PivotTransport, publish: (state: PivotGri
     } catch (error) {
       if (active !== run) return;
       discard();
-      void settle(failure(run, error), run.reportId);
+      settle(failure(run, error), run.reportId);
     }
   }
 
@@ -195,7 +208,7 @@ export function createPivotRunner(api: PivotTransport, publish: (state: PivotGri
     discard();
     const run: Run = { ...attempt, poll: new AbortController() };
     active = run;
-    publish({ status: "loading", operation: run.operation, snapshot: confirmed ? lastSuccess : undefined });
+    update({ status: "loading", operation: run.operation, snapshot: confirmed ? lastSuccess : undefined });
 
     // The service supersedes jobs in this scope in POST arrival order. Wait for the
     // previous receipt and keep it available to cancel by ID if needed.
@@ -217,20 +230,36 @@ export function createPivotRunner(api: PivotTransport, publish: (state: PivotGri
         return { queryId, definition: report.definition.pivot, report };
       });
     },
-    cancel() {
-      if (!active) return;
-      const { reportId } = active;
+    cancel(reportId?: string) {
+      const savedId = active?.reportId ?? reportId;
       discard(true);
-      void settle({ status: "cancelled" }, reportId);
+      settle({ status: "cancelled" }, savedId);
+    },
+    recheckAccess(reportId?: string) {
+      const cached = grid;
+      if (!cached.snapshot) return;
+      stopVerification();
+      confirmed = false;
+      if (cached.status === "ready") {
+        update({ status: "checking" });
+        void verifyPrevious(cached, reportId, {
+          status: "error", operation: reportId ? "refresh" : "run", kind: "access",
+          message: "The previous result could not be verified. Run the report again.",
+        });
+      } else {
+        update({ ...cached, snapshot: undefined });
+        void verifyPrevious(cached, reportId);
+      }
     },
     clear() {
       discard();
       lastSuccess = undefined;
       confirmed = false;
-      publish({ status: "idle" });
+      update({ status: "idle" });
     },
     dispose() {
       discard();
+      grid = { status: "idle" };
       lastSuccess = undefined;
       confirmed = false;
     },

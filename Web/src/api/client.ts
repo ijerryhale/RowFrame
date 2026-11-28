@@ -2,7 +2,7 @@ import createClient from "openapi-fetch";
 import { PivotRequestError, type PivotTransport } from "../reports/pivotRun";
 import type { components, paths } from "./v1.generated";
 
-export const api = createClient<paths>({ mode: "same-origin" });
+const api = createClient<paths>({ mode: "same-origin" });
 export const healthPath = "/api/v1/health";
 export type Session = components["schemas"]["SessionStatus"];
 export type WorkspaceSummary = components["schemas"]["WorkspaceSummary"];
@@ -10,7 +10,7 @@ export type Dataset = components["schemas"]["Dataset"];
 export type DatasetSummary = components["schemas"]["DatasetSummary"];
 export type SavedReport = components["schemas"]["SavedReport"];
 export type ReportSummary = components["schemas"]["ReportList"]["reports"][number];
-export type SaveReportRequest = components["schemas"]["SaveReportRequest"];
+type SaveReportRequest = components["schemas"]["SaveReportRequest"];
 export type ReportRevision = Pick<SavedReport, "id" | "updatedAt">;
 export type ConnectionProfile = components["schemas"]["MySQLConnectionProfile"];
 export type ConnectionSettings = components["schemas"]["ConnectionSettings"];
@@ -51,13 +51,24 @@ export async function listWorkspaces(signal: AbortSignal): Promise<WorkspaceSumm
 
 export type WorkspaceApi = ReturnType<typeof createWorkspaceApi>;
 
-export class ReportAccessError extends Error {}
+export class ReportAccessError extends Error {
+  readonly code: string;
 
-function reportAccessLost(code?: string) {
-  return code !== undefined && [
-    "report_forbidden", "report_not_found", "dataset_forbidden", "dataset_not_found",
-    "dataset_source_unavailable", "dataset_definition_changed",
-  ].includes(code);
+  constructor(message: string, code: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+function reportRequestError(error: components["schemas"]["ApiError"] | undefined, fallback: string, checkingSavedDefinition = false) {
+  if (!error) return new PivotRequestError(fallback);
+  const { code, message, details } = error;
+  if (["report_forbidden", "report_not_found", "dataset_forbidden", "dataset_not_found",
+    "dataset_source_unavailable", "dataset_definition_changed"].includes(code) ||
+    (checkingSavedDefinition && (code === "filter_forbidden" || code === "input_forbidden"))) {
+    return new ReportAccessError(message, code);
+  }
+  return new PivotRequestError(message, details, code);
 }
 
 export function createWorkspaceApi(
@@ -100,11 +111,7 @@ export function createWorkspaceApi(
       params: { path: { datasetId } },
       signal,
     });
-    if (!data) {
-      const message = error?.message ?? "Could not read the dataset.";
-      if (reportAccessLost(error?.code)) throw new ReportAccessError(message);
-      throw new Error(message);
-    }
+    if (!data) throw reportRequestError(error, "Could not read the dataset.");
     return data;
   }
 
@@ -189,11 +196,7 @@ export function createWorkspaceApi(
       cache: "no-store",
       signal,
     });
-    if (!data) {
-      const message = error?.message ?? "Could not open the report.";
-      if (reportAccessLost(error?.code)) throw new ReportAccessError(message);
-      throw new Error(message);
-    }
+    if (!data) throw reportRequestError(error, "Could not open the report.", true);
     return data;
   }
 
@@ -205,29 +208,25 @@ export function createWorkspaceApi(
     const { data, error } = current
       ? await api.PUT("/api/v1/reports/{reportId}", { params: reportTarget(current), body })
       : await api.POST("/api/v1/reports", { params: { header }, body });
-    if (!data) {
-      const message = error?.message ?? "Could not save the report.";
-      if (reportAccessLost(error?.code)) throw new ReportAccessError(message);
-      throw new PivotRequestError(message, error?.details);
-    }
+    if (!data) throw reportRequestError(error, "Could not save the report.");
     return data;
   }
 
   async function renameReport(current: ReportRevision, name: string): Promise<SavedReport> {
     const { data, error } = await api.PATCH("/api/v1/reports/{reportId}", { params: reportTarget(current), body: { name } });
-    if (!data) throw new Error(error?.message ?? "Could not rename the report.");
+    if (!data) throw reportRequestError(error, "Could not rename the report.", true);
     return data;
   }
 
   async function duplicateReport(current: ReportRevision, name: string): Promise<SavedReport> {
     const { data, error } = await api.POST("/api/v1/reports/{reportId}/duplicate", { params: reportTarget(current), body: { name } });
-    if (!data) throw new Error(error?.message ?? "Could not duplicate the report.");
+    if (!data) throw reportRequestError(error, "Could not duplicate the report.", true);
     return data;
   }
 
   async function deleteReport(current: ReportRevision): Promise<void> {
     const { response, error } = await api.DELETE("/api/v1/reports/{reportId}", { params: reportTarget(current) });
-    if (!response.ok) throw new Error(error?.message ?? "Could not delete the report.");
+    if (!response.ok) throw reportRequestError(error, "Could not delete the report.", true);
   }
 
   function connectionSetup(workspaceId: string) {
