@@ -34,7 +34,7 @@ async function loopbackPort() {
 export async function withDesktop(browser, certificate, exercise) {
   assert.equal(process.platform, "darwin", "The automated desktop fixture uses macOS.");
   assert.ok(["safari", "edge"].includes(browser), "Choose safari or edge.");
-  let child, socket, profile, evaluate, navigate, pressKey, typeText, clickAt, dragBetween, endSession;
+  let child, socket, profile, evaluate, navigate, pressKey, typeText, clickAt, dragBetween, focusedAccessibility, endSession;
   let launchError;
   function launch(command, args) {
     child = spawn(command, args, { stdio: "ignore" });
@@ -72,12 +72,23 @@ export async function withDesktop(browser, certificate, exercise) {
       evaluate = (fn, ...args) => driver(path + "/execute/sync", "POST", {
         script: "return (" + fn.toString() + ").apply(null, arguments)", args,
       });
+      focusedAccessibility = async () => {
+        const active = await driver(path + "/element/active");
+        const element = path + "/element/" + active["element-6066-11e4-a52e-4f735466cecf"];
+        return { name: await driver(element + "/computedlabel"), role: await driver(element + "/computedrole") };
+      };
       const stroke = (value) => [{ type: "keyDown", value }, { type: "keyUp", value }];
       const keys = (actions) => driver(path + "/actions", "POST", { actions: [{ type: "key", id: "keyboard", actions }] });
-      pressKey = (key, withOption = false) => {
-        const actions = stroke({ Tab: "\uE004", Enter: "\uE006" }[key] ?? key);
-        const [optionDown, optionUp] = stroke("\uE00A");
-        return keys(withOption ? [optionDown, ...actions, optionUp] : actions);
+      pressKey = (key, modifiers = {}) => {
+        const actions = stroke({
+          Tab: "\uE004", Enter: "\uE006", PageUp: "\uE00E", PageDown: "\uE00F", End: "\uE010", Home: "\uE011",
+          ArrowLeft: "\uE012", ArrowUp: "\uE013", ArrowRight: "\uE014", ArrowDown: "\uE015",
+        }[key] ?? key);
+        const held = [modifiers === true && "\uE00A", modifiers.shift && "\uE008", modifiers.control && "\uE009"].filter(Boolean);
+        return keys([
+          ...held.map((value) => ({ type: "keyDown", value })), ...actions,
+          ...held.reverse().map((value) => ({ type: "keyUp", value })),
+        ]);
       };
       typeText = (text) => keys([...text].flatMap(stroke));
       clickAt = (point) => driver(path + "/actions", "POST", { actions: [{ type: "pointer", id: "mouse",
@@ -137,13 +148,23 @@ export async function withDesktop(browser, certificate, exercise) {
         if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
         return result.result.value;
       };
-      pressKey = async (key) => {
+      focusedAccessibility = async () => {
+        const { result } = await send("Runtime.evaluate", { expression: "document.activeElement" });
+        const { nodes: [node] } = await send("Accessibility.getPartialAXTree", { objectId: result.objectId, fetchRelatives: false });
+        await send("Runtime.releaseObject", { objectId: result.objectId });
+        return { name: node.name?.value, role: node.role?.value };
+      };
+      pressKey = async (key, { control, shift } = {}) => {
         const letter = /^[a-z]$/.test(key) ? key.toUpperCase() : undefined;
         const code = letter ? "Key" + letter : key === " " ? "Space" : key;
-        const windowsVirtualKeyCode = letter?.charCodeAt(0) ?? { Tab: 9, Enter: 13, " ": 32 }[key];
+        const windowsVirtualKeyCode = letter?.charCodeAt(0) ?? {
+          Tab: 9, Enter: 13, " ": 32, PageUp: 33, PageDown: 34, End: 35, Home: 36,
+          ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+        }[key];
+        const modifiers = (control ? 2 : 0) | (shift ? 8 : 0);
         const text = letter || key === " " ? key : key === "Enter" ? "\r" : "";
-        await send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key, code, windowsVirtualKeyCode, text });
-        await send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode });
+        await send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key, code, windowsVirtualKeyCode, text, modifiers });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode, modifiers });
       };
       typeText = (text) => send("Input.insertText", { text });
       const mouse = (type, point, buttons) => send("Input.dispatchMouseEvent", {
@@ -166,7 +187,7 @@ export async function withDesktop(browser, certificate, exercise) {
       };
     }
     console.log("macOS", execFileSync("sw_vers", ["-productVersion"], { encoding: "utf8" }).trim());
-    await exercise({ evaluate, navigate, pressKey, typeText, clickAt, dragBetween });
+    await exercise({ evaluate, navigate, pressKey, typeText, clickAt, dragBetween, focusedAccessibility });
   } finally {
     await endSession?.().catch(() => {});
     socket?.close();

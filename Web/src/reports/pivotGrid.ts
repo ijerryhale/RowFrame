@@ -20,6 +20,7 @@ interface AxisTree {
   depth: number;
   detail: readonly AxisPath[];
   ambiguousLabels: ReadonlySet<string>;
+  parents: ReadonlyMap<string, string>;
 }
 
 export interface LevelLayout {
@@ -67,6 +68,7 @@ function buildAxis(
   const keys = new Map(paths?.map(({ members, key }) => [identity(members), key]));
   const root: AxisPath = { key: keys.get("[]") ?? "[]", level: 0, members: [], children: [] };
   const prefixes = new Map([["[]", root]]);
+  const parents = new Map<string, string>();
   const firstLabelIDs = new Map<string, string | null>();
   const ambiguousLabels = new Set<string>();
 
@@ -79,6 +81,7 @@ function buildAxis(
       if (!path) {
         path = { key: keys.get(id) ?? id, level: index + 1, members: prefix, children: [] };
         prefixes.set(id, path);
+        parents.set(path.key, parent.key);
         parent.children.push(path);
         const label = labelKey(member);
         if (!firstLabelIDs.has(label)) firstLabelIDs.set(label, member.memberId);
@@ -88,7 +91,7 @@ function buildAxis(
     }
     return parent;
   });
-  return { root, depth, detail, ambiguousLabels };
+  return { root, depth, detail, ambiguousLabels, parents };
 }
 
 export function buildPivotGrid(
@@ -226,12 +229,4 @@ export function visibleAxis(grid: PivotGrid, axis: Axis, layout: GridLayout, exc
     paths.push({ path: root, ancestors: [], kind: "total" });
   }
   return paths;
-}
-
-export function visibleIntersection(grid: PivotGrid, layout: GridLayout, row: VisiblePath, column: VisiblePath) {
-  if (row.kind === "group") return false;
-  if (row.path.level === 0 && column.path.level === 0) return layout.showGrandTotal || (grid.rows.depth === 0 && grid.columns.depth === 0);
-  if (row.kind === "total") return layout.rows.showTotal;
-  if (column.kind === "total") return layout.columns.showTotal;
-  return true;
 }

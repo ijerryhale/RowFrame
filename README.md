@@ -483,6 +483,17 @@ measures and whether to show member labels, IDs, or both. **Exclude zeros**
 hides detail paths whose present cells are all numeric zero. Paths with NULL
 measures stay visible, and subtotals and totals still cover the filtered data.
 
+Focus a value cell and use the arrow keys to move. Hold Shift while moving
+or clicking another cell to select a range. Home and End move to the edges
+of the row. Add Ctrl or Command to reach the edges of the grid. Use
+**Copy selection** or the system copy shortcut to copy tab-separated values.
+Copy includes selected cells outside the viewport and preserves their exact
+numeric strings.
+
+Results above 1,400 visible grid cells use row and column virtualization.
+See the [RF32 verification record](docs/rf32-verification.md) for the
+browser measurements and reproduction steps.
+
 To run a pivot directly through the API, use the current session's CSRF token with
 `POST /api/v1/pivots`. Poll its ID with `GET /api/v1/pivots/{queryId}` or send
 `DELETE` with the session's CSRF token to cancel. A new pivot supersedes any

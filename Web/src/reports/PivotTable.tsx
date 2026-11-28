@@ -1,11 +1,17 @@
-import { Fragment, useId, useLayoutEffect, useMemo, useRef, type CSSProperties } from "react";
+import { Fragment, useId, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import { formatMeasureValue } from "./measureDisplay";
 import {
-  buildPivotGrid, defaultLevel, memberDisplay, sortableMeasures, visibleAxis, visibleIntersection,
+  buildPivotGrid, defaultLevel, memberDisplay, sortableMeasures, visibleAxis,
   type Axis, type AxisPath, type GridLayout, type LevelLayout, type PivotGrid, type PivotResult, type Rollups,
   type VisiblePath,
 } from "./pivotGrid";
 import type { ReportDraft } from "./state";
+import { buildPivotMatrix } from "./pivotMatrix";
+import { frozenHeadOverhang, usePivotNavigation } from "./usePivotNavigation";
+import { VirtualPivotGrid } from "./VirtualPivotGrid";
+
+const semanticCellLimit = 1400;
+
 
 interface ResultField {
   id: string;
@@ -119,10 +125,11 @@ function ResultLayout({ grid, layout, rowFields, columnFields, measureLabels, on
   );
 }
 
-interface ColumnHeader {
+export interface ColumnHeader {
   path: AxisPath;
   slot: "branch" | "value";
   expandable?: boolean;
+  start: number;
   span: number;
   rowSpan: number;
   total?: "subtotal" | "total";
@@ -133,13 +140,15 @@ function columnHeaders(columns: readonly VisiblePath[], depth: number, valueSpan
   const headers = Array.from({ length: depth }, (): ColumnHeader[] => []);
   const ids = new Map<string, ColumnHeader[]>();
   const expanded = new Set(columns.flatMap(({ ancestors }) => ancestors.map(({ key }) => key)));
-  for (const { path, ancestors, kind, expandable } of columns) {
+  for (const [index, { path, ancestors, kind, expandable }] of columns.entries()) {
+    const start = index * valueSpan;
     const lineage: ColumnHeader[] = ancestors.map((path) =>
-      ({ path, slot: "branch", expandable: true, span: valueSpan, rowSpan: 1 }));
-    if (kind === "subtotal") lineage.push({ path, slot: "branch", expandable: expanded.has(path.key), span: valueSpan, rowSpan: 1 });
+      ({ path, slot: "branch", expandable: true, start, span: valueSpan, rowSpan: 1 }));
+    if (kind === "subtotal") lineage.push({ path, slot: "branch", expandable: expanded.has(path.key), start, span: valueSpan, rowSpan: 1 });
     lineage.push({
       path,
       slot: kind === "collapsed" ? "branch" : "value",
+      start,
       span: valueSpan,
       rowSpan: depth - lineage.length,
       expandable,
@@ -160,44 +169,67 @@ function columnHeaders(columns: readonly VisiblePath[], depth: number, valueSpan
   return { headers, lineage: ids };
 }
 
+export type PivotCellPresentation = ReturnType<ReturnType<typeof usePivotNavigation>["cellProps"]> & {
+  className: string;
+  title?: string;
+  content?: ReactNode;
+};
+
 export function PivotTable({
   result, rowFields, columnFields, display, measureLabels, measureRollups, layout, onLayoutChange,
 }: Props) {
   const grid = useMemo(() => buildPivotGrid(result, rowFields.length, columnFields.length, measureRollups),
     [result, rowFields.length, columnFields.length, measureRollups]);
-  const rows = visibleAxis(grid, "rows", layout, display.excludeZeros);
-  const columns = visibleAxis(grid, "columns", layout, display.excludeZeros);
+  const rows = useMemo(() => visibleAxis(grid, "rows", layout, display.excludeZeros), [grid, layout, display.excludeZeros]);
+  const columns = useMemo(() => visibleAxis(grid, "columns", layout, display.excludeZeros), [grid, layout, display.excludeZeros]);
   const measuresOnRows = display.measureAxis === "rows";
   const rowHeaderCount = measuresOnRows ? 2 : 1;
   const columnDepth = Math.max(1, grid.columns.depth);
-  const { headers, lineage } = columnHeaders(columns, columnDepth, measuresOnRows ? 1 : grid.measures.length);
-  const hasTable = grid.hasDetail && rows.length > 0 && columns.length > 0;
+  const headingRows = columnDepth + (measuresOnRows ? 0 : 1);
+  const { headers, lineage } = useMemo(() => columnHeaders(columns, columnDepth, measuresOnRows ? 1 : grid.measures.length),
+    [columns, columnDepth, measuresOnRows, grid.measures.length]);
+  const matrix = useMemo(() => buildPivotMatrix(grid, rows, columns, layout, measuresOnRows),
+    [grid, rows, columns, layout, measuresOnRows]);
+  const hasTable = grid.hasDetail && !!matrix.first;
+  const mode = matrix.rows.length * matrix.columns.length > semanticCellLimit ? "virtual" : "table";
   const baseId = useId();
-  const scroll = useRef<HTMLDivElement>(null);
+  const navigation = usePivotNavigation(matrix, baseId, mode);
   const corner = useRef<HTMLTableCellElement>(null);
+  const pointerCellFocus = useRef<HTMLButtonElement | null>(null);
 
   useLayoutEffect(() => {
-    const container = scroll.current;
-    const header = corner.current;
-    if (!container || !header || !measuresOnRows) return;
-    const setOffset = () => container.style.setProperty("--row-header-width", `${header.getBoundingClientRect().width}px`);
-    setOffset();
-    const observer = new ResizeObserver(setOffset);
-    observer.observe(header);
+    const container = navigation.scroll.current;
+    const label = corner.current;
+    const head = label?.closest("thead");
+    if (!container || !label || !head) return;
+    const update = () => {
+      const overhang = frozenHeadOverhang(container, head);
+      container.style.setProperty("--pivot-head-overhang", `${overhang}px`);
+      container.style.setProperty("--pivot-frozen-height", `${head.offsetHeight - overhang}px`);
+      if (measuresOnRows) container.style.setProperty("--row-header-width", `${label.getBoundingClientRect().width}px`);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(container);
+    observer.observe(head);
+    if (measuresOnRows) observer.observe(label);
     return () => observer.disconnect();
-  }, [hasTable, measuresOnRows]);
+  }, [hasTable, measuresOnRows, mode, navigation.scroll]);
 
   const heading = (fields: readonly ResultField[], fallback: string) =>
     fields.map(({ label }) => label).join(" / ") || fallback;
   const rowAxis = heading(rowFields, "All rows");
   const columnAxis = heading(columnFields, "All columns");
   const headerId = (axis: Axis, slot: string, key: string) => `${baseId}-${axis}-${slot}-${encodeURIComponent(key)}`;
+  const label = `Pivot results by ${rowAxis} and ${columnAxis}`;
   const rowID = (path: AxisPath) => headerId("rows", "value", path.key);
   const columnID = ({ slot, path }: ColumnHeader) => headerId("columns", slot, path.key);
   const measureName = ({ id, label }: PivotGrid["measures"][number]) => measureLabels.get(id)?.label ?? label;
   const measureHeaderID = (axis: Axis, path: AxisPath, measureId: string) => headerId(axis, `measure-${measureId}`, path.key);
 
-  function toggle(axis: Axis, key: string) {
+  function toggle(axis: Axis, key: string, button: HTMLButtonElement) {
+    navigation.preserveFocus(pointerCellFocus.current === button);
+    pointerCellFocus.current = null;
     const collapsed = new Set(layout[axis].collapsed);
     if (collapsed.has(key)) collapsed.delete(key);
     else collapsed.add(key);
@@ -211,7 +243,17 @@ export function PivotTable({
     return (
       <button type="button" className="pivot-toggle" aria-expanded={!collapsed}
         aria-label={`${collapsed ? "Expand" : "Collapse"} ${label}${qualifier === undefined ? "" : ` (${qualifier})`}`}
-        data-path-key={path.key} onClick={() => toggle(axis, path.key)}>
+        data-axis={axis} data-path-key={path.key}
+        onPointerDown={(event) => {
+          const focused = document.activeElement;
+          const keepCell = event.isPrimary && event.button === 0 && !collapsed &&
+            navigation.scroll.current?.contains(focused) && focused?.hasAttribute("data-cell-row");
+          pointerCellFocus.current = keepCell ? event.currentTarget : null;
+          if (keepCell) event.preventDefault();
+        }}
+        onPointerCancel={() => { pointerCellFocus.current = null; }}
+        onKeyDown={() => { pointerCellFocus.current = null; }}
+        onClick={(event) => toggle(axis, path.key, event.currentTarget)}>
         <span aria-hidden="true">{collapsed ? "▸" : "▾"}</span><span className="tuple-member">{member}</span>
       </button>
     );
@@ -222,37 +264,75 @@ export function PivotTable({
       (axis === "rows" || !layout[axis].showTotal || grid.rows.depth === 0) ? "Grand total" : "Total";
   }
 
-  function cells(row: VisiblePath, measureIndex?: number) {
-    const measures = measureIndex === undefined ? grid.measures.map((_, index) => index) : [measureIndex];
-    return columns.map((column) => {
-      const visible = visibleIntersection(grid, layout, row, column);
-      const values = visible ? grid.values(row.path.key, column.path.key) : undefined;
-      const columnIDs = lineage.get(column.path.key)?.map(columnID) ?? [];
-      const rowIDs = [...row.ancestors, row.path].map(rowID);
-      return measures.map((index) => {
-        const measure = grid.measures[index];
-        const headers = [...rowIDs, ...columnIDs, measureHeaderID(measuresOnRows ? "rows" : "columns",
-          measuresOnRows ? row.path : column.path, measure.id)].join(" ");
-        const value = values?.[index];
-        const key = JSON.stringify([column.path.key, measure.id]);
-        const data = { "data-column-key": column.path.key, "data-measure-id": measure.id };
-        if (!visible) return <td key={key} headers={headers} className="hidden-pivot-value" {...data} />;
-        if (values === undefined) {
-          return <td key={key} headers={headers} className="missing-cell" {...data}>
-            <span aria-hidden="true">—</span><span className="visually-hidden">No data</span>
-          </td>;
-        }
-        if (!grid.supports(index, row.path.level, column.path.level)) {
-          return <td key={key} headers={headers} className="unsupported-cell" title="Rollup unavailable" {...data}>
-            <span aria-hidden="true">N/A</span><span className="visually-hidden">Rollup unavailable</span>
-          </td>;
-        }
-        return (
-          <td key={key} headers={headers} className="number-cell" title={value?.value} {...data}>
-            {value ? formatMeasureValue(value.value, measure) : <span className="null-value">NULL</span>}
-          </td>
-        );
-      });
+  function describePath(axis: Axis, entry: VisiblePath) {
+    if (!entry.path.level) return totalLabel(axis);
+    const fields = axis === "rows" ? rowFields : columnFields;
+    const path = entry.path.members.map((member, index) => {
+      const { label, qualifier } = memberDisplay(grid[axis], member, display.memberLabels);
+      return `${fields[index]?.label ?? member.fieldId} ${label}${qualifier === undefined ? "" : ` (${qualifier})`}`;
+    }).join(", ");
+    return entry.kind === "subtotal" || entry.kind === "collapsed" ? `${path}, subtotal` : path;
+  }
+
+  const rowDescriptions = new Map(rows.map((row) => [row.path.key, describePath("rows", row)]));
+  const columnDescriptions = new Map(columns.map((column) => [column.path.key, describePath("columns", column)]));
+
+  function presentCell(row: number, column: number): PivotCellPresentation {
+    const position = { row, column };
+    const cell = matrix.cellAt(position)!;
+    const measure = grid.measures[cell.measure];
+    const value = matrix.valueAt(position);
+    let content: ReactNode;
+    let valueLabel: string;
+    let className: string;
+    let title: string | undefined;
+    switch (value.kind) {
+      case "number":
+        className = "number-cell";
+        title = value.exact;
+        valueLabel = formatMeasureValue(value.exact, measure);
+        content = valueLabel;
+        break;
+      case "null":
+        className = "number-cell";
+        valueLabel = "NULL";
+        content = <span className="null-value">NULL</span>;
+        break;
+      case "missing":
+        className = "missing-cell";
+        valueLabel = "No data";
+        content = <span aria-hidden="true">—</span>;
+        break;
+      case "unsupported":
+        className = "unsupported-cell";
+        title = valueLabel = "Rollup unavailable";
+        content = <span aria-hidden="true">N/A</span>;
+        break;
+      case "hidden":
+        className = "hidden-pivot-value";
+        valueLabel = "Blank";
+        break;
+    }
+    const label = `Row ${row + 1} of ${matrix.rows.length}, ${rowDescriptions.get(cell.rowKey)}. ` +
+      `Column ${column + 1} of ${matrix.columns.length}, ${columnDescriptions.get(cell.columnKey)}. ${measureName(measure)}: ${valueLabel}`;
+    return { ...navigation.cellProps(row, column, label), className, title, content };
+  }
+
+  function columnLabel(header: ColumnHeader) {
+    if (header.total === "subtotal") return "Subtotal";
+    if (header.path.level === 0) return totalLabel("columns");
+    return memberHeader("columns", header.path, header.expandable, header.collapsed);
+  }
+
+  function cells(row: number) {
+    const rowSlot = matrix.rows[row];
+    const rowIDs = [...rowSlot.entry.ancestors, rowSlot.entry.path].map(rowID);
+    return matrix.columns.map(({ key, entry }, column) => {
+      const { content, ...cell } = presentCell(row, column);
+      const measurePath = measuresOnRows ? rowSlot.entry.path : entry.path;
+      const headers = [...rowIDs, ...(lineage.get(entry.path.key)?.map(columnID) ?? []),
+        measureHeaderID(measuresOnRows ? "rows" : "columns", measurePath, cell["data-measure-id"])].join(" ");
+      return <td key={key} {...cell} headers={headers} aria-colindex={column + rowHeaderCount + 1}>{content}</td>;
     });
   }
 
@@ -280,35 +360,46 @@ export function PivotTable({
       {(grid.rows.depth > 0 || grid.columns.depth > 0) &&
         <ResultLayout grid={grid} layout={layout} rowFields={rowFields} columnFields={columnFields}
           measureLabels={measureLabels} onChange={onLayoutChange} />}
-      {hasTable ? (
-        <div className="table-scroll" role="region" aria-label="Pivot result table" tabIndex={0} ref={scroll}>
-          <table>
-            <caption className="visually-hidden">Pivot results by {rowAxis} and {columnAxis}</caption>
-            <thead>
+      {hasTable && (
+        <div className="pivot-grid-tools">
+          <button type="button" onClick={() => void navigation.copySelection()}>Copy selection</button>
+          <span className="pivot-keyboard-help">Arrow keys move between cells. Hold Shift to select a range.</span>
+          <span role="status">{navigation.copyMessage}</span>
+        </div>
+      )}
+      {hasTable ? mode === "virtual" ? (
+        <VirtualPivotGrid matrix={matrix} navigation={navigation} headers={headers} label={label} rowAxis={rowAxis} columnAxis={columnAxis}
+          measuresOnRows={measuresOnRows} rowLabel={rowLabel} columnLabel={columnLabel} columnID={columnID}
+          measureName={(index) => measureName(grid.measures[index])} presentCell={presentCell} />
+      ) : (
+        <div className="table-scroll" data-pivot-renderer="table" ref={navigation.scroll} {...navigation.events}>
+          <table role="grid" aria-multiselectable="true"
+            aria-rowcount={matrix.rows.length + headingRows} aria-colcount={matrix.columns.length + rowHeaderCount}>
+            <caption className="visually-hidden">{label}</caption>
+            <thead data-frozen-head>
               {headers.map((cells, index) => (
-                <tr key={index}>
+                <tr key={index} aria-rowindex={index + 1}>
                   {index === 0 && (
                     <>
-                      <th ref={corner} className="axis-corner pivot-row-label" rowSpan={columnDepth + (measuresOnRows ? 0 : 1)} scope="col">
+                      <th ref={corner} data-frozen-left className="axis-corner pivot-row-label" rowSpan={columnDepth + (measuresOnRows ? 0 : 1)} scope="col">
                         {rowAxis}<span className="column-axis">{columnAxis} →</span>
                       </th>
-                      {measuresOnRows && <th className="measure-heading" scope="col" rowSpan={columnDepth}>Measure</th>}
+                      {measuresOnRows && <th className="measure-heading" data-frozen-left scope="col" rowSpan={columnDepth}>Measure</th>}
                     </>
                   )}
                   {cells.map((header) => (
                     <th key={columnID(header)} id={columnID(header)} data-path-key={header.path.key}
                       data-column-header={header.slot === "value" || header.collapsed ? "value" : "branch"}
                       className={header.total || header.collapsed ? "pivot-total-column" : undefined}
-                      colSpan={header.span} rowSpan={header.rowSpan}
+                      colSpan={header.span} rowSpan={header.rowSpan} aria-colindex={header.start + rowHeaderCount + 1}
                       scope={(header.slot === "value" || header.collapsed) && header.span === 1 ? "col" : undefined}>
-                      {header.total === "subtotal" ? "Subtotal" : header.path.level === 0 ? totalLabel("columns")
-                        : memberHeader("columns", header.path, header.expandable, header.collapsed)}
+                      {columnLabel(header)}
                     </th>
                   ))}
                 </tr>
               ))}
               {!measuresOnRows && (
-                <tr>
+                <tr aria-rowindex={headingRows}>
                   {columns.map(({ path, kind }) => (
                     <Fragment key={path.key}>
                       {grid.measures.map((measure) => (
@@ -321,17 +412,16 @@ export function PivotTable({
               )}
             </thead>
             {rows.map((entry) => {
-              const measureRows = measuresOnRows && entry.kind !== "group";
-              const rowMeasures = measureRows ? grid.measures : [undefined];
+              const start = matrix.rowStarts.get(entry.path.key)!;
+              const groupSize = matrix.rows[start].groupSize;
               return (
                 <tbody key={entry.path.key} data-row-key={entry.path.key} data-row-kind={entry.kind}>
-                  {rowMeasures.map((measure, index) => (
-                    <tr key={index === 0 ? "first" : `measure-${measure?.id}`}>
-                      {index === 0 && rowHeading(entry, rowMeasures.length)}
-                      {measure && <th id={measureHeaderID("rows", entry.path, measure.id)} scope="row"
-                        className="measure-row-label">{measureName(measure)}</th>}
-                      {entry.kind === "group" ? <td colSpan={columns.length * (measuresOnRows ? 1 : grid.measures.length)} />
-                        : cells(entry, measure ? index : undefined)}
+                  {matrix.rows.slice(start, start + groupSize).map(({ measure, key }, index) => (
+                    <tr key={index === 0 ? "first" : key} aria-rowindex={start + index + headingRows + 1}>
+                      {index === 0 && rowHeading(entry, groupSize)}
+                      {measure !== undefined && <th id={measureHeaderID("rows", entry.path, grid.measures[measure].id)} scope="row"
+                        className="measure-row-label">{measureName(grid.measures[measure])}</th>}
+                      {entry.kind === "group" ? <td colSpan={matrix.columns.length} /> : cells(start + index)}
                     </tr>
                   ))}
                 </tbody>

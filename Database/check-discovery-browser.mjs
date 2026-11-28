@@ -47,7 +47,7 @@ async function withLockedLines(exercise) {
   }
 }
 
-await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, typeText, clickAt, dragBetween }) => {
+await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, typeText, clickAt, dragBetween, focusedAccessibility }) => {
   const waitFor = (fn, ...args) => until(() => evaluate(fn, ...args), "Waiting for " + fn.toString());
   const visible = (text) => waitFor((text) => document.body?.innerText.includes(text), text);
   const click = (selector) => waitFor((selector) => {
@@ -295,6 +295,259 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
       return [point(source, 0.5), point(target, before ? 0.2 : 0.5)];
     }, from, to, before);
     await dragBetween(...points);
+  }
+
+  async function checkPivotNavigation() {
+    const fixture = "rowframe_catalog.rf32_navigation";
+    const rowGroup = field("row_group");
+    const columnGroup = field("column_group");
+    const dataCell = ".pivot-results [data-cell-row]";
+    const activeCell = dataCell + '[tabindex="0"]';
+    const renderer = ".pivot-results [data-pivot-renderer]";
+    const groupToggle = (axis, key) => `${renderer} .pivot-toggle[data-axis="${axis}"][data-path-key="${key}"]`;
+    const position = (row, column) => `${dataCell}[data-cell-row="${row}"][data-cell-column="${column}"]`;
+    const exactMeasures = "SUM(sample_value), MIN(sample_value), COUNT(DISTINCT customer_id)";
+    const metricIDs = ["sum." + encode("sample_value"), "min." + encode("sample_value"), "distinctCount." + encode("customer_id")];
+    sql(`CREATE TABLE ${fixture} (
+      id INT PRIMARY KEY, row_group INT, row_item CHAR(2), column_group INT, column_item CHAR(2),
+      sample_value DECIMAL(21, 2), customer_id INT
+    )`);
+    try {
+      sql(`INSERT INTO ${fixture}
+        WITH RECURSIVE items (id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM items WHERE id < 48)
+        SELECT id, (id - 1) DIV 8 + 1, LPAD(id, 2, '0'), (id - 1) DIV 8 + 1, LPAD(id, 2, '0'),
+          IF(id = 1, 9007199254740993.01, IF(id = 48, NULL, id)), id MOD 4
+        FROM items;
+        GRANT SELECT ON ${fixture} TO 'rowframe_query'@'127.0.0.1'`);
+      await navigate(app + "/");
+      await keyboardOpen("rf32_navigation", fixture);
+      for (const id of [rowGroup, field("row_item")]) await addRow(id);
+      for (const id of [columnGroup, field("column_item")]) await addColumn(id);
+      for (const id of metricIDs) await addMeasure(id);
+
+      async function measureGrid() {
+        await waitFor(() => !!document.querySelector(".pivot-results"));
+        await evaluate(() => {
+          window.rf32Paint = null;
+          let start;
+          const isPivot = (response) => /\/api\/v1\/pivots\/[^/]+$/.test(new URL(response.url).pathname);
+          const originalJson = Response.prototype.json;
+          const originalText = Response.prototype.text;
+          Response.prototype.json = async function () {
+            const body = await originalJson.call(this);
+            if (isPivot(this) && body.status === "completed") start = performance.now();
+            return body;
+          };
+          Response.prototype.text = async function () {
+            const body = await originalText.call(this);
+            if (isPivot(this) && body.includes('"completed"')) start = performance.now();
+            return body;
+          };
+          const observer = new MutationObserver(() => {
+            const grid = document.querySelector(".pivot-results [data-pivot-renderer]");
+            if (start === undefined || !grid?.querySelector("[data-cell-row]")) return;
+            observer.disconnect();
+            Response.prototype.json = originalJson;
+            Response.prototype.text = originalText;
+            requestAnimationFrame(() => {
+              const role = grid.querySelector('[role="grid"]');
+              role.getBoundingClientRect();
+              window.rf32Paint = {
+                mode: grid.dataset.pivotRenderer, ms: Math.round((performance.now() - start) * 10) / 10,
+                mounted: grid.querySelectorAll("[data-cell-row]").length,
+                logicalRows: Number(role.getAttribute("aria-rowcount")) - 3,
+                logicalColumns: Number(role.getAttribute("aria-colcount")) - 1,
+              };
+            });
+          });
+          observer.observe(document.querySelector(".pivot-results"), { childList: true, subtree: true });
+        });
+        await run();
+        return waitFor(() => window.rf32Paint);
+      }
+
+      const clipboard = () => evaluate(() => {
+        const data = new DataTransfer();
+        document.activeElement.dispatchEvent(new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: data }));
+        return data.getData("text/plain");
+      });
+
+      async function cellFocus(row, column) {
+        const selector = position(row, column);
+        try {
+          await until(() => evaluate((selector) => document.activeElement.matches(selector), selector),
+            `Waiting for cell (${row}, ${column}) to have focus`, 2500);
+        } catch (error) {
+          const focused = await evaluate(() => ({
+            row: document.activeElement.dataset.cellRow, column: document.activeElement.dataset.cellColumn,
+            name: document.activeElement.getAttribute("aria-label"),
+          }));
+          throw new Error(error.message + " Actual focus " + JSON.stringify(focused), { cause: error });
+        }
+      }
+
+      async function cornerRange() {
+        await focus(activeCell);
+        await pressKey("Home", { control: true });
+        await pressKey("ArrowDown");
+        await cellFocus(1, 0);
+        const accessible = await focusedAccessibility();
+        assert.equal(accessible.role, "gridcell");
+        assert.match(accessible.name, /Row 2 of .*row_group 1, row_item 01.*Column 1 of .*column_group 1, column_item 01.*Sum of sample_value/);
+        await pressKey("ArrowRight", { shift: true });
+        await cellFocus(1, 1);
+        await pressKey("ArrowRight", { shift: true });
+        await cellFocus(1, 2);
+        await pressKey("ArrowDown", { shift: true });
+        await cellFocus(2, 2);
+        return clipboard();
+      }
+
+      const large = await measureGrid();
+      assert.equal(large.mode, "virtual");
+      assert.equal(large.logicalRows * large.logicalColumns, 9075);
+      assert.ok(large.mounted < 300, JSON.stringify(large));
+      const virtualCorner = await cornerRange();
+      assert.equal(virtualCorner, sql(`SELECT ${exactMeasures} FROM ${fixture} WHERE id=1`) + "\n\t\t");
+      await pressKey("Home", { control: true });
+      await cellFocus(0, 0);
+      await pressKey("ArrowDown");
+      await cellFocus(1, 0);
+      await pressKey("End", { control: true, shift: true });
+      const far = position(large.logicalRows - 1, large.logicalColumns - 1);
+      await focusIs(far);
+      const copied = (await clipboard()).split("\n");
+      assert.equal(copied.length, 54);
+      assert.ok(copied.every((line) => line.split("\t").length === 165));
+      assert.equal(copied.at(-1).split("\t").slice(-3).join("\t"), sql(`SELECT ${exactMeasures} FROM ${fixture}`));
+
+      const geometry = await evaluate((selector) => {
+        const grid = document.querySelector(selector);
+        const active = document.activeElement;
+        const cell = active.getBoundingClientRect();
+        const edge = grid.getBoundingClientRect();
+        const corner = grid.querySelector(".virtual-pivot-corner").getBoundingClientRect();
+        const heading = grid.querySelector(`.virtual-column-measure[aria-colindex="${active.getAttribute("aria-colindex")}"]`).getBoundingClientRect();
+        const rowLabel = active.closest('[role="row"]').querySelector(".virtual-row-label").getBoundingClientRect();
+        const aligned = cell.top >= corner.bottom - 1 && cell.left >= corner.right - 1 &&
+          cell.right <= edge.left + grid.clientWidth + 2 && cell.bottom <= edge.top + grid.clientHeight + 2 &&
+          Math.abs(heading.left - cell.left) < 1 && Math.abs(rowLabel.top - cell.top) < 1 &&
+          Math.abs(rowLabel.left - corner.left) < 1;
+        const left = grid.scrollLeft;
+        const top = grid.scrollTop;
+        grid.scrollTop = 0;
+        grid.scrollLeft = 0;
+        return { aligned, left, top, corner: [corner.left - edge.left, corner.top - edge.top] };
+      }, renderer);
+      assert.equal(geometry.aligned, true);
+      assert.ok(geometry.left > 0 && geometry.top > 0);
+      await waitFor((selector) => !!document.querySelector(selector), position(0, 0));
+      const beforeResize = await evaluate((renderer, cells) => {
+        const grid = document.querySelector(renderer);
+        const mounted = document.querySelectorAll(cells).length;
+        grid.style.maxWidth = Math.floor(grid.clientWidth * 0.55) + "px";
+        grid.style.maxHeight = Math.floor(grid.clientHeight * 0.58) + "px";
+        return mounted;
+      }, renderer, dataCell);
+      await waitFor((selector, mounted) => document.querySelectorAll(selector).length < mounted, dataCell, beforeResize);
+      await focusIs(far);
+      assert.equal(await evaluate((selector, before) => {
+        const grid = document.querySelector(selector);
+        grid.scrollTop = 300;
+        grid.scrollLeft = 600;
+        const edge = grid.getBoundingClientRect();
+        const corner = grid.querySelector(".virtual-pivot-corner").getBoundingClientRect();
+        const overhang = Number.parseFloat(grid.style.getPropertyValue("--pivot-head-overhang")) || 0;
+        return Math.abs(corner.left - edge.left - before[0]) < 1 &&
+          Math.abs(corner.top - edge.top - before[1] + overhang) < 1;
+      }, renderer, geometry.corner), true);
+      assert.equal(await clipboard(), copied.join("\n"));
+      await pressKey("Home", { control: true });
+      await pressKey("ArrowDown");
+      await focusIs(position(1, 0));
+      const rowParent = pathKey([rowGroup, "1"]);
+      const colParent = pathKey([columnGroup, "1"]);
+      const activeRow = () => evaluate(() => document.activeElement.closest("[data-row-key]")?.dataset.rowKey);
+      const detailRow = await activeRow();
+      const rowToggle = groupToggle("rows", rowParent);
+      const collapsePoint = await waitFor((region, toggle) => {
+        const grid = document.querySelector(region);
+        grid.scrollTop = 0;
+        grid.scrollLeft = 0;
+        grid.scrollIntoView({ block: "center", inline: "nearest" });
+        const button = document.querySelector(toggle);
+        const box = button.getBoundingClientRect();
+        const x = Math.round(box.left + box.width / 2);
+        const y = Math.round(box.top + box.height / 2);
+        return button.contains(document.elementFromPoint(x, y)) && { x, y };
+      }, renderer, rowToggle);
+      await clickAt(collapsePoint);
+      await waitFor((selector) => document.querySelector(selector)?.getAttribute("aria-expanded") === "false", rowToggle);
+      await cellFocus(0, 0);
+      assert.equal(await activeRow(), rowParent);
+      await click(groupToggle("rows", rowParent));
+      assert.equal(await activeRow(), detailRow);
+      const detailColumn = await evaluate(() => document.activeElement.dataset.columnKey);
+      await click(groupToggle("columns", colParent));
+      assert.equal(await evaluate(() => document.activeElement.dataset.columnKey), colParent);
+      await click(groupToggle("columns", colParent));
+      assert.equal(await evaluate(() => document.activeElement.dataset.columnKey), detailColumn);
+      await open("Display options");
+      await choose("Measures on", "rows");
+      assert.equal(await evaluate((selector, id) => document.querySelector(selector)?.dataset.measureId === id,
+        activeCell, metricIDs[0]), true);
+      await choose("Measures on", "columns");
+
+      await select("[aria-label='Add filter field']", rowGroup);
+      await choose("Operator", "lessThanOrEqual");
+      await fill("Value", "2");
+      await button("Apply filter");
+      const small = await measureGrid();
+      assert.equal(small.mode, "table");
+      assert.equal(small.logicalRows * small.logicalColumns, 1083);
+      assert.equal(small.mounted, 1083);
+      assert.equal(await cornerRange(), virtualCorner);
+      await click(position(1, 0));
+      await cellFocus(1, 0);
+      await evaluate((selector) => document.querySelector(selector)
+        .dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true })), position(2, 2));
+      await cellFocus(2, 2);
+      assert.equal(await clipboard(), virtualCorner);
+      console.log("RF32 fixture paint (completed response to first layout)", JSON.stringify({ small, large }));
+
+      for (const [mode, entry] of [
+        ["table", process.env.ROWFRAME_RF32_BENCH_TABLE],
+        ["virtual", process.env.ROWFRAME_RF32_BENCH_VIRTUAL],
+      ]) {
+        if (!entry) continue;
+        assert.match(entry, /^\/assets\/[\w-]+\.js$/);
+        for (const [groups, logicalCells] of [[2, 1083], [3, 2352], [6, 9075]]) {
+          // Each bundle restores the same tab draft, with only the size of the SQL fixture selection varying.
+          await evaluate((entry, groups) => {
+            const draftKey = "rowframe:unsaved-report:v1";
+            const saved = JSON.parse(sessionStorage.getItem(draftKey));
+            saved.draft.filters[0].value.text = String(groups);
+            sessionStorage.setItem(draftKey, JSON.stringify(saved));
+            const root = document.createElement("div");
+            root.id = "root";
+            document.getElementById("root").replaceWith(root);
+            const script = document.createElement("script");
+            script.type = "module";
+            script.src = entry + "?groups=" + groups;
+            document.body.append(script);
+          }, entry, groups);
+          const samples = [];
+          for (let attempt = 0; attempt < 3; attempt += 1) samples.push(await measureGrid());
+          assert.ok(samples.every((sample) => sample.mode === mode && sample.logicalRows * sample.logicalColumns === logicalCells));
+          console.log("RF32 benchmark", JSON.stringify({ browser, mode, groups, samples }));
+        }
+      }
+
+      await save(reportName("grid navigation"));
+    } finally {
+      sql(`DROP TABLE ${fixture}`);
+    }
+    console.log("Verified virtual windowing, keyboard focus and selection, accessibility labels, and exact TSV in both renderers.");
   }
 
   async function checkHierarchyDisplay() {
@@ -836,6 +1089,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await compareGrid(calendarSQL + grouped, 1, false);
     console.log("Verified applied and pending typed controls, repeated member labels, validation focus, keyboard and mouse Run, and blank selection.");
     await save(reportName("typed selections"));
+    await checkPivotNavigation();
     await checkHierarchyDisplay();
     await button("Switch workspace");
     await select("#sign-in-workspace", otherWorkspace);

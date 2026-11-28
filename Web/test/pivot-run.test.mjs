@@ -3,7 +3,8 @@ import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
 import { formatMeasureValue } from "../src/reports/measureDisplay.ts";
 import { createPivotRunner, PivotRequestError } from "../src/reports/pivotRun.ts";
-import { buildPivotGrid, memberDisplay, newGridLayout, visibleAxis, visibleIntersection } from "../src/reports/pivotGrid.ts";
+import { buildPivotGrid, memberDisplay, newGridLayout, visibleAxis } from "../src/reports/pivotGrid.ts";
+import { visibleIntersection } from "../src/reports/pivotMatrix.ts";
 import { pivotDefinition, restoreDraft } from "../src/reports/state.ts";
 
 test("measure formatting preserves exact digits and applies the declared scale", () => {

@@ -678,9 +678,29 @@ select:disabled,
   min-width: 10rem;
 }
 
+.pivot-grid-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.75rem;
+  color: #475b6e;
+  font-size: 0.85rem;
+}
+
+.pivot-grid-tools button {
+  padding: 0.35rem 0.65rem;
+  border: 1px solid #adc6d3;
+  border-radius: 0.35rem;
+  background: #f4f7f9;
+  color: #065b79;
+  font: inherit;
+  cursor: pointer;
+}
+
 .table-scroll {
   max-width: 100%;
   max-height: min(65vh, 38rem);
+  scroll-padding-block-start: var(--pivot-frozen-height, 0px);
   margin-top: 0.75rem;
   overflow: auto;
   border: 1px solid #ccd9e0;
@@ -703,7 +723,7 @@ select:disabled,
 
 .table-scroll thead {
   position: sticky;
-  inset-block-start: 0;
+  inset-block-start: calc(-1 * var(--pivot-head-overhang, 0px));
   z-index: 3;
   background: #eaf1f5;
 }
@@ -814,6 +834,162 @@ select:disabled,
 .missing-cell,
 .unsupported-cell {
   text-align: center;
+}
+
+.table-scroll [role="gridcell"][aria-selected="true"] {
+  background: #dceff6;
+}
+
+.table-scroll [role="gridcell"]:focus {
+  outline: 2px solid #065b79;
+  outline-offset: -2px;
+}
+
+.virtual-pivot {
+  container-type: inline-size;
+  --pivot-label-width: clamp(74px, 29cqw, 180px);
+  --pivot-measure-width: 0px;
+  --pivot-gutter: calc(var(--pivot-label-width) + var(--pivot-measure-width));
+}
+
+.virtual-measures-on-rows {
+  --pivot-measure-width: clamp(64px, 22cqw, 140px);
+}
+
+.virtual-pivot-grid {
+  position: relative;
+  font-size: 0.9rem;
+}
+
+.virtual-pivot-head {
+  position: sticky;
+  inset-block-start: calc(-1 * var(--pivot-head-overhang, 0px));
+  z-index: 3;
+  background: #eaf1f5;
+}
+
+.virtual-pivot-heading,
+.virtual-pivot-row {
+  position: absolute;
+  inset-inline: 0;
+}
+
+.virtual-pivot-corner {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 2;
+  display: flex;
+  width: var(--pivot-gutter);
+  background: #e2ebf1;
+}
+
+.virtual-corner-label,
+.virtual-corner-measure {
+  width: var(--pivot-label-width);
+  padding: 0.65rem 0.6rem;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  border-inline-end: 1px solid #ccd9e0;
+  border-block-end: 1px solid #ccd9e0;
+  font-weight: 600;
+}
+
+.virtual-corner-measure {
+  width: var(--pivot-measure-width);
+}
+
+.virtual-column-label,
+.virtual-pivot [role="gridcell"] {
+  position: absolute;
+  inset-block-start: 0;
+  box-sizing: border-box;
+  padding: 0.6rem 0.75rem;
+  border-inline-end: 1px solid #dce5e9;
+  border-block-end: 1px solid #dce5e9;
+}
+
+.virtual-column-label {
+  overflow: clip;
+  background: #eaf1f5;
+  font-weight: 600;
+}
+
+.virtual-column-label.pivot-total-column {
+  background: #e3eef4;
+}
+
+.virtual-column-text {
+  position: sticky;
+  inset-inline-start: calc(var(--pivot-gutter) + 0.75rem);
+  display: inline-block;
+  max-width: min(100%, 22rem);
+  white-space: nowrap;
+}
+
+.virtual-column-text .member-label,
+.virtual-column-text .member-id,
+.virtual-column-measure,
+.virtual-measure-row,
+.virtual-pivot [role="gridcell"] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.virtual-column-text :is(.member-label, .member-id) {
+  display: block;
+}
+
+.virtual-pivot .virtual-row-label,
+.virtual-measure-row {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  box-sizing: border-box;
+  width: var(--pivot-label-width);
+  min-width: 0;
+  max-width: none;
+  padding: 0.4rem 0.6rem;
+  padding-inline-start: min(calc(0.6rem + 0.8rem * var(--pivot-indent, 0)), 45%);
+  overflow: hidden;
+  border-inline-end: 1px solid #dce5e9;
+  border-block-end: 1px solid #dce5e9;
+  background: #f4f7f9;
+  font-weight: 600;
+}
+
+.virtual-pivot .virtual-row-label[aria-colspan="2"] {
+  width: var(--pivot-gutter);
+}
+
+.virtual-measure-row {
+  inset-inline-start: var(--pivot-label-width);
+  width: var(--pivot-measure-width);
+  height: 100%;
+  padding: 0.6rem;
+  font-weight: 500;
+}
+
+.virtual-pivot-row {
+  display: flex;
+  align-items: start;
+}
+
+.virtual-pivot-row:has(.virtual-measure-row):not(:has(.virtual-row-label)) {
+  padding-inline-start: var(--pivot-label-width);
+}
+
+.virtual-pivot [role="gridcell"] {
+  height: 100%;
+}
+
+.virtual-pivot-row:is([data-row-kind="subtotal"], [data-row-kind="collapsed"]) {
+  background: #eef4f7;
+}
+
+.virtual-pivot-row[data-row-kind="total"] {
+  background: #eaf1f5;
+  font-weight: 600;
 }
 
 .visually-hidden {
