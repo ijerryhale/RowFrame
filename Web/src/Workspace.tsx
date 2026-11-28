@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { createWorkspaceApi, endSession, listWorkspaces, readSession, type Session, type WorkspaceApi, type WorkspaceSummary } from "./api/client";
 import { ConnectionSetup } from "./ConnectionSetup";
 import { ReportWorkspace } from "./reports/ReportWorkspace";
-import { clearSessionDraft, sessionDraftScope } from "./reports/sessionDraft";
+import { clearSessionDrafts, sessionDraftScope } from "./reports/sessionDraft";
 
 type SessionState =
   | { status: "loading" | "failed"; resume?: WorkspaceSummary }
@@ -131,7 +131,7 @@ function ActiveWorkspace({ session, onSessionLost }: {
     if (nextWorkspace) {
       window.location.replace(`/auth/sign-in?${new URLSearchParams({ workspace: nextWorkspace })}`);
     } else {
-      clearSessionDraft();
+      clearSessionDrafts();
       window.location.replace("/");
     }
   }

@@ -591,10 +591,11 @@ paths:
     post:
       operationId: startPivot
       summary: Start a pivot query
-      description: A new pivot cancels any queued or running pivot in the same browser session.
+      description: A new pivot cancels the queued or running pivot in the same report scope and browser session. Requests without a report scope supersede other unscoped requests in that session.
       security: [{ SessionCookie: [] }]
       parameters:
         - { $ref: '#/components/parameters/CSRFHeader' }
+        - { $ref: '#/components/parameters/ReportScope' }
       requestBody:
         required: true
         content:
@@ -650,6 +651,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/PivotAccepted' }
               example: { queryId: query-1, status: queued }
+        '400': { $ref: '#/components/responses/InvalidReportScope' }
         '401': { $ref: '#/components/responses/AuthenticationRequired' }
         '403': { $ref: '#/components/responses/PivotWriteDenied' }
         '404': { $ref: '#/components/responses/Error' }
@@ -898,11 +900,12 @@ paths:
     post:
       operationId: refreshReport
       summary: Rerun a report owned by the caller against current data
-      description: Checks ownership in the current workspace and validates the saved definition against the current catalog before starting a pivot job. Poll or cancel the returned query ID through the pivot endpoints.
+      description: Checks ownership in the current workspace and validates the saved definition against the current catalog before starting a pivot job. Uses the same supersession rules as starting a pivot. Poll or cancel the returned query ID through the pivot endpoints.
       security: [{ SessionCookie: [] }]
       parameters:
         - { $ref: '#/components/parameters/ReportId' }
         - { $ref: '#/components/parameters/CSRFHeader' }
+        - { $ref: '#/components/parameters/ReportScope' }
       responses:
         '202':
           description: The queued query and the saved report snapshot it will run.
@@ -927,6 +930,7 @@ paths:
                       inputs: []
                     display: { memberLabels: label, measureAxis: columns, excludeZeros: false }
                     layout: { levels: [], showRowTotals: true, showColumnTotals: true, showGrandTotal: true }
+        '400': { $ref: '#/components/responses/InvalidReportScope' }
         '401': { $ref: '#/components/responses/AuthenticationRequired' }
         '403': { $ref: '#/components/responses/ReportWriteDenied' }
         '404': { $ref: '#/components/responses/Error' }
@@ -952,6 +956,13 @@ components:
       required: true
       schema: { $ref: '#/components/schemas/CSRFToken' }
       example: abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG
+    ReportScope:
+      name: X-RowFrame-Report-Scope
+      in: header
+      required: false
+      description: Client-generated UUID for one open report. Reuse on Run and Refresh for that report in this browser session.
+      schema: { type: string, format: uuid }
+      example: 1c8c98fe-ce82-44f8-9b16-718d7a664f28
     DatasetId:
       name: datasetId
       in: path
@@ -1015,6 +1026,12 @@ components:
           schema: { $ref: '#/components/schemas/ReportNameRequest' }
           example: { name: West inventory }
   responses:
+    InvalidReportScope:
+      description: The supplied report scope header is invalid.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+          example: { code: invalid_report_scope, message: Provide one valid report scope UUID. }
     DatasetPublicationDenied:
       description: Administrator access and, for publication, valid CSRF proof are required.
       content:

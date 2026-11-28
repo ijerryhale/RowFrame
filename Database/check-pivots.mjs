@@ -51,16 +51,17 @@ async function client(account) {
   const headers = { Origin: app, "X-CSRF-Token": session.csrfToken };
   return {
     browser,
-    start: (body = definition) => browser.request(queryPath, {
-      method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body),
+    start: (body = definition, scope) => browser.request(queryPath, {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json", ...(scope === undefined ? {} : { "X-RowFrame-Report-Scope": scope }) },
+      body: JSON.stringify(body),
     }),
     state: (id) => browser.request(`${queryPath}/${id}`),
     cancel: (id) => browser.request(`${queryPath}/${id}`, { method: "DELETE", headers }),
   };
 }
 
-async function start(owner, body = definition) {
-  const receipt = await owner.start(body);
+async function start(owner, body = definition, scope) {
+  const receipt = await owner.start(body, scope);
   assert.equal(receipt.status, 202);
   const queued = await receipt.json();
   assert.equal(queued.status, "queued");
@@ -168,6 +169,30 @@ async function verifyInterruption(owner, adminConfig, expected) {
   assertResult(await finalState(owner, next), expected);
   assert.deepEqual(await state(owner, previous), { queryId: previous, status: "cancelled" });
   console.log("Verified a superseded pivot never publishes a result and its replacement completes.");
+
+  const scopeA = "1c8c98fe-ce82-44f8-9b16-718d7a664f28";
+  const scopeB = "4690c57e-c322-4480-beb0-58120cf01197";
+  const malformed = await owner.start(definition, "report-scope");
+  assert.equal(malformed.status, 400);
+  assert.equal((await malformed.json()).code, "invalid_report_scope");
+  const scoped = (scope) => start(owner, definition, scope);
+  const [replacement, latestUnscoped] = await withFixtureLock(adminConfig, async () => {
+    const a = await scoped(scopeA);
+    const b = await scoped(scopeB);
+    const originalUnscoped = await start(owner);
+    const replacement = await scoped(scopeA);
+    const latestUnscoped = await start(owner);
+    assert.equal((await state(owner, a)).status, "cancelled");
+    assert.equal((await state(owner, originalUnscoped)).status, "cancelled");
+    assert.ok(["queued", "running"].includes((await state(owner, b)).status));
+    assert.equal((await owner.cancel(b)).status, 204);
+    assert.ok(["queued", "running"].includes((await state(owner, replacement)).status));
+    assert.ok(["queued", "running"].includes((await state(owner, latestUnscoped)).status));
+    return [replacement, latestUnscoped];
+  });
+  assertResult(await finalState(owner, replacement), expected);
+  assertResult(await finalState(owner, latestUnscoped), expected);
+  console.log("Verified report-scoped supersession and cancellation alongside legacy unscoped pivots.");
 }
 
 try {

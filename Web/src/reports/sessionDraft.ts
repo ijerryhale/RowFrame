@@ -22,7 +22,7 @@ function tabStorage(): Storage | undefined {
   }
 }
 
-export function clearSessionDraft(storage = tabStorage()) {
+export function clearSessionDrafts(storage = tabStorage()) {
   try {
     storage?.removeItem(storageKey);
   } catch {
@@ -30,35 +30,43 @@ export function clearSessionDraft(storage = tabStorage()) {
   }
 }
 
-export function writeSessionDraft(scope: string, draft: SessionDraft | undefined, storage = tabStorage()) {
-  if (!draft) {
-    clearSessionDraft(storage);
+export function writeSessionDrafts(scope: string, drafts: readonly SessionDraft[], active: number, storage = tabStorage()) {
+  if (!drafts.length) {
+    clearSessionDrafts(storage);
     return;
   }
   try {
-    const { name, savedId, savedUpdatedAt } = draft;
-    storage?.setItem(storageKey, JSON.stringify({ scope, draft: draft.draft, name, savedId, savedUpdatedAt }));
+    storage?.setItem(storageKey, JSON.stringify({ scope, active, drafts: drafts.map(({ draft, name, savedId, savedUpdatedAt }) =>
+      ({ draft, name, savedId, savedUpdatedAt })) }));
   } catch {
     // Avoid leaving an older snapshot if this edit cannot be stored.
-    clearSessionDraft(storage);
+    clearSessionDrafts(storage);
   }
 }
 
-export function readSessionDraft(scope: string, storage = tabStorage()): SessionDraft | undefined {
+function readDraft(saved: Partial<SessionDraft> | null | undefined): SessionDraft | undefined {
+  if (typeof saved?.name !== "string" || typeof saved.draft?.datasetId !== "string" ||
+      (saved.savedId !== undefined && typeof saved.savedId !== "string") ||
+      (saved.savedUpdatedAt !== undefined && typeof saved.savedUpdatedAt !== "string")) return;
+  const { name, draft, savedId, savedUpdatedAt } = saved;
+  return { name, draft, savedId, ...(savedUpdatedAt === undefined ? {} : { savedUpdatedAt }) };
+}
+
+export function readSessionDrafts(scope: string, storage = tabStorage()): { drafts: SessionDraft[]; active: number } | undefined {
   try {
     const raw = storage?.getItem(storageKey);
     if (!raw) return;
-    const saved: Partial<SessionDraft> & { scope?: string } = JSON.parse(raw);
-    if (saved?.scope === scope && typeof saved.name === "string" && typeof saved.draft?.datasetId === "string" &&
-        (saved.savedId === undefined || typeof saved.savedId === "string") &&
-        (saved.savedUpdatedAt === undefined || typeof saved.savedUpdatedAt === "string")) {
-      const { name, draft, savedId, savedUpdatedAt } = saved;
-      return { name, draft, savedId, ...(savedUpdatedAt === undefined ? {} : { savedUpdatedAt }) };
+    const saved: Partial<SessionDraft> & { scope?: string; drafts?: Partial<SessionDraft>[]; active?: number } = JSON.parse(raw);
+    if (saved?.scope === scope) {
+      const drafts = (Array.isArray(saved.drafts) ? saved.drafts : [saved]).map(readDraft);
+      const active = saved.active !== undefined && drafts[saved.active] ? drafts.slice(0, saved.active).filter(Boolean).length : -1;
+      const valid = drafts.filter((draft) => draft !== undefined);
+      if (valid.length) return { drafts: valid, active };
     }
   } catch {
     // Treat missing or invalid browser storage as an empty draft.
   }
-  clearSessionDraft(storage);
+  clearSessionDrafts(storage);
 }
 
 function hasValueType(value: DraftValue | null, expected?: DraftValue["type"]): boolean {

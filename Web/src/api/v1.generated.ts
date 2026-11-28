@@ -309,7 +309,7 @@ export interface paths {
         put?: never;
         /**
          * Start a pivot query
-         * @description A new pivot cancels any queued or running pivot in the same browser session.
+         * @description A new pivot cancels the queued or running pivot in the same report scope and browser session. Requests without a report scope supersede other unscoped requests in that session.
          */
         post: operations["startPivot"];
         delete?: never;
@@ -418,7 +418,7 @@ export interface paths {
         put?: never;
         /**
          * Rerun a report owned by the caller against current data
-         * @description Checks ownership in the current workspace and validates the saved definition against the current catalog before starting a pivot job. Poll or cancel the returned query ID through the pivot endpoints.
+         * @description Checks ownership in the current workspace and validates the saved definition against the current catalog before starting a pivot job. Uses the same supersession rules as starting a pivot. Poll or cancel the returned query ID through the pivot endpoints.
          */
         post: operations["refreshReport"];
         delete?: never;
@@ -1117,6 +1117,21 @@ export interface components {
         };
     };
     responses: {
+        /** @description The supplied report scope header is invalid. */
+        InvalidReportScope: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "code": "invalid_report_scope",
+                 *       "message": "Provide one valid report scope UUID."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
         /** @description Administrator access and, for publication, valid CSRF proof are required. */
         DatasetPublicationDenied: {
             headers: {
@@ -1457,6 +1472,11 @@ export interface components {
         DiscoveredSourceId: components["schemas"]["Identifier"];
         /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
         CSRFHeader: components["schemas"]["CSRFToken"];
+        /**
+         * @description Client-generated UUID for one open report. Reuse on Run and Refresh for that report in this browser session.
+         * @example 1c8c98fe-ce82-44f8-9b16-718d7a664f28
+         */
+        ReportScope: string;
         DatasetId: components["schemas"]["Identifier"];
         WorkspaceId: components["schemas"]["Identifier"];
         ReportId: components["schemas"]["Identifier"];
@@ -2583,6 +2603,11 @@ export interface operations {
             header: {
                 /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
                 "X-CSRF-Token": components["parameters"]["CSRFHeader"];
+                /**
+                 * @description Client-generated UUID for one open report. Reuse on Run and Refresh for that report in this browser session.
+                 * @example 1c8c98fe-ce82-44f8-9b16-718d7a664f28
+                 */
+                "X-RowFrame-Report-Scope"?: components["parameters"]["ReportScope"];
             };
             path?: never;
             cookie?: never;
@@ -2608,6 +2633,7 @@ export interface operations {
                     "application/json": components["schemas"]["PivotAccepted"];
                 };
             };
+            400: components["responses"]["InvalidReportScope"];
             401: components["responses"]["AuthenticationRequired"];
             403: components["responses"]["PivotWriteDenied"];
             404: components["responses"]["Error"];
@@ -2884,6 +2910,11 @@ export interface operations {
             header: {
                 /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
                 "X-CSRF-Token": components["parameters"]["CSRFHeader"];
+                /**
+                 * @description Client-generated UUID for one open report. Reuse on Run and Refresh for that report in this browser session.
+                 * @example 1c8c98fe-ce82-44f8-9b16-718d7a664f28
+                 */
+                "X-RowFrame-Report-Scope"?: components["parameters"]["ReportScope"];
             };
             path: {
                 reportId: components["parameters"]["ReportId"];
@@ -2941,6 +2972,7 @@ export interface operations {
                     "application/json": components["schemas"]["ReportRefreshAccepted"];
                 };
             };
+            400: components["responses"]["InvalidReportScope"];
             401: components["responses"]["AuthenticationRequired"];
             403: components["responses"]["ReportWriteDenied"];
             404: components["responses"]["Error"];

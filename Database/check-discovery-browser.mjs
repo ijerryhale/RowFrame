@@ -30,13 +30,14 @@ function sql(query) {
   return execFileSync(mysql, [...mysqlArgs, "--execute", query], { encoding: "utf8", timeout: 5000 }).trimEnd();
 }
 
-async function withLockedLines(exercise) {
+async function withLockedLines(exercise, events = false) {
   const locker = spawn(mysql, [...mysqlArgs, "--unbuffered"], { stdio: ["pipe", "pipe", "ignore"] });
   const closed = once(locker, "close");
   let output = "";
   locker.stdout.on("data", (bytes) => { output += bytes; });
   locker.stdin.on("error", () => {}); // The exit status is checked separately.
-  locker.stdin.write("SET SESSION lock_wait_timeout=5; LOCK TABLES rowframe_fixture.order_lines WRITE; SELECT 'Locked';\n");
+  const tables = "rowframe_fixture.order_lines WRITE" + (events ? ", rowframe_fixture.order_events WRITE" : "");
+  locker.stdin.write("SET SESSION lock_wait_timeout=5; LOCK TABLES " + tables + "; SELECT 'Locked';\n");
   try {
     await until(() => output.includes("Locked"), "MySQL did not lock the order lines.");
     await exercise();
@@ -253,7 +254,10 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
   const chip = (name, id) => `${zone(name)} [data-placement-id="${id}"]`;
   const arrange = (name, id, action) => select(`${chip(name, id)} select`, action);
   const focusIs = (selector) => waitFor((selector) => document.activeElement.matches(selector), selector);
-  const draft = () => evaluate(() => JSON.parse(sessionStorage.getItem("rowframe:unsaved-report:v1")).draft);
+  const draft = () => evaluate(() => {
+    const saved = JSON.parse(sessionStorage.getItem("rowframe:unsaved-report:v1"));
+    return saved?.drafts?.[saved.active]?.draft ?? saved?.draft;
+  });
 
   const focus = (selector) => waitFor((selector) => {
     const control = document.querySelector(selector);
@@ -584,7 +588,8 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
           await evaluate((entry, groups) => {
             const draftKey = "rowframe:unsaved-report:v1";
             const saved = JSON.parse(sessionStorage.getItem(draftKey));
-            saved.draft.filters[0].value.text = String(groups);
+            const active = saved.drafts?.[saved.active] ?? saved.drafts?.[0] ?? saved;
+            active.draft.filters[0].value.text = String(groups);
             sessionStorage.setItem(draftKey, JSON.stringify(saved));
             const root = document.createElement("div");
             root.id = "root";
@@ -743,6 +748,137 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     "GROUP BY region_id, channel_id";
   const inspectionSQL = "SELECT inspection_id, SUM(reading), COUNT(*) FROM rowframe_catalog.inspections " +
     "WHERE BINARY reference = 'West' GROUP BY inspection_id";
+
+  async function checkRefreshAll() {
+    const lines = reportName("RF36 lines");
+    const events = reportName("RF36 events");
+    const copy = reportName("RF36 events copy");
+    const dirty = reportName("RF36 unsaved events");
+    const openTab = (name) => waitFor((name) => {
+      const tab = [...document.querySelectorAll(".open-reports li > div:first-child button")]
+        .find((button) => button.textContent === name && !button.disabled);
+      if (!tab) return false;
+      tab.click();
+      return tab.getAttribute("aria-current") === "true";
+    }, name);
+    const status = (name, text, after) => waitFor((name, text, after) => {
+      const tab = [...document.querySelectorAll(".open-reports li")].find((item) => item.querySelector("button").textContent === name);
+      const status = tab?.querySelector("[role=status]");
+      if (!status?.textContent.startsWith(text)) return false;
+      const time = status.querySelector("time")?.dateTime;
+      return !after || (time && time > after) ? { time: time ?? null } : false;
+    }, name, text, after ?? null);
+    const duplicate = async (name) => {
+      await button("Duplicate report");
+      await fill("New report name", name);
+      await click(".report-action-dialog[open] button[type=submit]");
+      await visible("Report duplicated.");
+      await openTab(name);
+    };
+
+    await navigate(app + "/");
+    await keyboardOpen("order lines", "Order lines");
+    await addRow("region");
+    await addMeasure("row-count");
+    await displayIDs();
+    await save(lines);
+    await button("Browse datasets");
+    await fill("Search datasets", "");
+    await keyboardOpen("order events", "Order events");
+    await addRow("region");
+    await addMeasure("row-count");
+    await activate("#report-input-selected-region");
+    await fill("Search members by ID or label", "West");
+    await chooseMember("West (9007199254740993)", true);
+    await chooseMember("West (9007199254740994)");
+    await button("Apply input");
+    await displayIDs();
+    await save(events);
+    await duplicate(copy);
+    await duplicate(dirty);
+    await addColumn("event-type");
+    const dirtyDraft = await draft();
+    await visible("Unsaved changes");
+    await button("Close report");
+    await visible(`Discard unsaved changes to “${dirty}” and close it?`);
+    await click(".report-action-dialog[open] button[type=button]");
+    assert.deepEqual(await draft(), dirtyDraft);
+
+    await button("Refresh All");
+    const initialLines = (await status(lines, "Succeeded")).time;
+    const initialEvents = (await status(events, "Succeeded")).time;
+    const initialCopy = (await status(copy, "Succeeded")).time;
+    assert.ok(initialLines && initialEvents && initialCopy);
+    assert.equal(await evaluate(() => !!document.querySelector(".pivot-results time")), false);
+    assert.deepEqual(await draft(), dirtyDraft);
+
+    sql("INSERT INTO rowframe_fixture.order_lines VALUES (18446744073709551036, 9007199254740993, 12, 2.00);" +
+      "INSERT INTO rowframe_fixture.order_events VALUES (18446744073709551036, 9007199254740993, 1)");
+    try {
+      await withLockedLines(async () => {
+        await button("Refresh All");
+        await status(lines, "Refreshing");
+        await status(events, "Refreshing");
+        await status(copy, "Queued");
+        await click(`[aria-label="Cancel refresh for ${lines}"]`);
+        await status(lines, "Cancelled");
+        await status(events, "Refreshing");
+      }, true);
+      await openTab(lines);
+      assert.equal(await resultTime(), initialLines);
+      await status(events, "Succeeded", initialEvents);
+      await status(copy, "Succeeded", initialCopy);
+      await openTab(events);
+      const eventsSQL = "SELECT territory_id, COUNT(*) FROM rowframe_fixture.approved_order_events " +
+        "WHERE territory_id IN (9007199254740993, 9007199254740994) GROUP BY territory_id";
+      await compareGrid(eventsSQL, 1, false);
+      await openTab(lines);
+      await button("Refresh saved report");
+      const freshLines = await resultTime(initialLines);
+      const linesSQL = "SELECT region_id, COUNT(*) FROM rowframe_fixture.approved_order_lines GROUP BY region_id";
+      await compareGrid(linesSQL, 1, false);
+
+      await withLockedLines(async () => {
+        await button("Refresh All");
+        await status(lines, "The query timed out.");
+        assert.equal(await resultTime(), freshLines);
+        await status(events, "Succeeded", initialEvents);
+        await status(copy, "Succeeded", initialCopy);
+      });
+
+      const beforeSupersession = (await status(events, "Succeeded")).time;
+      await withLockedLines(async () => {
+        await button("Refresh All");
+        await status(lines, "Refreshing");
+        await status(events, "Refreshing");
+        await run();
+        await status(lines, "Running");
+        await status(events, "Refreshing");
+        await openTab(events);
+      }, true);
+      await status(lines, "Succeeded", freshLines);
+      await status(events, "Succeeded", beforeSupersession);
+      await compareGrid(eventsSQL, 1, false);
+      await status(copy, "Succeeded");
+
+      await openTab(dirty);
+      assert.deepEqual(await draft(), dirtyDraft);
+      assert.equal(await evaluate(() => !!document.querySelector(".pivot-results time")), false);
+
+      await button("Switch workspace");
+      await select("#sign-in-workspace", otherWorkspace);
+      await withLockedLines(async () => {
+        await button("Refresh All");
+        await status(copy, "Queued");
+        await click(".sign-in-form button");
+        await waitFor(() => !!document.querySelector('button[name="account"]'));
+      }, true);
+    } finally {
+      sql("DELETE FROM rowframe_fixture.order_lines WHERE order_line_id=18446744073709551036;" +
+        "DELETE FROM rowframe_fixture.order_events WHERE event_id=18446744073709551036");
+    }
+    console.log("Verified bounded Refresh All, independently cancelled and timed-out reports, fresh SQL results, and preserved unsaved changes.");
+  }
 
   let pagingCreated = false;
   let pagingGranted = false;
@@ -990,6 +1126,12 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     assert.equal(await evaluate(() => !!document.querySelector(".pivot-results table")), false);
     await button("Sign out");
     console.log("Verified keyboard and drag placements, saved layouts, report actions, stale and empty results, timeout recovery, cancellation, and draft reauthentication.");
+
+    await signIn("fixture-analyst", workspace);
+    await checkRefreshAll();
+    await finishSignIn("fixture-analyst");
+    assert.equal(await evaluate(() => !!document.querySelector(".open-reports, .report-editor")), false);
+    await button("Sign out");
 
     sql(`CREATE SCHEMA ${pagingSchema}`);
     pagingCreated = true;

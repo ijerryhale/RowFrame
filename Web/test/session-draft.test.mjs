@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { canRestoreDraft, readSessionDraft, sessionDraftScope, writeSessionDraft } from "../src/reports/sessionDraft.ts";
+import { canRestoreDraft, readSessionDrafts, sessionDraftScope, writeSessionDrafts } from "../src/reports/sessionDraft.ts";
 import { defaultReportLayout, newDraft, reportDefinition, restoreDraft } from "../src/reports/state.ts";
 
 const session = {
@@ -27,13 +27,14 @@ const report = {
   },
 };
 
-test("a tab draft survives session rotation and is discarded for a different issuer, subject, or workspace", () => {
+test("independent tab drafts survive session rotation with their selection and are discarded when the scope changes", () => {
   const entries = new Map();
   const storage = { getItem: (key) => entries.get(key), setItem: (key, value) => entries.set(key, value),
     removeItem: (key) => entries.delete(key) };
   const scope = sessionDraftScope(session);
-  writeSessionDraft(scope, report, storage);
-  assert.deepEqual(readSessionDraft(sessionDraftScope({ ...session, csrfToken: "new" }), storage), report);
+  const drafts = [report, { name: "Unsaved events", savedId: undefined, draft: newDraft("events") }];
+  writeSessionDrafts(scope, drafts, 1, storage);
+  assert.deepEqual(readSessionDrafts(sessionDraftScope({ ...session, csrfToken: "new" }), storage), { drafts, active: 1 });
   assert.ok(![...entries.values()][0].includes("csrfToken"));
 
   for (const other of [
@@ -41,10 +42,13 @@ test("a tab draft survives session rotation and is discarded for a different iss
     { ...session, user: { ...session.user, id: "peer" } },
     { ...session, workspace: { id: "test" } },
   ]) {
-    writeSessionDraft(scope, report, storage);
-    assert.equal(readSessionDraft(sessionDraftScope(other), storage), undefined);
-    assert.equal(readSessionDraft(scope, storage), undefined);
+    writeSessionDrafts(scope, drafts, 1, storage);
+    assert.equal(readSessionDrafts(sessionDraftScope(other), storage), undefined);
+    assert.equal(readSessionDrafts(scope, storage), undefined);
   }
+
+  storage.setItem("rowframe:unsaved-report:v1", JSON.stringify({ scope, ...report }));
+  assert.deepEqual(readSessionDrafts(scope, storage), { drafts: [report], active: -1 });
 });
 
 test("recovery checks access to fields, measure sources, filter placements, and inputs", () => {

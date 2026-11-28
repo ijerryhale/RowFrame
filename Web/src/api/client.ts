@@ -139,16 +139,17 @@ export function createWorkspaceApi(
     return data;
   }
 
-  function pivotTransport(): PivotTransport {
+  function pivotTransport(reportScope: string): PivotTransport {
+    const scopedHeader = { ...header, "X-RowFrame-Report-Scope": reportScope };
     return {
       async start(body) {
-        const { data, error } = await api.POST("/api/v1/pivots", { params: { header }, body });
+        const { data, error } = await api.POST("/api/v1/pivots", { params: { header: scopedHeader }, body });
         if (!data) throw new PivotRequestError(error?.message ?? "Could not start the pivot.", error?.details, error?.code);
         return data;
       },
       async refresh(reportId) {
         const { data, error } = await api.POST("/api/v1/reports/{reportId}/refresh", {
-          params: { path: { reportId }, header },
+          params: { path: { reportId }, header: scopedHeader },
         });
         if (!data) throw new PivotRequestError(error?.message ?? "Could not refresh the report.", error?.details, error?.code);
         return data;

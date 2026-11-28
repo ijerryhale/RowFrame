@@ -12,6 +12,7 @@ struct PivotJobStatus: Content {
 actor PivotJobs {
     private struct Entry {
         let owner: String
+        let reportScope: UUID?
         let permissions: PivotPermissions
         let work: MySQLReadControl
         var response: PivotJobStatus
@@ -28,7 +29,7 @@ actor PivotJobs {
     }
 
     func start(
-        _ plan: MySQLPivotPlan, session: BrowserSession, access: WorkspaceAccess, database: MySQLFixtureDatabase,
+        _ plan: MySQLPivotPlan, session: BrowserSession, reportScope: UUID?, access: WorkspaceAccess, database: MySQLFixtureDatabase,
         on loop: any EventLoop, logger: Logger
     ) async throws -> PivotJobStatus {
         try session.requireActive()
@@ -39,7 +40,7 @@ actor PivotJobs {
         let owner = session.id
         prune()
         try admit()
-        cancelAll(owner: owner)
+        supersede(owner: owner, reportScope: reportScope)
         if entries.count == 64 {
             let oldest = entries.compactMap { id, entry in entry.finishedAt.map { (id, $0) } }
                 .min { $0.1 < $1.1 }
@@ -49,7 +50,7 @@ actor PivotJobs {
         let id = UUID().uuidString.lowercased()
         let work = MySQLReadControl()
         let response = PivotJobStatus(queryId: id, status: .queued)
-        entries[id] = Entry(owner: owner, permissions: plan.permissions, work: work, response: response)
+        entries[id] = Entry(owner: owner, reportScope: reportScope, permissions: plan.permissions, work: work, response: response)
         Task { await run(id, work: work, plan: plan, database: database, on: loop, logger: logger) }
         return response
     }
@@ -152,8 +153,8 @@ actor PivotJobs {
         }
     }
 
-    private func cancelAll(owner: String) {
-        for (id, entry) in entries where entry.owner == owner && entry.finishedAt == nil {
+    private func supersede(owner: String, reportScope: UUID?) {
+        for (id, entry) in entries where entry.owner == owner && entry.reportScope == reportScope && entry.finishedAt == nil {
             terminate(id, status: .cancelled)
         }
     }

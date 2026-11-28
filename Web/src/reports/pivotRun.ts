@@ -197,11 +197,11 @@ export function createPivotRunner(api: PivotTransport, publish: (state: PivotGri
     active = run;
     publish({ status: "loading", operation: run.operation, snapshot: confirmed ? lastSuccess : undefined });
 
-    // The service supersedes jobs in POST arrival order. Wait for the
+    // The service supersedes jobs in this scope in POST arrival order. Wait for the
     // previous receipt and keep it available to cancel by ID if needed.
     const receipt = starts.then(() => active === run ? request() : undefined);
     starts = receipt.then(() => undefined, () => undefined);
-    void poll(run, receipt);
+    return poll(run, receipt);
   }
 
   return {
@@ -212,7 +212,7 @@ export function createPivotRunner(api: PivotTransport, publish: (state: PivotGri
       });
     },
     refresh(reportId: string, onReport: NonNullable<Run["onReport"]>) {
-      start({ operation: "refresh", reportId, onReport }, async () => {
+      return start({ operation: "refresh", reportId, onReport }, async () => {
         const { queryId, report } = await api.refresh(reportId);
         return { queryId, definition: report.definition.pivot, report };
       });

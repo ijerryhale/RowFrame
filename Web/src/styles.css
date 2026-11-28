@@ -311,6 +311,56 @@ h1 {
   margin-top: 0.75rem;
 }
 
+.open-reports {
+  margin-top: 1rem;
+}
+
+.open-reports-header,
+.open-reports-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.open-reports h3 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.open-reports ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block: 0.5rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.open-reports li {
+  max-width: 100%;
+  padding: 0.4rem;
+  border: 1px solid #ccd9e0;
+  border-radius: 0.4rem;
+  background: #fff;
+  overflow-wrap: anywhere;
+}
+
+.open-reports [aria-current="true"] {
+  background: #065b79;
+  color: #fff;
+}
+
+.open-reports-status,
+.open-report-dirty {
+  font-size: 0.85rem;
+  color: #475b6e;
+}
+
+.open-report-dirty {
+  padding-inline: 0.35rem;
+}
+
 .dataset-search input,
 .field-library input[type="search"],
 .member-picker input[type="search"] {

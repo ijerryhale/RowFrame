@@ -35,10 +35,20 @@ struct PivotRoutes: Sendable {
 
     func start(_ input: PivotRequest, for request: Request) async throws -> PivotJobStatus {
         let access = try request.auth.require(WorkspaceAccess.self)
+        let scopeHeaders = request.headers["X-RowFrame-Report-Scope"]
+        let reportScope: UUID?
+        if scopeHeaders.isEmpty {
+            reportScope = nil
+        } else if scopeHeaders.count == 1, let scope = UUID(uuidString: scopeHeaders[0]) {
+            reportScope = scope
+        } else {
+            throw APIProblem(.badRequest, code: "invalid_report_scope", message: "Provide one valid report scope UUID.")
+        }
         let dataset = try await datasets.resolve(input.datasetId, for: access, on: request.eventLoop)
         let plan = try plan(input, dataset: dataset)
         let session = try request.auth.require(BrowserSession.self)
-        return try await jobs.start(plan, session: session, access: access, database: requireDatabase(dataset.source),
+        return try await jobs.start(plan, session: session, reportScope: reportScope, access: access,
+                                    database: requireDatabase(dataset.source),
                                     on: request.eventLoop, logger: request.logger)
     }
 
