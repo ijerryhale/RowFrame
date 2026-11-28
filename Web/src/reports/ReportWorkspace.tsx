@@ -12,8 +12,8 @@ import { ReportInspection } from "./ReportInspection";
 import { canRestoreDraft, clearSessionDraft, readSessionDraft, writeSessionDraft, type SessionDraft } from "./sessionDraft";
 import { inputControlId, selectionControlId } from "./selections";
 import {
-  defaultReportLayout, newDraft, pivotDefinition, pivotInputs, reportDefinition, restoreDraft,
-  type PivotGridState, type ReportDraft, type ReportLayout,
+  defaultReportLayout, matchesPivot, newDraft, pivotDefinition, pivotInputs, reportDefinition, restoreDraft,
+  type PivotFailure, type PivotGridState, type ReportDraft, type ReportLayout,
 } from "./state";
 
 type Runner = ReturnType<typeof createPivotRunner>;
@@ -24,6 +24,14 @@ type Recovery = { message?: string; dataset?: Dataset };
 type ReportAction = "rename" | "duplicate" | "delete";
 
 const actionNames = { rename: "Rename report", duplicate: "Duplicate report", delete: "Delete report" };
+const pivotFailureTitles: Record<PivotFailure["kind"], string> = {
+  invalid: "Check the report inputs.",
+  access: "Report or result access is unavailable.",
+  timeout: "The query timed out.",
+  connection: "Disconnected from RowFrame.",
+  query: "The query failed.",
+};
+const resultTimeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
 
 function savedRevision({ savedId, savedUpdatedAt }: Editor): ReportRevision | undefined {
   return savedId && savedUpdatedAt ? { id: savedId, updatedAt: savedUpdatedAt } : undefined;
@@ -74,9 +82,12 @@ function ReportActionDialog({ action, reportName, dirty, pending, error, onClose
   );
 }
 
-function ReportError({ message, details, draft }: { message: string; details?: PivotRequestError["details"]; draft?: ReportDraft }) {
+function ReportError({ title, message, details, draft }: {
+  title?: string; message: string; details?: PivotRequestError["details"]; draft?: ReportDraft;
+}) {
   return (
     <div className="report-error" role="alert">
+      {title && <p><strong>{title}</strong></p>}
       <p>{message}</p>
       {!!details?.length && (
         <ul>
@@ -97,10 +108,9 @@ function ReportError({ message, details, draft }: { message: string; details?: P
   );
 }
 
-function Results({ state, rowFields, columnFields, draft, measureLabels, measureRollups, disabled, onLayoutChange }: {
+function Results({ state, fields, draft, measureLabels, measureRollups, disabled, onLayoutChange }: {
   state: PivotGridState;
-  rowFields: readonly { id: string; label: string }[];
-  columnFields: readonly { id: string; label: string }[];
+  fields: ReadonlyMap<string, { id: string; label: string }>;
   draft: ReportDraft;
   measureLabels: ReadonlyMap<string, { label: string }>;
   measureRollups: ReadonlyMap<string, Rollups>;
@@ -136,14 +146,28 @@ function Results({ state, rowFields, columnFields, draft, measureLabels, measure
     });
   }
 
-  switch (state.status) {
-    case "idle": return <p className="status">Run the report to see results.</p>;
-    case "loading": return <p className="status" role="status">Running pivot…</p>;
-    case "cancelled": return <p className="status" role="status">Pivot cancelled.</p>;
-    case "ready": return <PivotTable result={state.result} rowFields={rowFields} columnFields={columnFields} display={draft.display}
-      measureLabels={measureLabels} measureRollups={measureRollups} layout={layout} layoutDisabled={disabled} onLayoutChange={changeLayout} />;
-    case "error": return <ReportError {...state} draft={draft} />;
-  }
+  const { snapshot } = state;
+  const stale = !!snapshot && !matchesPivot(draft, snapshot.definition);
+  const axisFields = (ids: readonly string[]) => ids.map((id) => fields.get(id) ?? { id, label: id });
+
+  return <>
+    {state.status === "idle" && <p className="status">Run the report to see results.</p>}
+    {state.status === "loading" && <p className="status" role="status">
+      {state.operation === "refresh" ? "Refreshing saved report…" : "Running pivot…"}
+    </p>}
+    {state.status === "cancelled" && <p className="status" role="status">Pivot cancelled.</p>}
+    {state.status === "error" && <ReportError title={pivotFailureTitles[state.kind]} message={state.message}
+      details={state.details} draft={!state.definition || matchesPivot(draft, state.definition) ? draft : undefined} />}
+    {snapshot && <>
+      <p className="status" role="status">
+        Last successful refresh <time dateTime={snapshot.completedAt}>{resultTimeFormat.format(new Date(snapshot.completedAt))}</time>.
+        {stale && " Results are out of date. Run the report to apply your changes."}
+      </p>
+      <PivotTable result={snapshot.result} rowFields={axisFields(snapshot.definition.rows)} columnFields={axisFields(snapshot.definition.columns)}
+        display={draft.display} measureLabels={measureLabels} measureRollups={measureRollups} layout={layout}
+        layoutDisabled={disabled || stale} onLayoutChange={changeLayout} />
+    </>}
+  </>;
 }
 
 function DisplaySettings({ display, disabled, onChange }: {
@@ -210,7 +234,8 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, saveDetai
     }
   }, [missingInputs, draft.inputs]);
   const errors = new Map<string, string>();
-  const details = [...(grid.status === "error" ? grid.details ?? [] : []), ...(saveDetails ?? [])];
+  const runDetails = grid.status === "error" && (!grid.definition || matchesPivot(draft, grid.definition)) ? grid.details : undefined;
+  const details = [...(runDetails ?? []), ...(saveDetails ?? [])];
   for (const { path, message } of details) {
     const id = selectionControlId(path, draft);
     if (id) errors.set(id, message);
@@ -237,74 +262,70 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, saveDetai
   ));
   const measureOptions = new Map(measures.map((measure) => [measure.id, measure]));
   const measureRollups = useMemo(() => new Map(dataset.measures.map(({ id, validRollups }) => [id, validRollups])), [dataset.measures]);
-  const rows = draft.rows.map((id) => fieldOptions.get(id) ?? { id, label: id });
-  const columns = draft.columns.map((id) => fieldOptions.get(id) ?? { id, label: id });
   const dimensions = [...dataset.fields].sort((left, right) => rank(left.id) - rank(right.id))
     .map((field) => ({ ...field, suggested: nativeFields && !candidateAmounts.has(field.id) }));
 
-  function run(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  function run() {
     if (repairIssues) return;
     if (missingInputs.length) {
       setShowRequired(true);
-      setValidation(undefined);
+      setValidation("Apply the required report inputs before running.");
       document.getElementById(inputControlId(missingInputs[0].id))?.focus();
       return;
     }
     try {
       const definition = pivotDefinition(draft);
       setValidation(undefined);
-      runner.run(definition);
+      runner.run(definition, savedId);
     } catch (error) {
       setValidation(error instanceof Error ? error.message : "Check the report definition.");
     }
   }
 
+  function edit(next: ReportDraft) {
+    setValidation(undefined);
+    onEdit(next);
+  }
+
+  function refresh() {
+    setValidation(undefined);
+    onRefresh();
+  }
+
   return (
     <>
       {savedId && <ReportInspection dataset={dataset} draft={draft} issues={repairIssues} disabled={disabled}
-        onEdit={(next) => { runner.clear(); onEdit(next); }} />}
-      <form className="report-builder" noValidate onSubmit={run} aria-labelledby="builder-heading">
+        onEdit={edit} />}
+      <form className="report-builder" noValidate onSubmit={(event) => { event.preventDefault(); run(); }} aria-labelledby="builder-heading">
         <h3 id="builder-heading">Report builder</h3>
         <InputPanel dataset={dataset} api={api} inputs={draft.inputs} disabled={disabled} errors={errors}
-          onChange={(inputs) => {
-            runner.clear();
-            setValidation(undefined);
-            onEdit({ ...draft, inputs });
-          }} />
+          onChange={(inputs) => edit({ ...draft, inputs })} />
         <FieldArrangement dataset={dataset} api={api} inputs={profileInputs} inputScope={inputScope} draft={draft}
-          fields={dimensions} measures={measures} isWide={isWide} disabled={disabled} errors={errors} onEdit={(next) => {
-            runner.clear();
-            setValidation(undefined);
-            onEdit(next);
-          }} />
-        {columns.some(({ id }) => isWide(id)) && (
+          fields={dimensions} measures={measures} isWide={isWide} disabled={disabled} errors={errors} onEdit={edit} />
+        {draft.columns.some(isWide) && (
           <p className="status" role="status">A column field exceeds the column limit in the sample. Filter it or move it to Rows.</p>
         )}
         <FieldEstimates key={`estimates:${inputScope}`} dataset={dataset} inputs={profileInputs} api={api} disabled={disabled}
           onProfile={(profile) => setEstimates(profile ? { inputScope, profile } : undefined)} />
-        <DisplaySettings display={draft.display} disabled={disabled} onChange={(display) => {
-          if (grid.status === "loading") runner.clear();
-          onEdit({ ...draft, display });
-        }} />
+        <DisplaySettings display={draft.display} disabled={disabled} onChange={(display) => onEdit({ ...draft, display })} />
         {validation && <p className="report-error" role="alert">{validation}</p>}
         <div className="report-actions">
           <button type="submit" className="run-pivot" disabled={disabled || !!repairIssues}>Run</button>
           {savedId && (
-            <button type="button" className="cancel-pivot" disabled={disabled || dirty || !!repairIssues} onClick={() => {
-              setValidation(undefined);
-              onRefresh();
-            }}>Refresh saved report</button>
+            <button type="button" className="cancel-pivot" disabled={disabled || dirty || !!repairIssues} onClick={refresh}>
+              Refresh saved report
+            </button>
           )}
           <button type="button" className="cancel-pivot" disabled={grid.status !== "loading"} onClick={runner.cancel}>Cancel</button>
+          {grid.status === "error" && <button type="button" className="cancel-pivot" disabled={disabled || !!repairIssues}
+            onClick={grid.operation === "refresh" && savedId && !dirty ? refresh : run}>Retry</button>}
         </div>
       </form>
       <section className="pivot-results" aria-labelledby="results-heading">
         <h3 id="results-heading">Pivot results</h3>
         <Results
           state={grid}
-          rowFields={rows}
-          columnFields={columns}
+          fields={fieldOptions}
           draft={draft}
           measureLabels={measureOptions}
           measureRollups={measureRollups}
@@ -350,7 +371,8 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
 }) {
   const [catalog, setCatalog] = useState<Resource<DatasetSummary[]>>({ status: "loading" });
   const [reports, setReports] = useState<Resource<ReportSummary[]>>({ status: "loading" });
-  const [editor, setEditor] = useState<Editor>();
+  const [editor, setEditorState] = useState<Editor>();
+  const currentEditor = useRef<Editor>(undefined);
   const editorInstance = useRef(0);
   const [browsing, setBrowsing] = useState(true);
   const wasBrowsing = useRef(true);
@@ -473,6 +495,11 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
     });
     return () => controller.abort();
   }, [api, draftScope]);
+
+  function setEditor(next?: Editor) {
+    currentEditor.current = next;
+    setEditorState(next);
+  }
 
   function updateEditor(next: Editor) {
     if (api.signal.aborted) return;
@@ -727,7 +754,9 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
               setSaveState({ status: "idle" });
             }}
             onRefresh={() => {
-              if (editor.savedId) runner.refresh(editor.savedId, (report) => applyReport(report, editor.instance));
+              if (editor.savedId) runner.refresh(editor.savedId, (report) => {
+                if (currentEditor.current === editor) applyReport(report, editor.instance);
+              });
             }}
           />
         </>}

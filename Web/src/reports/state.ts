@@ -158,9 +158,42 @@ export function pivotDefinition(draft: ReportDraft): Schemas["PivotDefinition"] 
   };
 }
 
-export type PivotGridState =
-  | { status: "idle" }
-  | { status: "loading" }
+function definitionKey(definition: Schemas["PivotDefinition"]): string {
+  return JSON.stringify(definition, (_key, value) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
+      : value,
+  );
+}
+
+export function matchesPivot(draft: ReportDraft, definition: Schemas["PivotDefinition"]): boolean {
+  try {
+    return definitionKey(pivotDefinition(draft)) === definitionKey(definition);
+  } catch {
+    return false;
+  }
+}
+
+export type PivotSnapshot = {
+  queryId: string;
+  definition: Schemas["PivotDefinition"];
+  result: PivotResult;
+  completedAt: string;
+};
+
+export type PivotOperation = "run" | "refresh";
+
+export type PivotFailure = {
+  status: "error";
+  operation: PivotOperation;
+  kind: "invalid" | "access" | "timeout" | "connection" | "query";
+  message: string;
+  details?: Schemas["ApiError"]["details"];
+  definition?: Schemas["PivotDefinition"];
+};
+
+export type PivotGridState = ({ status: "idle" }
+  | { status: "loading"; operation: PivotOperation }
   | { status: "cancelled" }
-  | { status: "ready"; result: PivotResult }
-  | { status: "error"; message: string; details?: Schemas["ApiError"]["details"] };
+  | PivotFailure) & { snapshot?: PivotSnapshot }
+  | { status: "ready"; snapshot: PivotSnapshot };

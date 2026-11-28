@@ -5,7 +5,7 @@ import { formatMeasureValue } from "../src/reports/measureDisplay.ts";
 import { createPivotRunner, PivotRequestError } from "../src/reports/pivotRun.ts";
 import { buildPivotGrid, memberDisplay, newGridLayout, visibleAxis } from "../src/reports/pivotGrid.ts";
 import { visibleIntersection } from "../src/reports/pivotMatrix.ts";
-import { defaultReportLayout, pivotDefinition, reportDefinition, restoreDraft } from "../src/reports/state.ts";
+import { defaultReportLayout, matchesPivot, pivotDefinition, reportDefinition, restoreDraft } from "../src/reports/state.ts";
 
 test("measure formatting preserves exact digits and applies the declared scale", () => {
   assert.equal(formatMeasureValue("-9223372036854775808", { format: "integer" }), "-9,223,372,036,854,775,808");
@@ -37,12 +37,19 @@ const accepted = (queryId) => ({ queryId, status: "queued" });
 const completed = (queryId, result = { rows: [], columns: [], cells: [], measures: [] }) => ({
   queryId, status: "completed", result,
 });
+const savedReport = {
+  id: "saved", name: "Example", updatedAt: "2026-11-27T12:00:00Z", definition: {
+    formatVersion: 2, pivot: definition, layout: defaultReportLayout,
+    display: { memberLabels: "both", measureAxis: "rows", excludeZeros: true },
+  },
+};
 
 function setup(overrides = {}) {
   const states = [];
   const cancellations = [];
   const runner = createPivotRunner({
     start: async () => accepted("first"),
+    confirmReport: async () => {},
     read: async (id) => completed(id),
     cancel: async (id) => { cancellations.push(id); },
     ...overrides,
@@ -126,7 +133,7 @@ test("a late result from an earlier run cannot replace the latest result", async
 
   const latestState = states.at(-1);
   assert.equal(latestState.status, "ready");
-  assert.equal(latestState.result, latest.result);
+  assert.equal(latestState.snapshot.result, latest.result);
   oldPoll.resolve(completed("order-lines"));
   await setImmediate();
   assert.equal(states.at(-1), latestState);
@@ -135,20 +142,17 @@ test("a late result from an earlier run cannot replace the latest result", async
 test("a rejected pivot preserves structured validation details", async () => {
   const details = [{ path: "/measures/0", message: "Unknown measure." }];
   const { runner, states } = setup({
-    start: async () => { throw new PivotRequestError("Invalid pivot.", details); },
+    start: async () => { throw new PivotRequestError("Invalid pivot.", details, "invalid_pivot"); },
   });
   runner.run(definition);
   await setImmediate();
-  assert.deepEqual(states.at(-1), { status: "error", message: "Invalid pivot.", details });
+  assert.deepEqual(states.at(-1), { status: "error", operation: "run", kind: "invalid", message: "Invalid pivot.", details, definition });
 });
 
 test("refresh uses the shared query loop and applies only the active saved snapshot", async () => {
   const pending = Promise.withResolvers();
   const received = [];
-  const draft = { formatVersion: 2, pivot: definition, layout: defaultReportLayout, display: {
-    memberLabels: "both", measureAxis: "rows", excludeZeros: true,
-  } };
-  const report = { id: "saved", name: "Example", updatedAt: "2026-11-27T12:00:00Z", definition: draft };
+  const report = savedReport;
   const { runner, states, cancellations } = setup({
     refresh: (id) => id === "slow" ? pending.promise : Promise.resolve({ ...accepted("fresh"), report }),
   });
@@ -162,6 +166,109 @@ test("refresh uses the shared query loop and applies only the active saved snaps
   assert.equal(states.at(-1).status, "ready");
 });
 
+test("a timed-out refresh retains the same result and timestamp after both access checks", async () => {
+  const proof = Promise.withResolvers();
+  const reads = [];
+  const checkedReports = [];
+  let attempt = 0;
+  const { runner, states } = setup({
+    refresh: async () => ({ ...accepted(attempt++ === 0 ? "timeout" : "retry"), report: savedReport }),
+    confirmReport: (id) => { checkedReports.push(id); return proof.promise; },
+    read: async (id) => {
+      reads.push(id);
+      return id === "timeout" ? { queryId: id, status: "failed", error: {
+        code: "query_timeout", message: "The query exceeded its time limit.",
+      } } : completed(id);
+    },
+  });
+  runner.run(definition);
+  await setImmediate();
+  const previous = states.at(-1).snapshot;
+  assert.ok(Date.parse(previous.completedAt));
+
+  runner.refresh(savedReport.id, () => {});
+  await setImmediate();
+  assert.equal(states.at(-1).kind, "timeout");
+  assert.equal(states.at(-1).snapshot, undefined);
+  assert.deepEqual(reads, ["first", "timeout", "first"]);
+  assert.deepEqual(checkedReports, [savedReport.id]);
+  proof.resolve();
+  await setImmediate();
+  assert.equal(states.at(-1).snapshot, previous);
+
+  runner.refresh(savedReport.id, () => {});
+  await setImmediate();
+  assert.equal(states.at(-1).status, "ready");
+  assert.equal(states.at(-1).snapshot.queryId, "retry");
+  assert.notEqual(states.at(-1).snapshot, previous);
+});
+
+test("access loss clears a result even if its prior query could still be read", async () => {
+  const reads = [];
+  const { runner, states } = setup({
+    refresh: async () => { throw new PivotRequestError("Report not found.", undefined, "report_not_found"); },
+    read: async (id) => { reads.push(id); return completed(id); },
+  });
+  runner.run(definition);
+  await setImmediate();
+  runner.refresh(savedReport.id, () => {});
+  await setImmediate();
+  assert.equal(states.at(-1).kind, "access");
+  assert.equal(states.at(-1).snapshot, undefined);
+  assert.deepEqual(reads, ["first"]);
+  runner.run(definition);
+  assert.equal(states.at(-1).snapshot, undefined);
+});
+
+test("lost connectivity shows a distinct state and hides a result whose access cannot be checked", async () => {
+  let disconnected = false;
+  const { runner, states } = setup({
+    refresh: async () => { throw new TypeError("Failed to fetch"); },
+    read: async (id) => {
+      if (disconnected) throw new TypeError("Failed to fetch");
+      return completed(id);
+    },
+  });
+  runner.run(definition);
+  await setImmediate();
+  disconnected = true;
+  runner.refresh(savedReport.id, () => {});
+  await setImmediate();
+  assert.equal(states.at(-1).kind, "connection");
+  assert.equal(states.at(-1).snapshot, undefined);
+});
+
+test("changing reports aborts pending result verification even if the response still arrives", async () => {
+  const pending = Promise.withResolvers();
+  let proofSignal;
+  const { runner, states } = setup({
+    refresh: async () => ({ ...accepted("second"), report: savedReport }),
+    confirmReport: (_id, signal) => { proofSignal = signal; return pending.promise; },
+    read: (id) => id === "second" ? new Promise(() => {}) : Promise.resolve(completed(id)),
+  });
+  runner.run(definition);
+  await setImmediate();
+  runner.refresh(savedReport.id, () => {});
+  await setImmediate();
+  runner.cancel();
+  runner.clear();
+  pending.resolve();
+  await setImmediate();
+  assert.equal(proofSignal.aborted, true);
+  assert.deepEqual(states.at(-1), { status: "idle" });
+});
+
+test("freshness follows the query definition, including axis order and exact filter values", () => {
+  const filter = { value: { value: "9007199254740993", type: "integer" }, operator: "equals", fieldId: "event-id" };
+  const pivot = { ...definition, filters: [filter], rows: ["region", "event-type"] };
+  const draft = restoreDraft({ ...savedReport.definition, pivot });
+  assert.equal(matchesPivot(draft, pivot), true);
+  assert.equal(matchesPivot({ ...draft, display: { ...draft.display, excludeZeros: false } }, pivot), true);
+  assert.equal(matchesPivot({ ...draft, rows: [...draft.rows].reverse() }, pivot), false);
+  assert.equal(matchesPivot({ ...draft, measures: [] }, pivot), false);
+  assert.equal(matchesPivot(draft, { ...pivot, filters: [{ ...filter, value: { ...filter.value, value: "9007199254740992" } }] }), false);
+});
+
 test("disposing the prior session drops a delayed refresh receipt and pending pivot result", async () => {
   const pendingRefresh = Promise.withResolvers();
   const received = [];
@@ -169,7 +276,7 @@ test("disposing the prior session drops a delayed refresh receipt and pending pi
   first.runner.refresh("saved", (report) => received.push(report));
   await setImmediate();
   first.runner.dispose();
-  pendingRefresh.resolve({ ...accepted("refresh"), report: { id: "saved" } });
+  pendingRefresh.resolve({ ...accepted("refresh"), report: savedReport });
 
   const pendingPoll = Promise.withResolvers();
   let signal;

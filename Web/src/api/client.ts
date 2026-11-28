@@ -143,15 +143,18 @@ export function createWorkspaceApi(
     return {
       async start(body) {
         const { data, error } = await api.POST("/api/v1/pivots", { params: { header }, body });
-        if (!data) throw new PivotRequestError(error?.message ?? "Could not start the pivot.", error?.details);
+        if (!data) throw new PivotRequestError(error?.message ?? "Could not start the pivot.", error?.details, error?.code);
         return data;
       },
       async refresh(reportId) {
         const { data, error } = await api.POST("/api/v1/reports/{reportId}/refresh", {
           params: { path: { reportId }, header },
         });
-        if (!data) throw new PivotRequestError(error?.message ?? "Could not refresh the report.", error?.details);
+        if (!data) throw new PivotRequestError(error?.message ?? "Could not refresh the report.", error?.details, error?.code);
         return data;
+      },
+      async confirmReport(reportId, signal) {
+        await readReport(reportId, signal);
       },
       async read(queryId, signal) {
         const { data, error } = await api.GET("/api/v1/pivots/{queryId}", {
@@ -159,7 +162,7 @@ export function createWorkspaceApi(
           cache: "no-store",
           signal,
         });
-        if (!data) throw new PivotRequestError(error?.message ?? "Could not read the pivot.", error?.details);
+        if (!data) throw new PivotRequestError(error?.message ?? "Could not read the pivot.", error?.details, error?.code);
         return data;
       },
       async cancel(queryId) {
@@ -167,7 +170,7 @@ export function createWorkspaceApi(
           params: { path: { queryId }, header },
         });
         if (!response.ok && !(response.status === 409 && error?.code === "query_finished")) {
-          throw new PivotRequestError(error?.message ?? "Could not cancel the pivot.", error?.details);
+          throw new PivotRequestError(error?.message ?? "Could not cancel the pivot.", error?.details, error?.code);
         }
       },
     };

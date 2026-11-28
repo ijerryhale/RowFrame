@@ -94,19 +94,21 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     return true;
   }, label);
 
-  async function finishSignIn(account) {
+  async function finishSignIn(account, restoringDraft = false) {
     const names = {
       "fixture-analyst": "Fixture analyst", "fixture-restricted": "Fixture restricted analyst",
       "fixture-admin": "Fixture Development administrator", "fixture-test-admin": "Fixture Test administrator",
     };
     await click(`button[name=account][value='${account}']`);
-    await waitFor((name) => {
+    await waitFor((name, restoringDraft) => {
       const consent = document.querySelector('button[value="consent"]');
       if (consent) { consent.click(); return false; }
+      if (!document.body?.innerText.includes("Signed in as " + name)) return false;
+      if (restoringDraft) return document.body.innerText.includes("Unsaved draft restored.");
       const browser = document.querySelector(".dataset-browser:not([hidden])");
-      return document.body?.innerText.includes("Signed in as " + name) && browser &&
+      return browser &&
         (!!browser.querySelector(".dataset-link") || browser.innerText.includes("This account has no dataset access."));
-    }, names[account]);
+    }, names[account], restoringDraft);
   }
 
   async function signIn(account, scope) {
@@ -216,7 +218,8 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     const expected = sql(query).split("\n").sort();
     const actual = await waitFor((measureCount, hasColumns) => {
       const table = document.querySelector(".pivot-results table");
-      if (!table) return false;
+      if (!table || [...document.querySelectorAll(".report-builder button")]
+        .some((button) => button.textContent === "Cancel" && !button.disabled)) return false;
       const columnIDs = new Map([...table.tHead.querySelectorAll('[data-column-header="value"]')]
         .map((header) => [header.dataset.pathKey, header.querySelector(".member-id")?.textContent]));
       return [...table.querySelectorAll('tbody[data-row-kind="detail"] tr')].flatMap((row) => {
@@ -241,6 +244,10 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
   const addMeasure = (id) => select("[aria-label='Add measure']", id);
   const runSelector = ".report-builder button[type=submit]";
   const run = () => click(runSelector);
+  const resultTime = (after) => waitFor((after) => {
+    const timestamp = document.querySelector(".pivot-results time")?.dateTime;
+    return timestamp && (!after || timestamp > after) && timestamp;
+  }, after ?? null);
   const zone = (name) => `[data-placement-zone="${name}"]`;
   const library = (id) => `[data-library-id="${id}"] > span`;
   const chip = (name, id) => `${zone(name)} [data-placement-id="${id}"]`;
@@ -794,11 +801,16 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await run();
     await compareGrid(legacySQL, 2, true);
     const swap = ".field-arrangement > div > .report-actions button";
+    const beforeSwap = await resultTime();
     await activate(swap);
     await focusIs(swap);
+    await visible("Results are out of date.");
+    assert.equal(await resultTime(), beforeSwap);
+    await compareGrid(legacySQL, 2, true);
     await run();
     await compareGrid("SELECT channel_id, region_id, SUM(line_amount), COUNT(*) FROM rowframe_fixture.approved_order_lines " +
       "GROUP BY channel_id, region_id", 2, true);
+    assert.equal(await evaluate(() => document.querySelector(".pivot-results").innerText.includes("out of date")), false);
     await activate(swap);
     assert.deepEqual([(await draft()).rows, (await draft()).columns], [["region"], ["channel"]]);
     await run();
@@ -806,26 +818,57 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await save(reportName("order lines"));
     await reopen(reportName("order lines"));
     sql("INSERT INTO rowframe_fixture.order_lines VALUES (18446744073709551024, 9007199254740993, 12, 0.05)");
+    let previousRefresh, previousGrid;
     try {
       await button("Refresh saved report");
       await compareGrid(legacySQL, 2, true);
+      previousRefresh = await resultTime();
+      previousGrid = await evaluate(() => document.querySelector(".pivot-results table").innerText);
     } finally {
       sql("DELETE FROM rowframe_fixture.order_lines WHERE order_line_id=18446744073709551024");
     }
     await withLockedLines(async () => {
       await button("Refresh saved report");
+      await visible("The query timed out.");
+      assert.equal(await resultTime(), previousRefresh);
+      assert.equal(await evaluate(() => document.querySelector(".pivot-results table").innerText), previousGrid);
+    });
+    await button("Retry");
+    const retriedAt = await resultTime(previousRefresh);
+    await compareGrid(legacySQL, 2, true);
+    assert.equal(await evaluate(() => !!document.querySelector(".pivot-results [role='alert']")), false);
+    await withLockedLines(async () => {
+      await button("Refresh saved report");
       await button("Cancel");
       await visible("Pivot cancelled.");
     });
-    assert.equal(await evaluate(() => !!document.querySelector(".pivot-results table")), false);
-    await button("Refresh saved report");
+    assert.equal(await resultTime(), retriedAt);
     await compareGrid(legacySQL, 2, true);
+
+    await activate(swap);
+    const unsaved = await draft();
+    await evaluate(() => {
+      void fetch("/api/v1/session", { cache: "no-store" }).then((response) => response.json()).then(({ csrfToken }) =>
+        fetch("/api/v1/session/sign-out", { method: "POST", headers: { "X-CSRF-Token": csrfToken } }),
+      ).then((response) => { window.rf35SessionEnded = response.status; });
+    });
+    await waitFor(() => window.rf35SessionEnded === 204);
+    await run();
+    await visible("Your session ended. Sign in again to continue.");
+    await button("Sign in");
+    await finishSignIn("fixture-analyst", true);
+    assert.deepEqual(await draft(), unsaved);
+    assert.equal(await evaluate(() => !!document.querySelector(".pivot-results time, .pivot-results table")), false);
+    await activate(swap);
+    await save(reportName("order lines"));
+
     await button("Browse datasets");
     await keyboardOpen("order events", "Order events");
     await addRow("region");
     await addMeasure("row-count");
     await activate(runSelector);
     await focusIs("#report-input-selected-region[aria-invalid='true']");
+    await visible("Apply the required report inputs before running.");
     await visible("Apply a selection for this required input.");
     await activate("#report-input-selected-region");
     await fill("Search members by ID or label", "West");
@@ -936,8 +979,17 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await run();
     await compareGrid("SELECT territory_id, COUNT(*) FROM rowframe_fixture.approved_order_events " +
       "WHERE territory_id=9007199254740994 GROUP BY territory_id", 1, false);
+    const beforeEmpty = await resultTime();
+    await arrange("filters", "event-id", "edit");
+    await choose("Operator", "lessThan");
+    await fill("Value", "0");
+    await button("Apply filter");
+    await run();
+    await visible("No matching data.");
+    await resultTime(beforeEmpty);
+    assert.equal(await evaluate(() => !!document.querySelector(".pivot-results table")), false);
     await button("Sign out");
-    console.log("Verified keyboard and drag placements, SQL transpose, saved layouts, and the report actions.");
+    console.log("Verified keyboard and drag placements, saved layouts, report actions, stale and empty results, timeout recovery, cancellation, and draft reauthentication.");
 
     sql(`CREATE SCHEMA ${pagingSchema}`);
     pagingCreated = true;
@@ -1066,9 +1118,12 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
       await open("Report definition");
       await waitFor(() => document.querySelector(".report-definition[open]").innerText.includes("inspection_id"));
 
-      await button("Browse datasets");
       sql("REVOKE SELECT ON rowframe_catalog.inspections FROM 'rowframe_query'@'127.0.0.1'");
       inspectionGranted = false;
+      await button("Refresh saved report");
+      await visible("Report or result access is unavailable.");
+      assert.equal(await evaluate(() => !!document.querySelector(".pivot-results time, .pivot-results table")), false);
+      await button("Browse datasets");
       await select(".report-pickers label select", repairId);
       await visible("The source is no longer available.");
       assert.equal(await evaluate(() => !!document.querySelector(".report-definition, .report-repair, .pivot-results table")), false);
@@ -1196,6 +1251,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await fill("Value", "999999999999999999999999999999999999");
     await button("Apply filter");
     await run();
+    await visible("Check the report inputs.");
     await click('.pivot-results a[href="#report-filter-0"]');
     await focusIs("#report-filter-0[aria-invalid=true]");
     await waitFor(() => document.getElementById(document.activeElement.getAttribute("aria-describedby"))?.textContent ===
