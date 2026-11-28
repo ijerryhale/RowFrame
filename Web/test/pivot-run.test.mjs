@@ -5,7 +5,7 @@ import { formatMeasureValue } from "../src/reports/measureDisplay.ts";
 import { createPivotRunner, PivotRequestError } from "../src/reports/pivotRun.ts";
 import { buildPivotGrid, memberDisplay, newGridLayout, visibleAxis } from "../src/reports/pivotGrid.ts";
 import { visibleIntersection } from "../src/reports/pivotMatrix.ts";
-import { pivotDefinition, restoreDraft } from "../src/reports/state.ts";
+import { defaultReportLayout, pivotDefinition, reportDefinition, restoreDraft } from "../src/reports/state.ts";
 
 test("measure formatting preserves exact digits and applies the declared scale", () => {
   assert.equal(formatMeasureValue("-9223372036854775808", { format: "integer" }), "-9,223,372,036,854,775,808");
@@ -145,7 +145,7 @@ test("a rejected pivot preserves structured validation details", async () => {
 test("refresh uses the shared query loop and applies only the active saved snapshot", async () => {
   const pending = Promise.withResolvers();
   const received = [];
-  const draft = { formatVersion: 1, pivot: definition, display: {
+  const draft = { formatVersion: 2, pivot: definition, layout: defaultReportLayout, display: {
     memberLabels: "both", measureAxis: "rows", excludeZeros: true,
   } };
   const report = { id: "saved", name: "Example", updatedAt: "2026-11-27T12:00:00Z", definition: draft };
@@ -191,9 +191,9 @@ test("disposing the prior session drops a delayed refresh receipt and pending pi
   assert.deepEqual(second.states.map(({ status }) => status), ["loading"]);
 });
 
-test("saved definitions restore placements, exact typed values, input order, and display options", () => {
+test("saved definitions restore ordered placements, exact typed selections, layout, and display options", () => {
   const saved = {
-    formatVersion: 1,
+    formatVersion: 2,
     pivot: {
       ...definition,
       rows: ["warehouse", "region"],
@@ -211,10 +211,20 @@ test("saved definitions restore placements, exact typed values, input order, and
       ],
     },
     display: { memberLabels: "id", measureAxis: "rows", excludeZeros: true },
+    layout: {
+      levels: [
+        { fieldId: "warehouse", direction: "desc", measureId: "sum-line-amount", subtotal: false },
+        { fieldId: "channel", direction: "asc", subtotal: true },
+      ],
+      showRowTotals: false, showColumnTotals: true, showGrandTotal: false,
+    },
   };
   const draft = restoreDraft(saved);
   assert.deepEqual(pivotDefinition(draft), saved.pivot);
   assert.deepEqual(draft.display, saved.display);
+  assert.deepEqual(reportDefinition(draft), saved);
+  const edited = reportDefinition({ ...draft, columns: [], measures: ["row-count"] });
+  assert.deepEqual(edited.layout.levels, [{ fieldId: "warehouse", direction: "desc", subtotal: false }]);
 });
 
 test("the grid preserves axis and measure order, identity, and exact values", () => {

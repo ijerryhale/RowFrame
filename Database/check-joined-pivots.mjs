@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { savedDefinition } from "./report-fixture.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -178,9 +179,7 @@ try {
   assertMySQL(nullOnly.result, "LEFT", "AND o.site_id IS NOT NULL AND o.customer_label IS NULL");
   assert.equal(nullOnly.result.rows[0].members[0].memberId, null);
   assert.equal(nullOnly.result.totals.at(-1).values[1].value, "1");
-  const savedNulls = await json(await analyst.write("POST", reports, { name: "Matched NULL customers", definition: {
-    formatVersion: 1, pivot: nullPivot, display: { memberLabels: "label", measureAxis: "columns", excludeZeros: false },
-  } }), 201);
+  const savedNulls = await json(await analyst.write("POST", reports, { name: "Matched NULL customers", definition: savedDefinition(nullPivot, { memberLabels: "label" }) }), 201);
   savedIds.push(savedNulls.id);
   assert.deepEqual((await json(await analyst.get(`${reports}/${savedNulls.id}`), 200)).definition.pivot, nullPivot);
   assert.deepEqual((await run(analyst, undefined, `${reports}/${savedNulls.id}/refresh`)).result, nullOnly.result);
@@ -208,9 +207,7 @@ try {
   }
   const baseAlias = await run(analyst, { ...definition, rows: [field("rf_join_column_0")], columns: [] });
   assert.equal(baseAlias.result.rows[0].members[0].label, "base field");
-  const saved = await json(await analyst.write("POST", reports, { name: "Joined order lines", definition: {
-    formatVersion: 1, pivot: definition, display: { memberLabels: "label", measureAxis: "columns", excludeZeros: false },
-  } }), 201);
+  const saved = await json(await analyst.write("POST", reports, { name: "Joined order lines", definition: savedDefinition(definition, { memberLabels: "label" }) }), 201);
   savedIds.push(saved.id);
   const refresh = reports + "/" + saved.id + "/refresh";
   assert.deepEqual((await run(analyst, undefined, refresh)).result, scored.result);

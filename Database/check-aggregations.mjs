@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { savedDefinition } from "./report-fixture.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -74,7 +75,7 @@ async function run(caller, definition, path = pivots) {
 }
 
 async function save(caller, name, definition) {
-  const saved = await json(await caller.post(reports, { name, definition: { formatVersion: 1, pivot: definition, display } }), 201);
+  const saved = await json(await caller.post(reports, { name, definition: savedDefinition(definition, display) }), 201);
   savedIds.push(saved.id);
   return saved;
 }

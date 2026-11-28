@@ -10,9 +10,37 @@ struct ReportDefinition: Content {
         let excludeZeros: Bool
     }
 
+    struct Layout: Codable, Sendable {
+        struct Level: Codable, Sendable {
+            enum Direction: String, Codable, Sendable { case asc, desc }
+            let fieldId: String
+            let direction: Direction
+            let measureId: String?
+            let subtotal: Bool
+        }
+
+        let levels: [Level]
+        let showRowTotals: Bool
+        let showColumnTotals: Bool
+        let showGrandTotal: Bool
+
+        func applies(to pivot: PivotRequest) -> Bool {
+            let axes = Set(pivot.rows + pivot.columns)
+            let measures = Set(pivot.measures)
+            let fields = Set(levels.map(\.fieldId))
+            return fields.count == levels.count && fields.isSubset(of: axes) &&
+                levels.allSatisfy { level in level.measureId.map(measures.contains) ?? true }
+        }
+    }
+
     let formatVersion: Int
     let pivot: PivotRequest
     let display: Display
+    let layout: Layout
+
+    var isSupported: Bool {
+        formatVersion == 2 && layout.applies(to: pivot)
+    }
 }
 
 struct SaveReportRequest: Content {
@@ -20,11 +48,24 @@ struct SaveReportRequest: Content {
     let definition: ReportDefinition
 }
 
+struct ReportNameRequest: Content {
+    let name: String
+}
+
 struct SavedReport: Content {
     let id: String
     let name: String
     let updatedAt: String
     let definition: ReportDefinition
+
+    var entityTag: String { "\"\(updatedAt)\"" }
+
+    func response(status: HTTPResponseStatus = .ok) throws -> Response {
+        let response = Response(status: status)
+        try response.content.encode(self)
+        response.headers.replaceOrAdd(name: "ETag", value: entityTag)
+        return response
+    }
 }
 
 struct ReportList: Content {
@@ -42,14 +83,18 @@ struct ReportRoutes: Sendable {
     let pivots: PivotRoutes
     private let store = try? MySQLReportStore()
     private static let forbidden = APIProblem(.forbidden, code: "report_forbidden", message: "This account cannot access the saved report.")
+    private static let changed = APIProblem(.preconditionFailed, code: "report_changed", message: "The saved report changed. Reopen it and try again.")
 
     func register(on signedIn: any RoutesBuilder) {
         let reports = signedIn.grouped("reports")
         reports.get(use: list)
-        reports.get(":reportId", use: open)
+        reports.get(":reportId", use: read)
         let writable = reports.grouped(RequireCSRF())
         writable.on(.POST, body: .collect(maxSize: "32kb"), use: create)
         writable.on(.PUT, ":reportId", body: .collect(maxSize: "32kb"), use: update)
+        writable.on(.PATCH, ":reportId", body: .collect(maxSize: "2kb"), use: rename)
+        writable.on(.POST, ":reportId", "duplicate", body: .collect(maxSize: "2kb"), use: duplicate)
+        writable.delete(":reportId", use: delete)
         writable.post(":reportId", "refresh", use: refresh)
     }
 
@@ -107,6 +152,21 @@ struct ReportRoutes: Sendable {
         return report
     }
 
+    private func read(_ request: Request) async throws -> Response {
+        try await open(request).response()
+    }
+
+    private func currentForWrite(_ request: Request) async throws -> SavedReport {
+        let current = try await open(request)
+        let versions = request.headers["If-Match"]
+        guard !versions.isEmpty else {
+            throw APIProblem(.init(statusCode: 428), code: "report_revision_required",
+                             message: "Reopen the saved report before changing it.")
+        }
+        guard versions == [current.entityTag] else { throw Self.changed }
+        return current
+    }
+
     private func create(_ request: Request) async throws -> Response {
         let owner = ReportOwner(try request.auth.require(WorkspaceAccess.self))
         let input = try await validatedInput(request)
@@ -114,19 +174,50 @@ struct ReportRoutes: Sendable {
         let report = try await withStore { store in
             try await store.create(input, owner: owner, on: request.eventLoop)
         }
-        let response = Response(status: .created)
-        try response.content.encode(report)
-        return response
+        return try report.response(status: .created)
     }
 
-    private func update(_ request: Request) async throws -> SavedReport {
-        let current = try await open(request)
+    private func update(_ request: Request) async throws -> Response {
+        let current = try await currentForWrite(request)
         let owner = ReportOwner(try request.auth.require(WorkspaceAccess.self))
         let input = try await validatedInput(request)
         try request.auth.require(BrowserSession.self).requireActive()
-        return try await withStore { store in
+        let report = try await withStore { store in
             try await store.update(input, replacing: current, owner: owner, on: request.eventLoop)
         }
+        return try report.response()
+    }
+
+    private func rename(_ request: Request) async throws -> Response {
+        let current = try await currentForWrite(request)
+        let owner = ReportOwner(try request.auth.require(WorkspaceAccess.self))
+        let name = try decodeName(request)
+        try request.auth.require(BrowserSession.self).requireActive()
+        let report = try await withStore { store in
+            try await store.rename(current, name: name, owner: owner, on: request.eventLoop)
+        }
+        return try report.response()
+    }
+
+    private func duplicate(_ request: Request) async throws -> Response {
+        let current = try await currentForWrite(request)
+        let owner = ReportOwner(try request.auth.require(WorkspaceAccess.self))
+        let name = try decodeName(request)
+        try request.auth.require(BrowserSession.self).requireActive()
+        let report = try await withStore { store in
+            try await store.duplicate(current, name: name, owner: owner, on: request.eventLoop)
+        }
+        return try report.response(status: .created)
+    }
+
+    private func delete(_ request: Request) async throws -> HTTPStatus {
+        let current = try await currentForWrite(request)
+        let owner = ReportOwner(try request.auth.require(WorkspaceAccess.self))
+        try request.auth.require(BrowserSession.self).requireActive()
+        try await withStore { store in
+            try await store.delete(current, owner: owner, on: request.eventLoop)
+        }
+        return .noContent
     }
 
     private struct RefreshReceipt: Content {
@@ -145,15 +236,24 @@ struct ReportRoutes: Sendable {
 
     private func validatedInput(_ request: Request) async throws -> SaveReportRequest {
         guard let input = try? request.content.decode(SaveReportRequest.self),
-              input.definition.formatVersion == 1 else {
+              input.definition.isSupported else {
             throw APIProblem(.unprocessableEntity, code: "invalid_report", message: "Check the report definition and format version.")
         }
-        let name = input.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = try validatedName(input.name)
+        try await pivots.validateReportPivot(input.definition.pivot, access: request.auth.require(WorkspaceAccess.self), on: request.eventLoop)
+        return SaveReportRequest(name: name, definition: input.definition)
+    }
+
+    private func decodeName(_ request: Request) throws -> String {
+        try validatedName((try? request.content.decode(ReportNameRequest.self))?.name ?? "")
+    }
+
+    private func validatedName(_ input: String) throws -> String {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.unicodeScalars.count <= 120 else {
             throw APIProblem(.unprocessableEntity, code: "invalid_report", message: "Enter a report name of 1 to 120 characters.")
         }
-        try await pivots.validateReportPivot(input.definition.pivot, access: request.auth.require(WorkspaceAccess.self), on: request.eventLoop)
-        return SaveReportRequest(name: name, definition: input.definition)
+        return name
     }
 
     private func withStore<T>(_ perform: (MySQLReportStore) async throws -> T) async throws -> T {
@@ -165,7 +265,7 @@ struct ReportRoutes: Sendable {
         } catch ReportStoreError.notFound {
             throw APIProblem(.notFound, code: "report_not_found", message: "Report not found.")
         } catch ReportStoreError.changed {
-            throw APIProblem(.conflict, code: "report_changed", message: "The saved report changed. Reopen it and try again.")
+            throw Self.changed
         } catch {
             throw APIProblem(.serviceUnavailable, code: "report_store_unavailable", message: "The report store could not complete the request.")
         }

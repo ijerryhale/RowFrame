@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { savedDefinition } from "./report-fixture.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -250,9 +251,7 @@ try {
   ])), scopedResult);
   const scopedDates = await json(await analyst.post(members(curated, dateField), { inputs }), 200);
   assert.deepEqual(scopedDates.members.map(({ id }) => id), [lower.value, upper.value]);
-  const dateReport = await json(await analyst.post(reports, { name: "Typed date range", definition: {
-    formatVersion: 1, pivot: scoped, display: { memberLabels: "both", measureAxis: "columns", excludeZeros: false },
-  } }), 201);
+  const dateReport = await json(await analyst.post(reports, { name: "Typed date range", definition: savedDefinition(scoped) }), 201);
   savings.push(dateReport.id);
   assert.deepEqual((await json(await analyst.get(reports + "/" + dateReport.id), 200)).definition.pivot, scoped);
   assert.deepEqual(await run(analyst, undefined, reports + "/" + dateReport.id + "/refresh"), scopedResult);
@@ -287,7 +286,7 @@ try {
   }])), 422, "invalid_pivot");
   const saved = await json(await analyst.post(reports, {
     name: "Reporting calendar",
-    definition: { formatVersion: 1, pivot: filtered, display: { memberLabels: "both", measureAxis: "columns", excludeZeros: false } },
+    definition: savedDefinition(filtered),
   }), 201);
   savings.push(saved.id);
   assert.deepEqual(await json(await analyst.get(reports + "/" + saved.id), 200), saved);

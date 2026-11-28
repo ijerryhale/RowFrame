@@ -1,22 +1,77 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import type { Dataset, DatasetSummary, ReportSummary, SavedReport, WorkspaceApi } from "../api/client";
+import type { Dataset, DatasetSummary, ReportRevision, ReportSummary, SavedReport, WorkspaceApi } from "../api/client";
 import { DatasetBrowser } from "./DatasetBrowser";
 import { FieldArrangement } from "./FieldArrangement";
 import { createPivotRunner, PivotRequestError } from "./pivotRun";
 import { FieldEstimates, type AvailableFieldProfile } from "./FieldEstimates";
 import { InputPanel } from "./InputPanel";
 import { measureLabel } from "./measureDisplay";
-import { newGridLayout, type Rollups } from "./pivotGrid";
+import type { GridLayout, Rollups } from "./pivotGrid";
 import { PivotTable } from "./PivotTable";
 import { canRestoreDraft, clearSessionDraft, readSessionDraft, writeSessionDraft, type SessionDraft } from "./sessionDraft";
 import { inputControlId, selectionControlId } from "./selections";
-import { newDraft, pivotDefinition, pivotInputs, restoreDraft, type PivotGridState, type ReportDraft } from "./state";
+import {
+  defaultReportLayout, newDraft, pivotDefinition, pivotInputs, reportDefinition, restoreDraft,
+  type PivotGridState, type ReportDraft, type ReportLayout,
+} from "./state";
 
 type Runner = ReturnType<typeof createPivotRunner>;
 type Resource<T> = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; value: T };
 type Editor = SessionDraft & { dirty: boolean; instance: number };
 type SaveState = { status: "idle" | "saving" | "saved" } | { status: "error"; message: string; details?: PivotRequestError["details"] };
 type Recovery = { message: string; dataset?: Dataset };
+type ReportAction = "rename" | "duplicate" | "delete";
+
+const actionNames = { rename: "Rename report", duplicate: "Duplicate report", delete: "Delete report" };
+
+function savedRevision({ savedId, savedUpdatedAt }: Editor): ReportRevision | undefined {
+  return savedId && savedUpdatedAt ? { id: savedId, updatedAt: savedUpdatedAt } : undefined;
+}
+
+function ReportActionDialog({ action, reportName, dirty, pending, error, onClose, onSubmit }: {
+  action: ReportAction;
+  reportName: string;
+  dirty: boolean;
+  pending: boolean;
+  error?: string;
+  onClose: () => void;
+  onSubmit: (name: string) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [name, setName] = useState(() => action === "duplicate" ? Array.from(reportName).slice(0, 115).join("") + " copy" : reportName);
+  const deleting = action === "delete";
+
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+
+  return (
+    <dialog className="report-action-dialog" ref={dialog} aria-labelledby="report-action-heading"
+      aria-describedby={deleting ? "report-delete-description" : undefined}
+      onCancel={(event) => { event.preventDefault(); if (!pending) onClose(); }}>
+      <form onSubmit={(event) => { event.preventDefault(); onSubmit(name); }}>
+        <h3 id="report-action-heading">{actionNames[action]}</h3>
+        {deleting ? <p id="report-delete-description">
+          Permanently delete “{reportName}”?{dirty && " Unsaved changes to this report will also be discarded."}
+        </p> : (
+          <label>
+            New report name
+            <input required autoFocus value={name} disabled={pending} onChange={({ target }) => setName(target.value)} />
+          </label>
+        )}
+        {error && <p className="report-error" role="alert">{error}</p>}
+        <div className="report-actions">
+          <button type="button" className="cancel-pivot" autoFocus={deleting} disabled={pending} onClick={onClose}>Cancel</button>
+          <button type="submit" className={deleting ? "delete-report" : "run-pivot"} disabled={pending}>
+            {pending ? "Working…" : actionNames[action]}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
 
 function ReportError({ message, details, draft }: { message: string; details?: PivotRequestError["details"]; draft?: ReportDraft }) {
   return (
@@ -41,21 +96,51 @@ function ReportError({ message, details, draft }: { message: string; details?: P
   );
 }
 
-function Results({ state, rowFields, columnFields, draft, measureLabels, measureRollups }: {
+function Results({ state, rowFields, columnFields, draft, measureLabels, measureRollups, disabled, onLayoutChange }: {
   state: PivotGridState;
   rowFields: readonly { id: string; label: string }[];
   columnFields: readonly { id: string; label: string }[];
   draft: ReportDraft;
   measureLabels: ReadonlyMap<string, { label: string }>;
   measureRollups: ReadonlyMap<string, Rollups>;
+  disabled: boolean;
+  onLayoutChange: (settings: ReportLayout) => void;
 }) {
-  const [layout, setLayout] = useState(newGridLayout);
+  const [collapsed, setCollapsed] = useState<{ rows: ReadonlySet<string>; columns: ReadonlySet<string> }>(
+    () => ({ rows: new Set(), columns: new Set() }),
+  );
+  const settings = draft.layout ?? defaultReportLayout;
+  const layout = useMemo<GridLayout>(() => {
+    const levels = new Map(settings.levels.map((level) => [level.fieldId, level]));
+    return {
+      rows: { levels, collapsed: collapsed.rows, showTotal: settings.showColumnTotals },
+      columns: { levels, collapsed: collapsed.columns, showTotal: settings.showRowTotals },
+      showGrandTotal: settings.showGrandTotal,
+    };
+  }, [collapsed, settings]);
+
+  function changeLayout(next: GridLayout) {
+    if (next.rows.collapsed !== collapsed.rows || next.columns.collapsed !== collapsed.columns) {
+      setCollapsed({ rows: next.rows.collapsed, columns: next.columns.collapsed });
+    }
+    if (next.rows.levels === layout.rows.levels && next.columns.levels === layout.columns.levels &&
+        next.rows.showTotal === layout.rows.showTotal && next.columns.showTotal === layout.columns.showTotal &&
+        next.showGrandTotal === layout.showGrandTotal) return;
+    const levels = (["rows", "columns"] as const).flatMap((axis) => draft[axis].flatMap((fieldId) => {
+      const level = next[axis].levels.get(fieldId);
+      return level ? [{ ...level, fieldId }] : [];
+    }));
+    onLayoutChange({
+      levels, showRowTotals: next.columns.showTotal, showColumnTotals: next.rows.showTotal, showGrandTotal: next.showGrandTotal,
+    });
+  }
+
   switch (state.status) {
     case "idle": return <p className="status">Run the report to see results.</p>;
     case "loading": return <p className="status" role="status">Running pivot…</p>;
     case "cancelled": return <p className="status" role="status">Pivot cancelled.</p>;
     case "ready": return <PivotTable result={state.result} rowFields={rowFields} columnFields={columnFields} display={draft.display}
-      measureLabels={measureLabels} measureRollups={measureRollups} layout={layout} onLayoutChange={setLayout} />;
+      measureLabels={measureLabels} measureRollups={measureRollups} layout={layout} layoutDisabled={disabled} onLayoutChange={changeLayout} />;
     case "error": return <ReportError {...state} draft={draft} />;
   }
 }
@@ -219,6 +304,8 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, saveDetai
           draft={draft}
           measureLabels={measureOptions}
           measureRollups={measureRollups}
+          disabled={disabled}
+          onLayoutChange={(layout) => onEdit({ ...draft, layout })}
         />
       </section>
     </>
@@ -269,6 +356,8 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
   const [openingId, setOpeningId] = useState<string>();
   const [openError, setOpenError] = useState<string>();
   const [saveState, setSaveState] = useState<SaveState>({ status: "idle" });
+  const [action, setAction] = useState<{ kind: ReportAction; pending?: boolean; error?: string }>();
+  const [actionMessage, setActionMessage] = useState("");
   const [recovery, setRecovery] = useState<Recovery>();
   const openRequest = useRef<AbortController | null>(null);
   const [grid, setGrid] = useState<PivotGridState>({ status: "idle" });
@@ -337,8 +426,9 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
       const savedId = pending.savedId;
       const availableReports = savedId ? await reports.catch(() => []) : [];
       if (signal.aborted) return;
-      const canUpdate = availableReports.some(({ id, datasetId }) => id === savedId && datasetId === dataset.id);
-      setEditor({ ...pending, dirty: true, instance: 0, savedId: canUpdate ? savedId : undefined });
+      const canUpdate = !!pending.savedUpdatedAt && availableReports.some(({ id, datasetId }) => id === savedId && datasetId === dataset.id);
+      setEditor({ ...pending, dirty: true, instance: 0, savedId: canUpdate ? savedId : undefined,
+        savedUpdatedAt: canUpdate ? pending.savedUpdatedAt : undefined });
       setRecovery({
         dataset,
         message: savedId && !canUpdate ? "Unsaved draft restored as a new report." : "Unsaved draft restored.",
@@ -378,6 +468,7 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
     setRecovery(undefined);
     setOpenError(undefined);
     setSaveState({ status: "idle" });
+    setActionMessage("");
     updateEditor({ draft: newDraft(datasetId), name: "", dirty: false, instance: ++editorInstance.current });
     return true;
   }
@@ -386,16 +477,8 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
     if (editor?.draft.datasetId === datasetId || newReport(datasetId)) showReport(opener);
   }
 
-  function applyReport(report: SavedReport, instance: number) {
-    if (api.signal.aborted) return;
+  function rememberReport(report: SavedReport) {
     const { id, name, updatedAt, definition } = report;
-    updateEditor({
-      draft: restoreDraft(definition),
-      name,
-      savedId: id,
-      dirty: false,
-      instance,
-    });
     const summary = { id, name, updatedAt, datasetId: definition.pivot.datasetId };
     setReports((current) => {
       const others = current.status === "ready" ? current.value.filter((entry) => entry.id !== id) : [];
@@ -407,11 +490,25 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
     });
   }
 
+  function applyReport(report: SavedReport, instance: number) {
+    if (api.signal.aborted) return;
+    updateEditor({
+      draft: restoreDraft(report.definition),
+      name: report.name,
+      savedId: report.id,
+      savedUpdatedAt: report.updatedAt,
+      dirty: false,
+      instance,
+    });
+    rememberReport(report);
+  }
+
   async function openReport(reportId: string, opener: HTMLSelectElement) {
     if (!canReplaceDraft()) return;
     runner.clear();
     setOpenError(undefined);
     setSaveState({ status: "idle" });
+    setActionMessage("");
     setOpeningId(reportId);
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, api.signal]);
@@ -437,11 +534,14 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
     event.preventDefault();
     if (!editor) return;
     setSaveState({ status: "saving" });
+    setActionMessage("");
     try {
+      const current = savedRevision(editor);
+      if (editor.savedId && !current) throw new Error("Reopen the saved report before changing it.");
       const report = await api.saveReport({
         name: editor.name,
-        definition: { formatVersion: 1, pivot: pivotDefinition(editor.draft), display: editor.draft.display },
-      }, editor.savedId);
+        definition: reportDefinition(editor.draft),
+      }, current);
       if (api.signal.aborted) return;
       applyReport(report, editor.instance);
       setSaveState({ status: "saved" });
@@ -455,14 +555,53 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
     }
   }
 
+  async function performAction(name: string) {
+    if (!action || action.pending || !editor) return;
+    const current = savedRevision(editor);
+    if (!current) return;
+    const kind = action.kind;
+    setAction({ kind, pending: true });
+    setSaveState({ status: "idle" });
+    setActionMessage("");
+    try {
+      if (kind === "delete") {
+        await api.deleteReport(current);
+        if (api.signal.aborted) return;
+        runner.clear();
+        writeSessionDraft(draftScope, undefined);
+        setEditor(undefined);
+        setRecovery(undefined);
+        setReports((list) => list.status === "ready" ? { status: "ready", value: list.value.filter(({ id }) => id !== current.id) } : list);
+        setBrowsing(true);
+        setActionMessage("Report deleted.");
+      } else {
+        const report = kind === "rename" ? await api.renameReport(current, name) : await api.duplicateReport(current, name);
+        if (api.signal.aborted) return;
+        if (editor.dirty) {
+          rememberReport(report);
+          if (kind === "rename") updateEditor({ ...editor, name: report.name, savedUpdatedAt: report.updatedAt });
+        } else {
+          if (kind === "duplicate") runner.clear();
+          applyReport(report, kind === "duplicate" ? ++editorInstance.current : editor.instance);
+        }
+        setActionMessage(kind === "rename" ? "Report renamed." : "Report duplicated.");
+      }
+      setAction(undefined);
+    } catch (error) {
+      if (!api.signal.aborted) setAction({ kind, error: error instanceof Error ? error.message : "Could not change the report." });
+    }
+  }
+
   const datasets = catalog.status === "ready" ? catalog.value : undefined;
   const hasDatasets = !!datasets?.length;
   const selected = datasets?.find(({ id }) => id === editor?.draft.datasetId);
-  const busy = openingId !== undefined || saveState.status === "saving";
+  const savedName = reports.status === "ready" ? reports.value.find(({ id }) => id === editor?.savedId)?.name : undefined;
+  const busy = openingId !== undefined || saveState.status === "saving" || !!action?.pending;
 
   return (
     <>
       {recovery && <p role="status">{recovery.message}</p>}
+      {actionMessage && <p className="status" role="status">{actionMessage}</p>}
       <section className="dataset-browser" aria-labelledby="datasets-heading" hidden={!browsing}>
         <h3 id="datasets-heading">Datasets</h3>
         {hasDatasets && (
@@ -498,7 +637,13 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
           <button type="button" className="cancel-pivot" disabled={busy} onClick={() => setBrowsing(true)}>Browse datasets</button>
           {selected && (editor.dirty || editor.savedId) && <button type="button" className="cancel-pivot" disabled={busy}
             onClick={() => { if (newReport(selected.id)) reportHeading.current?.focus(); }}>New report</button>}
+          {savedRevision(editor) && (["rename", "duplicate", "delete"] as const).map((kind) => (
+            <button key={kind} type="button" className="cancel-pivot" disabled={busy || grid.status === "loading"}
+              onClick={() => setAction({ kind })}>{actionNames[kind]}</button>
+          ))}
         </div>
+        {action && <ReportActionDialog key={action.kind} action={action.kind} reportName={savedName ?? editor.name} dirty={editor.dirty}
+          pending={!!action.pending} error={action.error} onClose={() => setAction(undefined)} onSubmit={(name) => void performAction(name)} />}
         {catalog.status === "loading" && <p role="status">Loading datasets…</p>}
         {catalog.status === "error" && <ReportError message={catalog.message} />}
         {datasets && !selected && <ReportError message="This report’s dataset is unavailable in this workspace." />}

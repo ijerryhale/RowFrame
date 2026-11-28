@@ -41,6 +41,11 @@ struct MySQLReportStore: Sendable {
         CAST(definition AS CHAR CHARACTER SET utf8mb4) AS definition
         """
     private static let ownerPredicate = "workspace_id = ? AND owner_issuer = ? AND owner_id = ?"
+    private static let revisionPredicate = """
+        id = ? AND \(ownerPredicate) AND dataset_id = ?
+            AND updated_at = STR_TO_DATE(?, '%Y-%m-%dT%H:%i:%s.%fZ')
+        """
+    private static let nextUpdatedAt = "GREATEST(UTC_TIMESTAMP(6), TIMESTAMPADD(MICROSECOND, 1, updated_at))"
 
     func list(owner: ReportOwner, on loop: any EventLoop) async throws -> [SavedReport] {
         return try await withConnection(on: loop) { connection in
@@ -77,15 +82,48 @@ struct MySQLReportStore: Sendable {
         try await write("""
             UPDATE saved_reports
             SET dataset_id = ?, name = ?, definition = ?,
-                updated_at = GREATEST(UTC_TIMESTAMP(6), TIMESTAMPADD(MICROSECOND, 1, updated_at))
-            WHERE id = ? AND \(Self.ownerPredicate) AND dataset_id = ?
-                AND updated_at = STR_TO_DATE(?, '%Y-%m-%dT%H:%i:%s.%fZ')
+                updated_at = \(Self.nextUpdatedAt)
+            WHERE \(Self.revisionPredicate)
             """, binds: [
-                .init(string: input.definition.pivot.datasetId), .init(string: input.name), try Self.encode(input.definition),
-                .init(string: current.id)
-            ] + owner.bindings + [
-                .init(string: current.definition.pivot.datasetId), .init(string: current.updatedAt)
-            ], id: current.id, owner: owner, on: loop)
+                .init(string: input.definition.pivot.datasetId), .init(string: input.name), try Self.encode(input.definition)
+            ] + revisionBindings(current, owner: owner), id: current.id, owner: owner, on: loop)
+    }
+
+    func rename(_ current: SavedReport, name: String, owner: ReportOwner, on loop: any EventLoop) async throws -> SavedReport {
+        try await write("""
+            UPDATE saved_reports SET name = ?, updated_at = \(Self.nextUpdatedAt)
+            WHERE \(Self.revisionPredicate)
+            """, binds: [.init(string: name)] + revisionBindings(current, owner: owner),
+            id: current.id, owner: owner, on: loop)
+    }
+
+    func duplicate(_ current: SavedReport, name: String, owner: ReportOwner, on loop: any EventLoop) async throws -> SavedReport {
+        let id = UUID().uuidString.lowercased()
+        return try await write("""
+            INSERT INTO saved_reports (id, workspace_id, owner_issuer, owner_id, dataset_id, name, definition, updated_at)
+            SELECT ?, workspace_id, owner_issuer, owner_id, dataset_id, ?, definition, UTC_TIMESTAMP(6)
+            FROM saved_reports WHERE \(Self.revisionPredicate)
+            """, binds: [.init(string: id), .init(string: name)] + revisionBindings(current, owner: owner),
+            id: id, owner: owner, on: loop)
+    }
+
+    func delete(_ current: SavedReport, owner: ReportOwner, on loop: any EventLoop) async throws {
+        try await withConnection(on: loop) { connection in
+            try await executeWrite("DELETE FROM saved_reports WHERE \(Self.revisionPredicate)",
+                                   binds: revisionBindings(current, owner: owner), using: connection)
+        }
+    }
+
+    private func revisionBindings(_ report: SavedReport, owner: ReportOwner) -> [MySQLData] {
+        [.init(string: report.id)] + owner.bindings + [
+            .init(string: report.definition.pivot.datasetId), .init(string: report.updatedAt)
+        ]
+    }
+
+    private func executeWrite(_ sql: String, binds: [MySQLData], using connection: MySQLConnection) async throws {
+        _ = try await connection.query(sql, binds, onMetadata: { metadata in
+            guard metadata.affectedRows == 1 else { throw ReportStoreError.changed }
+        }).get()
     }
 
     private func write(
@@ -93,9 +131,7 @@ struct MySQLReportStore: Sendable {
     ) async throws -> SavedReport {
         try await withConnection(on: loop) { connection in
             _ = try await connection.simpleQuery("START TRANSACTION").get()
-            _ = try await connection.query(sql, binds, onMetadata: { metadata in
-                guard metadata.affectedRows == 1 else { throw ReportStoreError.changed }
-            }).get()
+            try await executeWrite(sql, binds: binds, using: connection)
             let report = try await find(id: id, owner: owner, using: connection)
             _ = try await connection.simpleQuery("COMMIT").get()
             return report
@@ -117,7 +153,7 @@ struct MySQLReportStore: Sendable {
             throw ReportStoreError.invalidRecord
         }
         let definition = try JSONDecoder().decode(ReportDefinition.self, from: Data(json.utf8))
-        guard definition.formatVersion == 1, definition.pivot.datasetId == dataset else {
+        guard definition.isSupported, definition.pivot.datasetId == dataset else {
             throw ReportStoreError.invalidRecord
         }
         return SavedReport(id: id, name: name, updatedAt: updatedAt, definition: definition)

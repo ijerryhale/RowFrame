@@ -5,6 +5,7 @@ export interface SessionDraft {
   draft: ReportDraft;
   name: string;
   savedId?: string;
+  savedUpdatedAt?: string;
 }
 
 const storageKey = "rowframe:unsaved-report:v1";
@@ -35,8 +36,8 @@ export function writeSessionDraft(scope: string, draft: SessionDraft | undefined
     return;
   }
   try {
-    const { name, savedId } = draft;
-    storage?.setItem(storageKey, JSON.stringify({ scope, draft: draft.draft, name, savedId }));
+    const { name, savedId, savedUpdatedAt } = draft;
+    storage?.setItem(storageKey, JSON.stringify({ scope, draft: draft.draft, name, savedId, savedUpdatedAt }));
   } catch {
     // Avoid leaving an older snapshot if this edit cannot be stored.
     clearSessionDraft(storage);
@@ -49,8 +50,10 @@ export function readSessionDraft(scope: string, storage = tabStorage()): Session
     if (!raw) return;
     const saved: Partial<SessionDraft> & { scope?: string } = JSON.parse(raw);
     if (saved?.scope === scope && typeof saved.name === "string" && typeof saved.draft?.datasetId === "string" &&
-        (saved.savedId === undefined || typeof saved.savedId === "string")) {
-      return { name: saved.name, draft: saved.draft, savedId: saved.savedId };
+        (saved.savedId === undefined || typeof saved.savedId === "string") &&
+        (saved.savedUpdatedAt === undefined || typeof saved.savedUpdatedAt === "string")) {
+      const { name, draft, savedId, savedUpdatedAt } = saved;
+      return { name, draft, savedId, ...(savedUpdatedAt === undefined ? {} : { savedUpdatedAt }) };
     }
   } catch {
     // Treat missing or invalid browser storage as an empty draft.
@@ -125,6 +128,14 @@ export function canRestoreDraft(draft: ReportDraft, dataset: Dataset): boolean {
       return false;
     }
   }
+  const layout = draft.layout;
+  if (layout !== undefined && (!layout || !Array.isArray(layout.levels) ||
+      typeof layout.showRowTotals !== "boolean" || typeof layout.showColumnTotals !== "boolean" ||
+      typeof layout.showGrandTotal !== "boolean" ||
+      !layout.levels.every((level) => level && typeof level.fieldId === "string" &&
+        (level.direction === "asc" || level.direction === "desc") && typeof level.subtotal === "boolean" &&
+        (level.measureId === undefined || typeof level.measureId === "string")) ||
+      new Set(layout.levels.map(({ fieldId }) => fieldId)).size !== layout.levels.length)) return false;
   return ["label", "id", "both"].includes(draft.display?.memberLabels) &&
     ["rows", "columns"].includes(draft.display?.measureAxis) && typeof draft.display?.excludeZeros === "boolean";
 }

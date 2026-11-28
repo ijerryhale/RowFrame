@@ -99,7 +99,7 @@ CREATE USER 'rowframe_query'@'127.0.0.1' IDENTIFIED BY '$(< "$ROWFRAME_MYSQL_QUE
 CREATE USER 'rowframe_report_store'@'127.0.0.1' IDENTIFIED BY '$(< "$ROWFRAME_MYSQL_REPORT_PASSWORD_FILE")' REQUIRE SSL;
 GRANT SELECT ON rowframe_fixture.approved_order_lines TO 'rowframe_query'@'127.0.0.1';
 GRANT SELECT ON rowframe_fixture.approved_order_events TO 'rowframe_query'@'127.0.0.1';
-GRANT SELECT, INSERT, UPDATE ON rowframe_reports.saved_reports TO 'rowframe_report_store'@'127.0.0.1';
+GRANT SELECT, INSERT, UPDATE, DELETE ON rowframe_reports.saved_reports TO 'rowframe_report_store'@'127.0.0.1';
 CREATE SCHEMA rowframe_fixture_test;
 CREATE SQL SECURITY DEFINER VIEW rowframe_fixture_test.approved_order_lines AS
     SELECT * FROM rowframe_fixture.approved_order_lines WHERE region_id = 9007199254740995;

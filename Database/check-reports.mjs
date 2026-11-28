@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 import { app, FixtureBrowser, signIn } from "../Identity/fixture-browser.mjs";
+import { defaultReportLayout } from "./report-fixture.mjs";
 
 const adminConfig = process.env.ROWFRAME_MYSQL_TEST_ADMIN_CNF;
 assert.ok(adminConfig, "Set ROWFRAME_MYSQL_TEST_ADMIN_CNF to a private administrator option file.");
@@ -28,16 +29,23 @@ async function session(account, workspace) {
   assert.ok(csrfToken);
   return {
     read: (path) => browser.request(path),
-    write: (method, path, body, token = csrfToken) => browser.request(path, {
+    write: (method, path, body, token = csrfToken, revision) => browser.request(path, {
       method,
       headers: {
         Origin: app,
         "X-CSRF-Token": token,
+        ...(revision ? { "If-Match": `"${revision}"` } : {}),
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     }),
   };
+}
+
+async function savedBody(response, status) {
+  const report = await responseBody(response, status);
+  assert.equal(response.headers.get("etag"), `"${report.updatedAt}"`);
+  return report;
 }
 
 async function responseBody(response, status) {
@@ -81,9 +89,9 @@ function checkResult(result, amount, count) {
 }
 
 const draft = {
-  name: "RF07 check – West's orders",
+  name: "RF33 check – West's orders",
   definition: {
-    formatVersion: 1,
+    formatVersion: 2,
     pivot: {
       datasetId: "order-lines",
       rows: ["region"],
@@ -97,19 +105,115 @@ const draft = {
       inputs: [],
     },
     display: { memberLabels: "both", measureAxis: "rows", excludeZeros: true },
+    layout: defaultReportLayout,
   },
 };
+
+const currentDraft = {
+  name: "RF33 event summary",
+  definition: {
+    formatVersion: 2,
+    pivot: {
+      datasetId: "order-events", rows: ["region", "region-name"], columns: ["event-type", "event-id"],
+      measures: ["row-count"],
+      filters: [{ fieldId: "event-id", operator: "between", lower: { type: "integer", value: "1" },
+        upper: { type: "integer", value: "9007199254740993" } }],
+      inputs: [{ inputId: "selected-region", values: [region, "9007199254740994"].map((value) => ({ type: "member", value })) }],
+    },
+    display: { memberLabels: "id", measureAxis: "rows", excludeZeros: true },
+    layout: {
+      levels: [
+        { fieldId: "region", direction: "desc", measureId: "row-count", subtotal: false },
+        { fieldId: "event-type", direction: "asc", subtotal: false },
+      ],
+      showRowTotals: false, showColumnTotals: true, showGrandTotal: false,
+    },
+  },
+};
+
+async function checkActions(owner, returning, peer, otherWorkspace) {
+  const definition = currentDraft.definition;
+  for (const change of [
+    { formatVersion: 3 },
+    { layout: undefined },
+    { layout: { ...definition.layout, levels: Array(2).fill(definition.layout.levels[0]) } },
+    { layout: { ...definition.layout, levels: [{ fieldId: "event-id-other", direction: "asc", subtotal: true }] } },
+    { layout: { ...definition.layout, levels: [{ ...definition.layout.levels[0], measureId: "sum-line-amount" }] } },
+  ]) {
+    const response = await owner.write("POST", reports, { ...currentDraft, definition: { ...definition, ...change } });
+    assert.equal((await responseBody(response, 422)).code, "invalid_report");
+  }
+
+  const original = await savedBody(await owner.write("POST", reports, currentDraft), 201);
+  temporaryReports.push(original.id);
+  const path = reports + "/" + original.id;
+  assert.deepEqual(original.definition, definition);
+  assert.deepEqual(await savedBody(await returning.read(path), 200), original);
+  const version = (id) => sql(`SELECT JSON_UNQUOTE(JSON_EXTRACT(definition, '$.formatVersion')) FROM rowframe_reports.saved_reports WHERE id = '${id}'`);
+  const storedDefinition = (id) => sql(`SELECT CAST(definition AS CHAR) FROM rowframe_reports.saved_reports WHERE id = '${id}'`);
+  assert.equal(version(original.id), "2");
+  const stored = storedDefinition(original.id);
+  assert.deepEqual(JSON.parse(stored), definition);
+  const expected = sql(`SELECT COUNT(*) FROM rowframe_fixture.approved_order_events WHERE territory_id IN (${region}, 9007199254740994)`);
+  assert.equal((await refresh(returning, path, original)).totals.find(({ rowLevel, columnLevel }) => rowLevel === 0 && columnLevel === 0)
+    ?.values[0].value, expected);
+
+  const name = { name: "RF33 renamed events" };
+  for (const [method, url, body] of [
+    ["PUT", path, currentDraft], ["PATCH", path, name], ["POST", path + "/duplicate", name], ["DELETE", path, undefined],
+  ]) {
+    assert.equal((await responseBody(await owner.write(method, url, body), 428)).code, "report_revision_required");
+    assert.equal((await owner.write(method, url, body, "", original.updatedAt)).status, 403);
+    for (const caller of [peer, otherWorkspace]) {
+      assert.equal((await caller.write(method, url, body, undefined, original.updatedAt)).status, 404);
+    }
+  }
+  assert.equal((await owner.write("PATCH", path, { name: "  " }, undefined, original.updatedAt)).status, 422);
+
+  const edits = await Promise.all([
+    owner.write("PATCH", path, name, undefined, original.updatedAt),
+    returning.write("PUT", path, { ...currentDraft, name: "RF33 concurrently saved events" }, undefined, original.updatedAt),
+  ]);
+  assert.deepEqual(edits.map(({ status }) => status).sort(), [200, 412]);
+  const winner = await savedBody(edits.find(({ status }) => status === 200), 200);
+  assert.equal((await responseBody(edits.find(({ status }) => status === 412), 412)).code, "report_changed");
+  assert.ok(winner.updatedAt > original.updatedAt);
+  for (const [method, url, body] of [
+    ["PUT", path, currentDraft], ["PATCH", path, name], ["POST", path + "/duplicate", name], ["DELETE", path, undefined],
+  ]) {
+    const stale = await owner.write(method, url, body, undefined, original.updatedAt);
+    assert.equal((await responseBody(stale, 412)).code, "report_changed");
+  }
+
+  const renamed = await savedBody(await owner.write("PATCH", path, name, undefined, winner.updatedAt), 200);
+  assert.equal(renamed.name, name.name);
+  assert.deepEqual(renamed.definition, definition);
+  assert.equal(storedDefinition(original.id), stored);
+  const copy = await savedBody(await owner.write("POST", path + "/duplicate", { name: "RF33 event copy" }, undefined, renamed.updatedAt), 201);
+  temporaryReports.push(copy.id);
+  assert.notEqual(copy.id, original.id);
+  assert.equal(storedDefinition(copy.id), stored);
+  assert.deepEqual(copy.definition, definition);
+  assert.deepEqual(await savedBody(await owner.read(path), 200), renamed);
+  const copyPath = reports + "/" + copy.id;
+  const deleted = await owner.write("DELETE", copyPath, undefined, undefined, copy.updatedAt);
+  assert.equal(deleted.status, 204);
+  assert.equal(await deleted.text(), "");
+  assert.equal((await owner.read(copyPath)).status, 404);
+  assert.equal((await owner.write("POST", copyPath + "/refresh")).status, 404);
+  assert.ok(!(await responseBody(await owner.read(reports), 200)).reports.some(({ id }) => id === copy.id));
+  assert.deepEqual(await savedBody(await owner.read(path), 200), renamed);
+}
 
 try {
   const signedOut = new FixtureBrowser();
   assert.equal((await signedOut.request(reports)).status, 401);
   const owner = await session("fixture-analyst");
   assert.equal((await owner.write("POST", reports, draft, "")).status, 403);
-  assert.equal((await owner.write("POST", reports, { ...draft, definition: { ...draft.definition, formatVersion: 2 } })).status, 422);
   const invalidPivot = { ...draft.definition.pivot, rows: ["line-amount"] };
   assert.equal((await owner.write("POST", reports, { ...draft, definition: { ...draft.definition, pivot: invalidPivot } })).status, 422);
 
-  const created = await responseBody(await owner.write("POST", reports, draft), 201);
+  const created = await savedBody(await owner.write("POST", reports, draft), 201);
   assert.match(created.id, /^[a-f0-9-]{36}$/);
   const savedId = created.id;
   temporaryReports.push(savedId);
@@ -121,7 +225,7 @@ try {
     definition: { ...draft.definition, pivot: { ...draft.definition.pivot, measures: ["row-count", "sum-line-amount"] } },
   };
   assert.equal((await owner.write("PUT", path, revised, "")).status, 403);
-  const saved = await responseBody(await owner.write("PUT", path, revised), 200);
+  const saved = await savedBody(await owner.write("PUT", path, revised, undefined, created.updatedAt), 200);
   assert.equal(saved.id, savedId);
   assert.ok(saved.updatedAt > created.updatedAt);
   assert.deepEqual(saved.definition, revised.definition);
@@ -154,6 +258,7 @@ try {
   assert.equal(sql(`SELECT workspace_id, owner_issuer, owner_id FROM rowframe_reports.saved_reports
     WHERE id = '${testReport.id}'`), "fixture-test\thttps://127.0.0.1:8445\tfixture-analyst");
   assert.equal((await owner.read(reports + "/" + testReport.id)).status, 404);
+  await checkActions(owner, returning, peer, otherWorkspace);
 
   const viewer = await session("fixture-viewer");
   assert.deepEqual(await responseBody(await viewer.read(reports), 200), { reports: [] });
@@ -170,7 +275,7 @@ try {
   assert.match(allowedReport.id, /^[a-f0-9-]{36}$/);
   temporaryReports.push(allowedReport.id);
   const allowedPath = reports + "/" + allowedReport.id;
-  assert.equal((await restricted.write("PUT", allowedPath, revised)).status, 422);
+  assert.equal((await restricted.write("PUT", allowedPath, revised, undefined, allowedReport.updatedAt)).status, 422);
   assert.deepEqual(await responseBody(await restricted.read(allowedPath), 200), allowedReport);
   assert.deepEqual((await refresh(restricted, allowedPath, allowedReport)).measures.map(({ id }) => id), ["row-count"]);
 
@@ -189,6 +294,9 @@ try {
     for (const response of [
       await caller.read(revokedPath),
       await caller.write("PUT", revokedPath, allowedDraft),
+      await caller.write("PATCH", revokedPath, { name: "denied" }, undefined, saved.updatedAt),
+      await caller.write("POST", revokedPath + "/duplicate", { name: "denied" }, undefined, saved.updatedAt),
+      await caller.write("DELETE", revokedPath, undefined, undefined, saved.updatedAt),
       await caller.write("POST", revokedPath + "/refresh"),
     ]) {
       assert.deepEqual(await responseBody(response, 403), {
@@ -204,7 +312,7 @@ try {
   insertedLine = true;
   checkResult(await refresh(returning, path, saved), "0.35", "3");
   assert.deepEqual(await responseBody(await returning.read(path), 200), saved);
-  console.log("Verified workspace and owner isolation, saved-definition access checks, CSRF, and live refresh from 0.30 / 2 to 0.35 / 3.");
+  console.log("Verified versioned layout and typed selections, revision-checked report actions, owner and workspace isolation, and live SQL refresh.");
 } finally {
   if (insertedLine) sql(`DELETE FROM rowframe_fixture.order_lines WHERE order_line_id = ${testLine}`);
   if (temporaryReports.length) sql(`DELETE FROM rowframe_reports.saved_reports WHERE id IN (${temporaryReports.map((id) => `'${id}'`).join(", ")})`);

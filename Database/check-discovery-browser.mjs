@@ -157,6 +157,57 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await visible("Report saved.");
   }
 
+  async function checkReportActions(name, expectedDefinition) {
+    const readSaved = (label) => {
+      const row = sql(`SELECT JSON_OBJECT('id', id, 'definition', definition) FROM rowframe_reports.saved_reports
+        WHERE workspace_id = '${workspace}' AND owner_id = 'fixture-analyst' AND name = '${label}'`);
+      return row ? JSON.parse(row) : undefined;
+    };
+    const expectDialog = ".report-action-dialog[open]";
+    const confirm = () => click(expectDialog + " button[type=submit]");
+    const original = readSaved(name);
+    assert.deepEqual(original.definition, expectedDefinition);
+
+    const renamed = reportName("RF33 renamed events");
+    await open("Display options");
+    await setChecked("Exclude zeros", true);
+    await button("Rename report");
+    await waitFor((selector) => !!document.querySelector(selector), expectDialog);
+    await fill("New report name", renamed);
+    await confirm();
+    await visible("Report renamed.");
+    assert.deepEqual(readSaved(renamed), original);
+    assert.equal(readSaved(name), undefined);
+    assert.equal((await draft()).display.excludeZeros, true);
+    assert.equal((await draft()).layout.showRowTotals, false);
+
+    const copyName = reportName("RF33 copied events");
+    await button("Duplicate report");
+    await fill("New report name", copyName);
+    await confirm();
+    await visible("Report duplicated.");
+    const copy = readSaved(copyName);
+    assert.notEqual(copy.id, original.id);
+    assert.deepEqual(copy.definition, original.definition);
+    assert.deepEqual(readSaved(renamed), original);
+    assert.equal((await draft()).display.excludeZeros, true);
+    await setChecked("Exclude zeros", false);
+    await save(renamed);
+    await reopen(copyName);
+
+    await button("Delete report");
+    await visible(`Permanently delete “${copyName}”?`);
+    await click(expectDialog + " button[type=button]");
+    await waitFor((selector) => !document.querySelector(selector), expectDialog);
+    assert.deepEqual(readSaved(copyName), copy);
+    await button("Delete report");
+    await confirm();
+    await visible("Report deleted.");
+    assert.equal(readSaved(copyName), undefined);
+    assert.deepEqual(readSaved(renamed), original);
+    await reopen(renamed);
+  }
+
   function displayIDs() {
     return open("Display options").then(() => choose("Member labels", "both"));
   }
@@ -790,6 +841,11 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await addRow("event-id");
     await addColumn("event-type");
     await addColumn("region-name");
+    await select("[aria-label='Add filter field']", "event-id");
+    await choose("Operator", "between");
+    await fill("Start", "1");
+    await fill("End", "9007199254740993");
+    await button("Apply filter");
     await run();
     const westIds = ["9007199254740993", "9007199254740994"];
     const westPaths = westIds.map((id) => pathKey(["region", id]));
@@ -841,6 +897,33 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await activate(columnToggle);
     await focusIs(columnToggle + '[aria-expanded="true"]');
     assert.equal(await gridValue(rootPath, received, "row-count"), null);
+    await choose("Sort Region", "desc:row-count");
+    await setChecked("Row totals", false);
+    await setChecked("Grand total", false);
+    const savedEvents = reportName("RF33 nested events");
+    await save(savedEvents);
+    await checkReportActions(savedEvents, {
+      formatVersion: 2,
+      pivot: {
+        datasetId: "order-events", rows: ["region", "event-id"], columns: ["event-type", "region-name"], measures: ["row-count"],
+        filters: [{ fieldId: "event-id", operator: "between", lower: { type: "integer", value: "1" },
+          upper: { type: "integer", value: "9007199254740993" } }],
+        inputs: [{ inputId: "selected-region", values: westIds.map((value) => ({ type: "member", value })) }],
+      },
+      display: { memberLabels: "both", measureAxis: "rows", excludeZeros: false },
+      layout: {
+        levels: [{ fieldId: "region", direction: "desc", measureId: "row-count", subtotal: false },
+          { fieldId: "event-type", direction: "asc", subtotal: false }],
+        showRowTotals: false, showColumnTotals: true, showGrandTotal: false,
+      },
+    });
+    await button("Refresh saved report");
+    await waitFor((selector) => !!document.querySelector(selector), rowToggle);
+    assert.deepEqual(await evaluate(() => [...document.querySelectorAll('.pivot-results tbody[data-row-kind="group"]')]
+      .map(({ dataset }) => dataset.rowKey)), [...westPaths].reverse());
+    assert.equal(await gridValue(rootPath, rootPath, "row-count"), null);
+    assert.equal(await evaluate(() => !!document.querySelector(".pivot-results .measure-row-label")), true);
+    await open("Display options");
     await choose("Measures on", "columns");
     await activate('[aria-label="Remove Event ID from Rows"]');
     await activate('[aria-label="Remove Event type from Columns"]');
@@ -849,12 +932,12 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await choose("Operator", "equals");
     await chooseMember("West (9007199254740994)", true);
     await button("Apply filter");
-    assert.equal((await draft()).filters[0].value.memberId, "9007199254740994");
+    assert.equal((await draft()).filters.find(({ fieldId }) => fieldId === "region").value.memberId, "9007199254740994");
     await run();
     await compareGrid("SELECT territory_id, COUNT(*) FROM rowframe_fixture.approved_order_events " +
       "WHERE territory_id=9007199254740994 GROUP BY territory_id", 1, false);
     await button("Sign out");
-    console.log("Verified ordered keyboard and drag placements, rejected moves, focus, the SQL transpose, and the legacy report workflow.");
+    console.log("Verified keyboard and drag placements, SQL transpose, saved layouts, and the report actions.");
 
     sql(`CREATE SCHEMA ${pagingSchema}`);
     pagingCreated = true;

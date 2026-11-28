@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { savedDefinition } from "./report-fixture.mjs";
 import { execFileSync } from "node:child_process";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { setTimeout as pause } from "node:timers/promises";
@@ -54,9 +55,7 @@ const pivot = (value) => ({
   inputs: value ? [{ inputId: "selected-region", value: { type: "member", value } }] : [],
 });
 const report = (definition) => ({
-  name: "RF16 Order events", definition: {
-    formatVersion: 1, pivot: definition, display: { memberLabels: "both", measureAxis: "columns", excludeZeros: false },
-  },
+  name: "RF16 Order events", definition: savedDefinition(definition),
 });
 
 async function result(client, queryId) {

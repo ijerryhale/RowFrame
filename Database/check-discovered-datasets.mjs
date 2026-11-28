@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { savedDefinition } from "./report-fixture.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -71,7 +72,7 @@ async function run(caller, pivot, path = pivots) {
 
 const pivot = { datasetId: source, rows: [field], columns: [], measures: ["row-count", amount], filters: [], inputs: [] };
 const body = (name, pivot) => ({
-  name, definition: { formatVersion: 1, pivot, display: { memberLabels: "both", measureAxis: "columns", excludeZeros: false } },
+  name, definition: savedDefinition(pivot),
 });
 async function save(caller, name, pivot) {
   const report = await json(await caller.write("POST", reports, body(name, pivot)), 201);

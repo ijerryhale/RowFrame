@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { savedDefinition } from "./report-fixture.mjs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -109,9 +110,7 @@ async function checkRun(caller, pivot, predicate) {
 }
 
 async function checkRefresh(caller, pivot, predicate) {
-  const saved = await json(await caller.post(reports, { name: "Row scope verification", definition: {
-    formatVersion: 1, pivot, display: { memberLabels: "both", measureAxis: "columns", excludeZeros: false },
-  } }), 201);
+  const saved = await json(await caller.post(reports, { name: "Row scope verification", definition: savedDefinition(pivot) }), 201);
   assert.match(saved.id, /^[a-f0-9-]{36}$/);
   temporaryReports.push(saved.id);
   assert.deepEqual(await json(await caller.get(`${reports}/${saved.id}`), 200), saved);

@@ -26,15 +26,17 @@ interface Props {
   measureLabels: ReadonlyMap<string, { label: string }>;
   measureRollups: ReadonlyMap<string, Rollups>;
   layout: GridLayout;
+  layoutDisabled: boolean;
   onLayoutChange: (layout: GridLayout) => void;
 }
 
-function ResultLayout({ grid, layout, rowFields, columnFields, measureLabels, onChange }: {
+function ResultLayout({ grid, layout, rowFields, columnFields, measureLabels, disabled, onChange }: {
   grid: PivotGrid;
   layout: GridLayout;
   rowFields: Props["rowFields"];
   columnFields: Props["columnFields"];
   measureLabels: Props["measureLabels"];
+  disabled: boolean;
   onChange: Props["onLayoutChange"];
 }) {
   function setLevel(axis: Axis, id: string, level: LevelLayout) {
@@ -51,7 +53,7 @@ function ResultLayout({ grid, layout, rowFields, columnFields, measureLabels, on
     <details className="report-display result-layout">
       <summary>Sort and totals</summary>
       {axes.filter(({ fields }) => fields.length > 0).map(({ axis, fields, label }) => (
-        <fieldset key={axis}>
+        <fieldset key={axis} disabled={disabled}>
           <legend>{label}</legend>
           {fields.map(({ id, label }, index) => {
             const level = layout[axis].levels.get(id) ?? defaultLevel;
@@ -96,7 +98,7 @@ function ResultLayout({ grid, layout, rowFields, columnFields, measureLabels, on
           })}
         </fieldset>
       ))}
-      <fieldset>
+      <fieldset disabled={disabled}>
         <legend>Totals</legend>
         {grid.rows.depth > 0 && grid.columns.depth > 0 && (
           <>
@@ -176,7 +178,7 @@ export type PivotCellPresentation = ReturnType<ReturnType<typeof usePivotNavigat
 };
 
 export function PivotTable({
-  result, rowFields, columnFields, display, measureLabels, measureRollups, layout, onLayoutChange,
+  result, rowFields, columnFields, display, measureLabels, measureRollups, layout, layoutDisabled, onLayoutChange,
 }: Props) {
   const grid = useMemo(() => buildPivotGrid(result, rowFields.length, columnFields.length, measureRollups),
     [result, rowFields.length, columnFields.length, measureRollups]);
@@ -359,7 +361,7 @@ export function PivotTable({
     <>
       {(grid.rows.depth > 0 || grid.columns.depth > 0) &&
         <ResultLayout grid={grid} layout={layout} rowFields={rowFields} columnFields={columnFields}
-          measureLabels={measureLabels} onChange={onLayoutChange} />}
+          measureLabels={measureLabels} disabled={layoutDisabled} onChange={onLayoutChange} />}
       {hasTable && (
         <div className="pivot-grid-tools">
           <button type="button" onClick={() => void navigation.copySelection()}>Copy selection</button>

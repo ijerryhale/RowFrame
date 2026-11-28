@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { savedDefinition } from "./report-fixture.mjs";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -171,9 +172,7 @@ try {
   await json(await test.get(`${pivots}/${oldQuery.queryId}`), 404);
   await json(await test.get(members + "?limit=1&cursor=" + encodeURIComponent(nextCursor)), 400);
 
-  const saved = await json(await test.post(reports, { name: "RF13 profile verification", definition: {
-    formatVersion: 1, pivot: query, display: { memberLabels: "both", measureAxis: "columns", excludeZeros: false },
-  } }), 201);
+  const saved = await json(await test.post(reports, { name: "RF13 profile verification", definition: savedDefinition(query) }), 201);
   assert.match(saved.id, /^[a-f0-9-]{36}$/);
   savedReports.push(saved.id);
   const run = await json(await test.post(pivots, query), 202);

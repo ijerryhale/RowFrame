@@ -2,6 +2,11 @@ import type { components } from "../api/v1.generated";
 
 type Schemas = components["schemas"];
 type PivotResult = Schemas["PivotResult"];
+export type ReportLayout = Schemas["ReportLayout"];
+
+export const defaultReportLayout: ReportLayout = {
+  levels: [], showRowTotals: true, showColumnTotals: true, showGrandTotal: true,
+};
 
 export type DraftValue =
   | { type: "text" | "integer" | "decimal" | "date"; text: string }
@@ -27,6 +32,7 @@ export interface ReportDraft {
   measures: readonly string[];
   filters: readonly DraftFilter[];
   inputs: readonly DraftInput[];
+  layout?: ReportLayout;
   display: {
     memberLabels: "label" | "id" | "both";
     measureAxis: "rows" | "columns";
@@ -54,7 +60,8 @@ export function restoreValue(value: Schemas["PivotValue"]): DraftValue {
   }
 }
 
-export function restoreDraft({ pivot, display }: Schemas["ReportDefinition"]): ReportDraft {
+export function restoreDraft(definition: Schemas["ReportDefinition"]): ReportDraft {
+  const { pivot, display } = definition;
   return {
     datasetId: pivot.datasetId,
     rows: pivot.rows,
@@ -72,7 +79,18 @@ export function restoreDraft({ pivot, display }: Schemas["ReportDefinition"]): R
       return { ...input, lower: restoreValue(input.lower), upper: restoreValue(input.upper) };
     }),
     display,
+    layout: definition.layout,
   };
+}
+
+export function reportDefinition(draft: ReportDraft): Schemas["ReportDefinition"] {
+  const pivot = pivotDefinition(draft);
+  const layout = draft.layout ?? defaultReportLayout;
+  const axes = new Set([...pivot.rows, ...pivot.columns]);
+  const measures = new Set(pivot.measures);
+  const levels = layout.levels.filter(({ fieldId }) => axes.has(fieldId)).map(({ measureId, ...level }) =>
+    measureId !== undefined && measures.has(measureId) ? { ...level, measureId } : level);
+  return { formatVersion: 2, pivot, display: draft.display, layout: { ...layout, levels } };
 }
 
 export function pivotValue(value: DraftValue | null): Schemas["PivotValue"] {

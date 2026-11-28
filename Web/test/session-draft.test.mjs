@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { canRestoreDraft, readSessionDraft, sessionDraftScope, writeSessionDraft } from "../src/reports/sessionDraft.ts";
-import { newDraft, pivotDefinition, restoreDraft } from "../src/reports/state.ts";
+import { defaultReportLayout, newDraft, reportDefinition, restoreDraft } from "../src/reports/state.ts";
 
 const session = {
   status: "signedIn", csrfToken: "old",
@@ -18,8 +18,10 @@ const dataset = {
 };
 const report = {
   name: "Unsaved orders", savedId: "existing-report",
+  savedUpdatedAt: "2026-11-28T13:12:11.123456Z",
   draft: {
     ...newDraft(dataset.id), rows: ["region"], measures: ["total"],
+    layout: { ...defaultReportLayout, showGrandTotal: false },
     filters: [{ fieldId: "region", operator: "equals", value: { type: "member", memberId: "9007199254740993" } }],
     inputs: [{ inputId: "year", value: { type: "integer", text: "2026" } }],
   },
@@ -66,7 +68,7 @@ test("ratio recovery needs access to both numeric components", () => {
   assert.equal(canRestoreDraft(draft, { ...available, fields: dataset.fields }), false);
 });
 
-test("typed filter and input selections survive draft recovery and exact v1 round trips", () => {
+test("typed filter and input selections survive draft recovery and exact saved-definition round trips", () => {
   const lower = { type: "decimal", value: "12345678901234567890.01" };
   const upper = { type: "decimal", value: "12345678901234567890.05" };
   const available = { ...dataset, fields: [dataset.fields[0], { ...dataset.fields[1], filterOperators: ["between", "greaterThan"] },
@@ -82,9 +84,10 @@ test("typed filter and input selections survive draft recovery and exact v1 roun
       { inputId: "revenue-range", lower, upper },
     ],
   };
-  const draft = restoreDraft({ pivot, display: report.draft.display });
+  const saved = { formatVersion: 2, pivot, display: report.draft.display, layout: defaultReportLayout };
+  const draft = restoreDraft(saved);
   assert.equal(canRestoreDraft(draft, available), true);
-  assert.deepEqual(pivotDefinition(draft), pivot);
+  assert.deepEqual(reportDefinition(draft), saved);
   assert.equal(canRestoreDraft(draft, { ...available, inputs: available.inputs.slice(0, 1) }), false);
   assert.equal(canRestoreDraft(draft, { ...available, fields: available.fields.slice(0, 2) }), false);
 });

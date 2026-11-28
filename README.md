@@ -108,13 +108,13 @@ bash Database/make-local-tls.sh .mysql/tls
 
 The seed creates one row per order line with region, channel, and exact line
 amount. The service query account can select only the approved view. A
-separate account can select, insert, and update only
+separate account can select, insert, update, and delete only
 `rowframe_reports.saved_reports`. Both accounts are restricted to loopback
 and require TLS. Generated passwords are kept under the ignored `.mysql`
 directory. For an existing fixture, stop RowFrame and rerun
 `Database/provision-local.sh` before starting the updated service. The
 saved-report migration assigns legacy rows to the Development workspace
-and its issuer. It preserves report IDs, owners, and format-v1 definitions.
+and its issuer. It preserves the stored report IDs, owners, and definitions.
 
 Place `ca.pem`, `server-cert.pem`, and `server-key.pem` in a private directory
 readable by the MySQL daemon. Use an absolute path in the MySQL admin session
@@ -552,19 +552,24 @@ The file maps workspace IDs to account subjects and arrays of region IDs
 encoded as strings. An empty array grants zero rows. Overrides narrow the
 assigned scope and the check restores the file after exercising revocation.
 
-## Save, reopen, and refresh a report
+## Save and manage reports
 
 In the report builder, enter a **Report name** and choose **Save report**.
 Reload the page, then open that report from **Saved reports**. The builder
-restores the ordered fields and measures, saved filters and inputs, and display
-options. **Refresh saved report** runs the saved definition against current
-data. To use edited settings on refresh, save the changes first.
+restores the ordered fields and measures, typed filters and inputs, per-level
+sorting and subtotals, total visibility, and display options.
+**Refresh saved report** runs the saved definition against current data.
 
-RowFrame saves each v1 definition under its workspace and the owner's verified
-issuer and subject. Listing, opening, saving, and refreshing check the current
-catalog. A report that uses fields or measures outside that catalog is hidden
-from the list, and direct open, update, and refresh requests are denied.
-Refresh returns a query ID for the usual pivot result and cancellation endpoints.
+Open a saved report to **Rename**, **Duplicate**, or **Delete** it. Duplicate
+copies the saved definition. The original editor stays open if it has unsaved
+changes. Delete asks for confirmation. Use **New report** to start another
+definition for the current dataset.
+
+RowFrame stores version 2 definitions under the current workspace and the
+owner's verified issuer and subject. Report operations check the current
+catalog and ownership. The API returns an `ETag` for the revision you opened.
+Updates, renames, duplicates, and deletes require that value in `If-Match`.
+If another tab changed the report, reopen it to get the current revision.
 
 With the service and identity provider running, run the saved-report
 integration check using a private local MySQL administrator option file.
@@ -574,9 +579,9 @@ ROWFRAME_MYSQL_TEST_ADMIN_CNF=/absolute/private/admin.cnf \
   NODE_EXTRA_CA_CERTS=.tls/localhost.pem node Database/check-reports.mjs
 ```
 
-The check compares the baseline and refreshed West/Direct cells with SQL,
-verifies workspace and owner isolation and field-level report access, and removes
-its temporary fixture rows and reports.
+The check compares refreshed pivots with SQL and exercises versioned settings,
+concurrent writes, report actions, and access across owners and workspaces.
+It removes its temporary fixture rows and reports.
 
 ## Desktop browser targets
 

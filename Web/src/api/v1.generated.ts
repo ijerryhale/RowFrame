@@ -376,6 +376,25 @@ export interface paths {
         /** Replace a report definition owned by the caller in the current workspace */
         put: operations["updateReport"];
         post?: never;
+        /** Delete an owned report from the current workspace */
+        delete: operations["deleteReport"];
+        options?: never;
+        head?: never;
+        /** Rename an owned report and preserve its definition */
+        patch: operations["renameReport"];
+        trace?: never;
+    };
+    "/api/v1/reports/{reportId}/duplicate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Copy the saved definition to a new report owned by the caller */
+        post: operations["duplicateReport"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1028,15 +1047,32 @@ export interface components {
             measureAxis: "rows" | "columns";
             excludeZeros: boolean;
         };
+        ReportLayout: {
+            /** @description One entry per configured axis field. Unlisted levels sort by label ascending and show subtotals. Sort measure IDs refer to selected measures. */
+            levels: {
+                fieldId: components["schemas"]["Identifier"];
+                /** @enum {string} */
+                direction: "asc" | "desc";
+                measureId?: components["schemas"]["Identifier"];
+                subtotal: boolean;
+            }[];
+            showRowTotals: boolean;
+            showColumnTotals: boolean;
+            showGrandTotal: boolean;
+        };
         ReportDefinition: {
             /** @constant */
-            formatVersion: 1;
+            formatVersion: 2;
             pivot: components["schemas"]["PivotDefinition"];
             display: components["schemas"]["ReportDisplay"];
+            layout: components["schemas"]["ReportLayout"];
         };
         SaveReportRequest: {
             name: string;
             definition: components["schemas"]["ReportDefinition"];
+        };
+        ReportNameRequest: {
+            name: string;
         };
         SavedReport: {
             id: components["schemas"]["Identifier"];
@@ -1275,6 +1311,36 @@ export interface components {
                 "application/json": components["schemas"]["ApiError"];
             };
         };
+        /** @description The saved report no longer has the revision supplied in If-Match. */
+        ReportChanged: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "code": "report_changed",
+                 *       "message": "The saved report changed. Reopen it and try again."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
+        /** @description A saved-report change requires If-Match. */
+        ReportRevisionRequired: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "code": "report_revision_required",
+                 *       "message": "Reopen the saved report before changing it."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
         /** @description The request could not be completed. */
         Error: {
             headers: {
@@ -1299,6 +1365,11 @@ export interface components {
         /** @description The saved report and its versioned definition. */
         SavedReport: {
             headers: {
+                /**
+                 * @description The exact report revision used for conditional writes.
+                 * @example "2026-11-26T17:00:00.000000Z"
+                 */
+                ETag?: string;
                 [name: string]: unknown;
             };
             content: {
@@ -1306,9 +1377,9 @@ export interface components {
                  * @example {
                  *       "id": "report-1",
                  *       "name": "Inventory by stock state",
-                 *       "updatedAt": "2026-11-26T17:00:00Z",
+                 *       "updatedAt": "2026-11-26T17:00:00.000000Z",
                  *       "definition": {
-                 *         "formatVersion": 1,
+                 *         "formatVersion": 2,
                  *         "pivot": {
                  *           "datasetId": "inventory",
                  *           "rows": [
@@ -1321,13 +1392,35 @@ export interface components {
                  *             "sum-quantity-on-hand",
                  *             "row-count"
                  *           ],
-                 *           "filters": [],
+                 *           "filters": [
+                 *             {
+                 *               "fieldId": "stock-state",
+                 *               "operator": "equals",
+                 *               "value": {
+                 *                 "type": "member",
+                 *                 "value": "in-stock"
+                 *               }
+                 *             }
+                 *           ],
                  *           "inputs": []
                  *         },
                  *         "display": {
                  *           "memberLabels": "label",
                  *           "measureAxis": "columns",
                  *           "excludeZeros": false
+                 *         },
+                 *         "layout": {
+                 *           "levels": [
+                 *             {
+                 *               "fieldId": "warehouse",
+                 *               "direction": "desc",
+                 *               "measureId": "sum-quantity-on-hand",
+                 *               "subtotal": true
+                 *             }
+                 *           ],
+                 *           "showRowTotals": true,
+                 *           "showColumnTotals": false,
+                 *           "showGrandTotal": true
                  *         }
                  *       }
                  *     }
@@ -1343,6 +1436,11 @@ export interface components {
         DatasetId: components["schemas"]["Identifier"];
         WorkspaceId: components["schemas"]["Identifier"];
         ReportId: components["schemas"]["Identifier"];
+        /**
+         * @description Send the single strong ETag of the report revision you opened. It is the exact updatedAt string enclosed in double quotes.
+         * @example "2026-11-26T17:00:00.000000Z"
+         */
+        ReportIfMatch: string;
     };
     requestBodies: {
         MySQLProfile: {
@@ -1356,7 +1454,7 @@ export interface components {
                  * @example {
                  *       "name": "Inventory by stock state",
                  *       "definition": {
-                 *         "formatVersion": 1,
+                 *         "formatVersion": 2,
                  *         "pivot": {
                  *           "datasetId": "inventory",
                  *           "rows": [
@@ -1369,18 +1467,50 @@ export interface components {
                  *             "sum-quantity-on-hand",
                  *             "row-count"
                  *           ],
-                 *           "filters": [],
+                 *           "filters": [
+                 *             {
+                 *               "fieldId": "stock-state",
+                 *               "operator": "equals",
+                 *               "value": {
+                 *                 "type": "member",
+                 *                 "value": "in-stock"
+                 *               }
+                 *             }
+                 *           ],
                  *           "inputs": []
                  *         },
                  *         "display": {
                  *           "memberLabels": "label",
                  *           "measureAxis": "columns",
                  *           "excludeZeros": false
+                 *         },
+                 *         "layout": {
+                 *           "levels": [
+                 *             {
+                 *               "fieldId": "warehouse",
+                 *               "direction": "desc",
+                 *               "measureId": "sum-quantity-on-hand",
+                 *               "subtotal": true
+                 *             }
+                 *           ],
+                 *           "showRowTotals": true,
+                 *           "showColumnTotals": false,
+                 *           "showGrandTotal": true
                  *         }
                  *       }
                  *     }
                  */
                 "application/json": components["schemas"]["SaveReportRequest"];
+            };
+        };
+        ReportName: {
+            content: {
+                /**
+                 * @example {
+                 *       "name": "West inventory"
+                 *     }
+                 */
+                "application/json": components["schemas"]["ReportNameRequest"];
             };
         };
     };
@@ -2604,6 +2734,11 @@ export interface operations {
             header: {
                 /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
                 "X-CSRF-Token": components["parameters"]["CSRFHeader"];
+                /**
+                 * @description Send the single strong ETag of the report revision you opened. It is the exact updatedAt string enclosed in double quotes.
+                 * @example "2026-11-26T17:00:00.000000Z"
+                 */
+                "If-Match": components["parameters"]["ReportIfMatch"];
             };
             path: {
                 reportId: components["parameters"]["ReportId"];
@@ -2616,22 +2751,101 @@ export interface operations {
             401: components["responses"]["AuthenticationRequired"];
             403: components["responses"]["ReportWriteDenied"];
             404: components["responses"]["Error"];
-            /** @description The report changed while the update was in progress. */
-            409: {
+            412: components["responses"]["ReportChanged"];
+            422: components["responses"]["Error"];
+            428: components["responses"]["ReportRevisionRequired"];
+            default: components["responses"]["Error"];
+        };
+    };
+    deleteReport: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
+                "X-CSRF-Token": components["parameters"]["CSRFHeader"];
+                /**
+                 * @description Send the single strong ETag of the report revision you opened. It is the exact updatedAt string enclosed in double quotes.
+                 * @example "2026-11-26T17:00:00.000000Z"
+                 */
+                "If-Match": components["parameters"]["ReportIfMatch"];
+            };
+            path: {
+                reportId: components["parameters"]["ReportId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The report was deleted. */
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    /**
-                     * @example {
-                     *       "code": "report_changed",
-                     *       "message": "The saved report changed. Reopen it and try again."
-                     *     }
-                     */
-                    "application/json": components["schemas"]["ApiError"];
-                };
+                content?: never;
             };
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["ReportWriteDenied"];
+            404: components["responses"]["Error"];
+            412: components["responses"]["ReportChanged"];
+            428: components["responses"]["ReportRevisionRequired"];
+            default: components["responses"]["Error"];
+        };
+    };
+    renameReport: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
+                "X-CSRF-Token": components["parameters"]["CSRFHeader"];
+                /**
+                 * @description Send the single strong ETag of the report revision you opened. It is the exact updatedAt string enclosed in double quotes.
+                 * @example "2026-11-26T17:00:00.000000Z"
+                 */
+                "If-Match": components["parameters"]["ReportIfMatch"];
+            };
+            path: {
+                reportId: components["parameters"]["ReportId"];
+            };
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["ReportName"];
+        responses: {
+            200: components["responses"]["SavedReport"];
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["ReportWriteDenied"];
+            404: components["responses"]["Error"];
+            412: components["responses"]["ReportChanged"];
             422: components["responses"]["Error"];
+            428: components["responses"]["ReportRevisionRequired"];
+            default: components["responses"]["Error"];
+        };
+    };
+    duplicateReport: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
+                "X-CSRF-Token": components["parameters"]["CSRFHeader"];
+                /**
+                 * @description Send the single strong ETag of the report revision you opened. It is the exact updatedAt string enclosed in double quotes.
+                 * @example "2026-11-26T17:00:00.000000Z"
+                 */
+                "If-Match": components["parameters"]["ReportIfMatch"];
+            };
+            path: {
+                reportId: components["parameters"]["ReportId"];
+            };
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["ReportName"];
+        responses: {
+            201: components["responses"]["SavedReport"];
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["ReportWriteDenied"];
+            404: components["responses"]["Error"];
+            412: components["responses"]["ReportChanged"];
+            422: components["responses"]["Error"];
+            428: components["responses"]["ReportRevisionRequired"];
             default: components["responses"]["Error"];
         };
     };
@@ -2662,9 +2876,9 @@ export interface operations {
                      *       "report": {
                      *         "id": "report-1",
                      *         "name": "Inventory by stock state",
-                     *         "updatedAt": "2026-11-26T17:00:00Z",
+                     *         "updatedAt": "2026-11-26T17:00:00.000000Z",
                      *         "definition": {
-                     *           "formatVersion": 1,
+                     *           "formatVersion": 2,
                      *           "pivot": {
                      *             "datasetId": "inventory",
                      *             "rows": [
@@ -2684,6 +2898,12 @@ export interface operations {
                      *             "memberLabels": "label",
                      *             "measureAxis": "columns",
                      *             "excludeZeros": false
+                     *           },
+                     *           "layout": {
+                     *             "levels": [],
+                     *             "showRowTotals": true,
+                     *             "showColumnTotals": true,
+                     *             "showGrandTotal": true
                      *           }
                      *         }
                      *       }

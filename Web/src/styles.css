@@ -351,6 +351,7 @@ h1 {
 select,
 .selection-values input,
 .save-report input,
+.report-action-dialog input,
 .connection-fields input,
 .connection-fields textarea {
   min-height: 2.5rem;
@@ -443,6 +444,38 @@ select,
 .save-report-fields {
   grid-template-columns: minmax(0, 24rem) auto;
   align-items: end;
+}
+
+.report-action-dialog {
+  width: min(26rem, calc(100vw - 2rem));
+  padding: 1.25rem;
+  border: 1px solid #adc6d3;
+  border-radius: 0.6rem;
+  background: #fff;
+  color: inherit;
+}
+
+.report-action-dialog::backdrop {
+  background: rgb(24 44 58 / 48%);
+}
+
+.report-action-dialog h3 {
+  margin: 0 0 0.75rem;
+}
+
+.report-action-dialog label {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.report-action-dialog .report-actions {
+  justify-content: flex-end;
+  margin-top: 1rem;
+}
+
+.report-action-dialog .delete-report {
+  background: #a12833;
+  color: #fff;
 }
 
 .report-display {

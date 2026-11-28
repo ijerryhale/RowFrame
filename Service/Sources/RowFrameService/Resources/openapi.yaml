@@ -826,19 +826,68 @@ paths:
       security: [{ SessionCookie: [] }]
       parameters:
         - { $ref: '#/components/parameters/CSRFHeader' }
+        - { $ref: '#/components/parameters/ReportIfMatch' }
       requestBody: { $ref: '#/components/requestBodies/SaveReport' }
       responses:
         '200': { $ref: '#/components/responses/SavedReport' }
         '401': { $ref: '#/components/responses/AuthenticationRequired' }
         '403': { $ref: '#/components/responses/ReportWriteDenied' }
         '404': { $ref: '#/components/responses/Error' }
-        '409':
-          description: The report changed while the update was in progress.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/ApiError' }
-              example: { code: report_changed, message: The saved report changed. Reopen it and try again. }
+        '412': { $ref: '#/components/responses/ReportChanged' }
         '422': { $ref: '#/components/responses/Error' }
+        '428': { $ref: '#/components/responses/ReportRevisionRequired' }
+        default: { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: renameReport
+      summary: Rename an owned report and preserve its definition
+      security: [{ SessionCookie: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/CSRFHeader' }
+        - { $ref: '#/components/parameters/ReportIfMatch' }
+      requestBody: { $ref: '#/components/requestBodies/ReportName' }
+      responses:
+        '200': { $ref: '#/components/responses/SavedReport' }
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/ReportWriteDenied' }
+        '404': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/ReportChanged' }
+        '422': { $ref: '#/components/responses/Error' }
+        '428': { $ref: '#/components/responses/ReportRevisionRequired' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteReport
+      summary: Delete an owned report from the current workspace
+      security: [{ SessionCookie: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/CSRFHeader' }
+        - { $ref: '#/components/parameters/ReportIfMatch' }
+      responses:
+        '204': { description: The report was deleted. }
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/ReportWriteDenied' }
+        '404': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/ReportChanged' }
+        '428': { $ref: '#/components/responses/ReportRevisionRequired' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /api/v1/reports/{reportId}/duplicate:
+    post:
+      operationId: duplicateReport
+      summary: Copy the saved definition to a new report owned by the caller
+      security: [{ SessionCookie: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ReportId' }
+        - { $ref: '#/components/parameters/CSRFHeader' }
+        - { $ref: '#/components/parameters/ReportIfMatch' }
+      requestBody: { $ref: '#/components/requestBodies/ReportName' }
+      responses:
+        '201': { $ref: '#/components/responses/SavedReport' }
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/ReportWriteDenied' }
+        '404': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/ReportChanged' }
+        '422': { $ref: '#/components/responses/Error' }
+        '428': { $ref: '#/components/responses/ReportRevisionRequired' }
         default: { $ref: '#/components/responses/Error' }
 
   /api/v1/reports/{reportId}/refresh:
@@ -862,9 +911,9 @@ paths:
                 report:
                   id: report-1
                   name: Inventory by stock state
-                  updatedAt: '2026-11-26T17:00:00Z'
+                  updatedAt: '2026-11-26T17:00:00.000000Z'
                   definition:
-                    formatVersion: 1
+                    formatVersion: 2
                     pivot:
                       datasetId: inventory
                       rows: [warehouse]
@@ -873,6 +922,7 @@ paths:
                       filters: []
                       inputs: []
                     display: { memberLabels: label, measureAxis: columns, excludeZeros: false }
+                    layout: { levels: [], showRowTotals: true, showColumnTotals: true, showGrandTotal: true }
         '401': { $ref: '#/components/responses/AuthenticationRequired' }
         '403': { $ref: '#/components/responses/ReportWriteDenied' }
         '404': { $ref: '#/components/responses/Error' }
@@ -913,6 +963,13 @@ components:
       in: path
       required: true
       schema: { $ref: '#/components/schemas/Identifier' }
+    ReportIfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: Send the single strong ETag of the report revision you opened. It is the exact updatedAt string enclosed in double quotes.
+      schema: { type: string }
+      example: '"2026-11-26T17:00:00.000000Z"'
   requestBodies:
     MySQLProfile:
       required: true
@@ -928,16 +985,31 @@ components:
           schema: { $ref: '#/components/schemas/SaveReportRequest' }
           example:
             name: Inventory by stock state
-            definition:
-              formatVersion: 1
+            definition: &reportDefinition
+              formatVersion: 2
               pivot:
                 datasetId: inventory
                 rows: [warehouse]
                 columns: [stock-state]
                 measures: [sum-quantity-on-hand, row-count]
-                filters: []
+                filters:
+                  - fieldId: stock-state
+                    operator: equals
+                    value: { type: member, value: in-stock }
                 inputs: []
               display: { memberLabels: label, measureAxis: columns, excludeZeros: false }
+              layout:
+                levels:
+                  - { fieldId: warehouse, direction: desc, measureId: sum-quantity-on-hand, subtotal: true }
+                showRowTotals: true
+                showColumnTotals: false
+                showGrandTotal: true
+    ReportName:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ReportNameRequest' }
+          example: { name: West inventory }
   responses:
     DatasetPublicationDenied:
       description: Administrator access and, for publication, valid CSRF proof are required.
@@ -1050,6 +1122,18 @@ components:
               value: { code: csrf_invalid, message: The request could not be verified. }
             access:
               value: { code: report_forbidden, message: This account cannot access the saved report. }
+    ReportChanged:
+      description: The saved report no longer has the revision supplied in If-Match.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+          example: { code: report_changed, message: The saved report changed. Reopen it and try again. }
+    ReportRevisionRequired:
+      description: A saved-report change requires If-Match.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+          example: { code: report_revision_required, message: Reopen the saved report before changing it. }
     Error:
       description: The request could not be completed.
       content:
@@ -1062,23 +1146,19 @@ components:
               - { path: /rows/0, message: Quantity on hand cannot be placed on rows. }
     SavedReport:
       description: The saved report and its versioned definition.
+      headers:
+        ETag:
+          description: The exact report revision used for conditional writes.
+          schema: { type: string }
+          example: '"2026-11-26T17:00:00.000000Z"'
       content:
         application/json:
           schema: { $ref: '#/components/schemas/SavedReport' }
           example:
             id: report-1
             name: Inventory by stock state
-            updatedAt: '2026-11-26T17:00:00Z'
-            definition:
-              formatVersion: 1
-              pivot:
-                datasetId: inventory
-                rows: [warehouse]
-                columns: [stock-state]
-                measures: [sum-quantity-on-hand, row-count]
-                filters: []
-                inputs: []
-              display: { memberLabels: label, measureAxis: columns, excludeZeros: false }
+            updatedAt: '2026-11-26T17:00:00.000000Z'
+            definition: *reportDefinition
   examples:
     CuratedProposal:
       value:
@@ -2101,14 +2181,35 @@ components:
         memberLabels: { type: string, enum: [label, id, both] }
         measureAxis: { type: string, enum: [rows, columns] }
         excludeZeros: { type: boolean }
+    ReportLayout:
+      type: object
+      additionalProperties: false
+      required: [levels, showRowTotals, showColumnTotals, showGrandTotal]
+      properties:
+        levels:
+          description: One entry per configured axis field. Unlisted levels sort by label ascending and show subtotals. Sort measure IDs refer to selected measures.
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [fieldId, direction, subtotal]
+            properties:
+              fieldId: { $ref: '#/components/schemas/Identifier' }
+              direction: { type: string, enum: [asc, desc] }
+              measureId: { $ref: '#/components/schemas/Identifier' }
+              subtotal: { type: boolean }
+        showRowTotals: { type: boolean }
+        showColumnTotals: { type: boolean }
+        showGrandTotal: { type: boolean }
     ReportDefinition:
       type: object
       additionalProperties: false
-      required: [formatVersion, pivot, display]
+      required: [formatVersion, pivot, display, layout]
       properties:
-        formatVersion: { type: integer, const: 1 }
+        formatVersion: { type: integer, const: 2 }
         pivot: { $ref: '#/components/schemas/PivotDefinition' }
         display: { $ref: '#/components/schemas/ReportDisplay' }
+        layout: { $ref: '#/components/schemas/ReportLayout' }
     SaveReportRequest:
       type: object
       additionalProperties: false
@@ -2116,6 +2217,12 @@ components:
       properties:
         name: { type: string, minLength: 1, maxLength: 120 }
         definition: { $ref: '#/components/schemas/ReportDefinition' }
+    ReportNameRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
     SavedReport:
       type: object
       additionalProperties: false

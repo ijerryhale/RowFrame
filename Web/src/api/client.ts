@@ -11,6 +11,7 @@ export type DatasetSummary = components["schemas"]["DatasetSummary"];
 export type SavedReport = components["schemas"]["SavedReport"];
 export type ReportSummary = components["schemas"]["ReportList"]["reports"][number];
 export type SaveReportRequest = components["schemas"]["SaveReportRequest"];
+export type ReportRevision = Pick<SavedReport, "id" | "updatedAt">;
 export type ConnectionProfile = components["schemas"]["MySQLConnectionProfile"];
 export type ConnectionSettings = components["schemas"]["ConnectionSettings"];
 export type CuratedDatasetDraft = components["schemas"]["CuratedDatasetDraft"];
@@ -175,12 +176,33 @@ export function createWorkspaceApi(
     return data;
   }
 
-  async function saveReport(body: SaveReportRequest, reportId?: string): Promise<SavedReport> {
-    const { data, error } = reportId
-      ? await api.PUT("/api/v1/reports/{reportId}", { params: { path: { reportId }, header }, body })
+  function reportTarget({ id, updatedAt }: ReportRevision) {
+    return { path: { reportId: id }, header: { ...header, "If-Match": `"${updatedAt}"` } };
+  }
+
+  async function saveReport(body: SaveReportRequest, current?: ReportRevision): Promise<SavedReport> {
+    const { data, error } = current
+      ? await api.PUT("/api/v1/reports/{reportId}", { params: reportTarget(current), body })
       : await api.POST("/api/v1/reports", { params: { header }, body });
     if (!data) throw new PivotRequestError(error?.message ?? "Could not save the report.", error?.details);
     return data;
+  }
+
+  async function renameReport(current: ReportRevision, name: string): Promise<SavedReport> {
+    const { data, error } = await api.PATCH("/api/v1/reports/{reportId}", { params: reportTarget(current), body: { name } });
+    if (!data) throw new Error(error?.message ?? "Could not rename the report.");
+    return data;
+  }
+
+  async function duplicateReport(current: ReportRevision, name: string): Promise<SavedReport> {
+    const { data, error } = await api.POST("/api/v1/reports/{reportId}/duplicate", { params: reportTarget(current), body: { name } });
+    if (!data) throw new Error(error?.message ?? "Could not duplicate the report.");
+    return data;
+  }
+
+  async function deleteReport(current: ReportRevision): Promise<void> {
+    const { response, error } = await api.DELETE("/api/v1/reports/{reportId}", { params: reportTarget(current) });
+    if (!response.ok) throw new Error(error?.message ?? "Could not delete the report.");
   }
 
   function connectionSetup(workspaceId: string) {
@@ -253,7 +275,7 @@ export function createWorkspaceApi(
   }
 
   return { signal: sessionSignal, listDatasets, readDataset, searchInputMembers, searchFilterMembers, profileFields, pivotTransport, listReports, readReport,
-    saveReport, connectionSetup };
+    saveReport, renameReport, duplicateReport, deleteReport, connectionSetup };
 }
 
 export async function endSession(csrfToken: string): Promise<void> {
