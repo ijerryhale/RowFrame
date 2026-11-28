@@ -200,6 +200,29 @@ columns are readable. Views and sources that return no usable key
 metadata report unavailable evidence. The catalog is for source review
 and provides the metadata for later dataset and join workflows.
 
+### Pivots from discovered sources
+
+Analysts with unrestricted row access can choose a readable table or view
+from the dataset picker as soon as it is in the active connection's approved
+scope. They can use exact integer and decimal columns, dates, and short
+character columns as dimensions. Numeric columns also offer Sum, and each
+source offers Row count. The report keeps stable source and column IDs and
+rechecks metadata and grants on rerun and refresh.
+
+Administrators can optionally publish a shared definition per source from
+**Connection setup → Shared dataset definitions**. A shared definition can
+set labels and grain, choose measures and their units, and require typed
+equality inputs. The service saves revisions under the workspace profile
+directory. Analysts can still choose the original source directly.
+
+The disposable workspace workflow includes `rowframe_catalog.inspections`
+and `rowframe_catalog_views.inspection_summary`. With its `--browser` option,
+set the fixture connection's database and approved schema to
+`rowframe_catalog` and add `rowframe_catalog_views.inspection_summary` to
+approved views. To enable discovered-source report IDs in an existing local
+report store, run `Database/provision-local.sh` to apply the idempotent
+report-store migration.
+
 The default references resolve to the local MySQL CA and query password file
 configured above. To define other references, point
 `ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE` at a private operator-owned JSON file.

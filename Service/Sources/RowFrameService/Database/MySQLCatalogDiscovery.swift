@@ -69,6 +69,16 @@ struct MySQLCatalogDiscovery: Sendable {
         let nextCursor: String?
     }
 
+    struct Candidate: Sendable {
+        let name: SourceName
+        let kind: Source.Kind
+    }
+
+    struct CandidatePage: Sendable {
+        let sources: [Candidate]
+        let nextCursor: String?
+    }
+
     struct Parameters: Content {
         let schema: String?
         let source: String?
@@ -89,36 +99,57 @@ struct MySQLCatalogDiscovery: Sendable {
     let mysql: LocalMySQL
     let profile: MySQLConnectionProfile
 
-    func read(_ parameters: Parameters, on loop: any EventLoop) async throws -> Page {
-        let limit = parameters.limit ?? 25
-        guard (1...50).contains(limit), Self.validName(parameters.schema), Self.validName(parameters.source) else {
-            throw Self.invalidParameters
-        }
+    func list(_ parameters: Parameters, excluding: [SourceName] = [], on loop: any EventLoop) async throws -> CandidatePage {
         let after = try Self.cursor(parameters)
         return try await mysql.withMetadataConnection(on: loop) { connection in
-            let candidates = try await readSources(parameters, after: after, limit: limit + 1, using: connection)
-            let page = Array(candidates.prefix(limit))
-            guard !page.isEmpty else { return Page(sources: [], nextCursor: nil) }
+            try await candidates(parameters, after: after, excluding: excluding, using: connection)
+        }
+    }
 
-            let scope = Scope(sources: page.map(\.name))
-            let columns = try await readColumns(scope, using: connection)
-            let tables = Scope(sources: page.filter { $0.kind == .table }.map(\.name))
+    func read(_ parameters: Parameters, includeKeys: Bool = true, only: [SourceName]? = nil, on loop: any EventLoop) async throws -> Page {
+        let after = try Self.cursor(parameters)
+        return try await mysql.withMetadataConnection(on: loop) { connection in
+            let page = try await candidates(parameters, after: after, only: only, using: connection)
+            guard !page.sources.isEmpty else { return Page(sources: [], nextCursor: nil) }
+            let columns = try await readColumns(Scope(sources: page.sources.map(\.name)), using: connection)
+            let tables = Scope(sources: includeKeys ? page.sources.filter { $0.kind == .table }.map(\.name) : [])
             let indexRows = try await readIndexes(tables, using: connection)
             let foreignRows = try await readForeignKeys(tables, using: connection)
-            let sources = try page.compactMap { candidate -> Source? in
+            let sources = try page.sources.compactMap { candidate -> Source? in
                 guard let readable = columns[candidate.name], !readable.isEmpty else { return nil }
                 return try source(name: candidate.name, kind: candidate.kind, columns: readable,
                                   indexRows: indexRows[candidate.name] ?? [], foreignRows: foreignRows[candidate.name] ?? [])
             }
-            let nextCursor: String?
-            if candidates.count > limit, let last = page.last {
-                nextCursor = try JSONEncoder().encode(Cursor(after: last.name, schema: parameters.schema,
-                                                            source: parameters.source)).base64EncodedString()
-            } else {
-                nextCursor = nil
-            }
-            return Page(sources: sources, nextCursor: nextCursor)
+            return Page(sources: sources, nextCursor: page.nextCursor)
         }
+    }
+
+    func checkAccess(on loop: any EventLoop) async throws -> MySQLConnectionReading {
+        try await mysql.withMetadataConnection(on: loop) { connection in
+            let settings = Parameters(schema: nil, source: nil, cursor: nil, limit: 1)
+            guard try await !candidates(settings, after: nil, using: connection).sources.isEmpty else {
+                throw MySQLProfileError.sourceUnavailable
+            }
+            return try await mysql.tlsStatus(using: connection)
+        }
+    }
+
+    private func candidates(
+        _ parameters: Parameters, after: SourceName?, only: [SourceName]? = nil, excluding: [SourceName] = [],
+        using connection: MySQLConnection
+    ) async throws -> CandidatePage {
+        let limit = parameters.limit ?? 25
+        let candidates = try await readSources(parameters, after: after, only: only, excluding: excluding,
+                                               limit: limit + 1, using: connection)
+        let page = Array(candidates.prefix(limit))
+        let nextCursor: String?
+        if candidates.count > limit, let last = page.last {
+            nextCursor = try JSONEncoder().encode(Cursor(after: last.name, schema: parameters.schema,
+                                                        source: parameters.source)).base64EncodedString()
+        } else {
+            nextCursor = nil
+        }
+        return CandidatePage(sources: page, nextCursor: nextCursor)
     }
 
     private struct Scope {
@@ -135,8 +166,9 @@ struct MySQLCatalogDiscovery: Sendable {
     }
 
     private func readSources(
-        _ parameters: Parameters, after: SourceName?, limit: Int, using connection: MySQLConnection
-    ) async throws -> [(name: SourceName, kind: Source.Kind)] {
+        _ parameters: Parameters, after: SourceName?, only: [SourceName]?, excluding: [SourceName], limit: Int,
+        using connection: MySQLConnection
+    ) async throws -> [Candidate] {
         let schemas = Set(profile.allowedSchemas).sorted()
         let views = profile.allowedViews.filter { !schemas.contains($0.schema) }
         var grants: [String] = []
@@ -154,6 +186,17 @@ struct MySQLCatalogDiscovery: Sendable {
         guard !grants.isEmpty else { return [] }
 
         var conditions = ["t.TABLE_TYPE IN ('BASE TABLE', 'VIEW')", "(" + grants.joined(separator: " OR ") + ")"]
+        if let only {
+            guard !only.isEmpty else { return [] }
+            let scope = Scope(sources: only)
+            conditions.append(scope.predicate(alias: "t"))
+            binds += scope.binds
+        }
+        if !excluding.isEmpty {
+            let scope = Scope(sources: excluding)
+            conditions.append("(t.TABLE_TYPE <> 'VIEW' OR NOT (\(scope.predicate(alias: "t"))))")
+            binds += scope.binds
+        }
         if let schema = parameters.schema {
             conditions.append("BINARY t.TABLE_SCHEMA = BINARY ?")
             binds.append(.init(string: schema))
@@ -181,8 +224,8 @@ struct MySQLCatalogDiscovery: Sendable {
         return try rows.map { row in
             let name = try Self.name(in: row)
             switch row.column("source_type")?.string {
-            case "BASE TABLE": return (name, .table)
-            case "VIEW": return (name, .view)
+            case "BASE TABLE": return Candidate(name: name, kind: .table)
+            case "VIEW": return Candidate(name: name, kind: .view)
             default: throw MetadataError.invalidRow
             }
         }
@@ -331,6 +374,9 @@ struct MySQLCatalogDiscovery: Sendable {
     }
 
     private static func cursor(_ parameters: Parameters) throws -> SourceName? {
+        guard (1...50).contains(parameters.limit ?? 25), validName(parameters.schema), validName(parameters.source) else {
+            throw invalidParameters
+        }
         guard let cursor = parameters.cursor else { return nil }
         guard cursor.utf8.count <= 2_048, let bytes = Data(base64Encoded: cursor),
               let decoded = try? JSONDecoder().decode(Cursor.self, from: bytes),

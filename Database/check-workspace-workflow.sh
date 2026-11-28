@@ -87,6 +87,7 @@ for ((attempt = 0; attempt < 80; attempt++)); do
 done
 "${mysql[@]}" < Database/fixture.sql
 "${mysql[@]}" < Database/migrations/001-scope-saved-reports.sql
+"${mysql[@]}" < Database/migrations/002-expand-report-dataset-ids.sql
 "${mysql[@]}" <<SQL
 CREATE USER 'rowframe_query'@'127.0.0.1' IDENTIFIED BY '$(< "$ROWFRAME_MYSQL_QUERY_PASSWORD_FILE")' REQUIRE SSL;
 CREATE USER 'rowframe_report_store'@'127.0.0.1' IDENTIFIED BY '$(< "$ROWFRAME_MYSQL_REPORT_PASSWORD_FILE")' REQUIRE SSL;
@@ -150,6 +151,7 @@ node Database/check-connection-setup.mjs
 node Database/check-row-permissions.mjs --saved-profile
 node Database/check-published-datasets.mjs
 node Database/check-catalog.mjs
+node Database/check-discovered-datasets.mjs
 
 if [[ ${1:-} == --browser ]]; then
     printf '\nBrowser fixture running at https://127.0.0.1:8443/\n'

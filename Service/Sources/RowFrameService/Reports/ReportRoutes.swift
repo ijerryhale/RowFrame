@@ -56,16 +56,36 @@ struct ReportRoutes: Sendable {
     private func list(_ request: Request) async throws -> ReportList {
         let session = try request.auth.require(BrowserSession.self)
         let access = try request.auth.require(WorkspaceAccess.self)
-        let datasets = try pivots.datasets.list(for: access).map { $0.catalog.id.rawValue }
-        guard !datasets.isEmpty else { return ReportList(reports: []) }
+        guard pivots.datasets.hasDatasetGrant(access) else { return ReportList(reports: []) }
+        let legacy = try await pivots.datasets.legacyList(for: access, on: request.eventLoop)
         let reports = try await withStore { store in
-            try await store.list(owner: ReportOwner(access), datasets: datasets, on: request.eventLoop)
+            try await store.list(owner: ReportOwner(access), on: request.eventLoop)
         }
         try session.requireActive()
-        return ReportList(reports: try reports.compactMap { report in
-            guard try permits(report, access: access) else { return nil }
-            return .init(id: report.id, name: report.name, datasetId: report.definition.pivot.datasetId, updatedAt: report.updatedAt)
-        })
+        var available = Dictionary(uniqueKeysWithValues: legacy.map { ($0.catalog.id.rawValue, $0) })
+        var unavailable: Set<String> = []
+        var visible: [ReportList.Summary] = []
+        for report in reports {
+            let pivot = report.definition.pivot
+            let dynamic = DiscoveredDatasetID(pivot.datasetId) != nil
+            if dynamic, available[pivot.datasetId] == nil, unavailable.insert(pivot.datasetId).inserted {
+                do {
+                    available[pivot.datasetId] = try await pivots.datasets.resolve(pivot.datasetId, for: access, on: request.eventLoop)
+                } catch let problem as APIProblem where [.forbidden, .notFound, .unprocessableEntity].contains(problem.status) {
+                    continue
+                }
+                try session.requireActive()
+            }
+            guard let dataset = available[pivot.datasetId] else { continue }
+            do {
+                try pivots.validateReportPivot(pivot, dataset: dataset)
+            } catch let problem as APIProblem where [.forbidden, .notFound, .unprocessableEntity].contains(problem.status) {
+                // Keep an owned report selectable when its source is readable and a referenced field has changed.
+                guard dynamic, problem.status == .unprocessableEntity else { continue }
+            }
+            visible.append(.init(id: report.id, name: report.name, datasetId: pivot.datasetId, updatedAt: report.updatedAt))
+        }
+        return ReportList(reports: visible)
     }
 
     private func open(_ request: Request) async throws -> SavedReport {
@@ -77,22 +97,19 @@ struct ReportRoutes: Sendable {
             try await store.find(id: id, owner: ReportOwner(access), on: request.eventLoop)
         }
         try session.requireActive()
-        guard try permits(report, access: access) else { throw Self.forbidden }
-        return report
-    }
-
-    private func permits(_ report: SavedReport, access: WorkspaceAccess) throws -> Bool {
         do {
-            try pivots.validateReportPivot(report.definition.pivot, access: access)
-            return true
-        } catch let problem as APIProblem where [.forbidden, .notFound, .unprocessableEntity].contains(problem.status) {
-            return false
+            try await pivots.validateReportPivot(report.definition.pivot, access: access, on: request.eventLoop)
+        } catch let problem as APIProblem where DiscoveredDatasetID(report.definition.pivot.datasetId) == nil &&
+            [.forbidden, .notFound, .unprocessableEntity].contains(problem.status) {
+            throw Self.forbidden
         }
+        try session.requireActive()
+        return report
     }
 
     private func create(_ request: Request) async throws -> Response {
         let owner = ReportOwner(try request.auth.require(WorkspaceAccess.self))
-        let input = try validatedInput(request)
+        let input = try await validatedInput(request)
         try request.auth.require(BrowserSession.self).requireActive()
         let report = try await withStore { store in
             try await store.create(input, owner: owner, on: request.eventLoop)
@@ -105,7 +122,7 @@ struct ReportRoutes: Sendable {
     private func update(_ request: Request) async throws -> SavedReport {
         let current = try await open(request)
         let owner = ReportOwner(try request.auth.require(WorkspaceAccess.self))
-        let input = try validatedInput(request)
+        let input = try await validatedInput(request)
         try request.auth.require(BrowserSession.self).requireActive()
         return try await withStore { store in
             try await store.update(input, replacing: current, owner: owner, on: request.eventLoop)
@@ -126,7 +143,7 @@ struct ReportRoutes: Sendable {
         return response
     }
 
-    private func validatedInput(_ request: Request) throws -> SaveReportRequest {
+    private func validatedInput(_ request: Request) async throws -> SaveReportRequest {
         guard let input = try? request.content.decode(SaveReportRequest.self),
               input.definition.formatVersion == 1 else {
             throw APIProblem(.unprocessableEntity, code: "invalid_report", message: "Check the report definition and format version.")
@@ -135,7 +152,7 @@ struct ReportRoutes: Sendable {
         guard !name.isEmpty, name.unicodeScalars.count <= 120 else {
             throw APIProblem(.unprocessableEntity, code: "invalid_report", message: "Enter a report name of 1 to 120 characters.")
         }
-        try pivots.validateReportPivot(input.definition.pivot, access: request.auth.require(WorkspaceAccess.self))
+        try await pivots.validateReportPivot(input.definition.pivot, access: request.auth.require(WorkspaceAccess.self), on: request.eventLoop)
         return SaveReportRequest(name: name, definition: input.definition)
     }
 

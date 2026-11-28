@@ -30,11 +30,12 @@ actor PivotJobs {
     func start(
         _ plan: MySQLPivotPlan, session: BrowserSession, access: WorkspaceAccess, database: MySQLFixtureDatabase,
         on loop: any EventLoop, logger: Logger
-    ) throws -> PivotJobStatus {
+    ) async throws -> PivotJobStatus {
         try session.requireActive()
-        guard try isCurrent(plan.permissions, access: access) else {
+        guard try await isCurrent(plan.permissions, access: access, on: loop) else {
             throw APIProblem(.conflict, code: "row_permissions_changed", message: "Workspace query settings changed. Run the pivot again.")
         }
+        try session.requireActive()
         let owner = session.id
         prune()
         try admit()
@@ -58,7 +59,8 @@ actor PivotJobs {
         on loop: any EventLoop, logger: Logger
     ) async throws -> MemberPage {
         try session.requireActive()
-        try requireCurrentSearch(plan.permissions, access: access)
+        try await requireCurrentSearch(plan.permissions, access: access, on: loop)
+        try session.requireActive()
         try admit()
         let id = UUID()
         let work = MySQLReadControl()
@@ -69,20 +71,21 @@ actor PivotJobs {
         }
         let page = try await database.search(plan, on: loop, logger: logger, control: work)
         try session.requireActive()
-        try requireCurrentSearch(plan.permissions, access: access)
+        try await requireCurrentSearch(plan.permissions, access: access, on: loop)
+        try session.requireActive()
         return page
     }
 
-    func state(_ id: String, session: BrowserSession, access: WorkspaceAccess) throws -> PivotJobStatus {
+    func state(_ id: String, session: BrowserSession, access: WorkspaceAccess, on loop: any EventLoop) async throws -> PivotJobStatus {
         try session.requireActive()
         prune()
-        return try entry(id, owner: session.id, access: access).response
+        return try await entry(id, session: session, access: access, on: loop).response
     }
 
-    func cancel(_ id: String, session: BrowserSession, access: WorkspaceAccess) throws {
+    func cancel(_ id: String, session: BrowserSession, access: WorkspaceAccess, on loop: any EventLoop) async throws {
         try session.requireActive()
         prune()
-        switch try entry(id, owner: session.id, access: access).response.status {
+        switch try await entry(id, session: session, access: access, on: loop).response.status {
         case .queued, .running:
             terminate(id, status: .cancelled)
         case .cancelled:
@@ -132,6 +135,10 @@ actor PivotJobs {
             response = .init(queryId: id, status: .completed, result: result)
         } catch MySQLReadFailure.timedOut {
             response = .init(queryId: id, status: .failed, error: Self.timeout)
+        } catch MySQLReadFailure.sourceChanged {
+            response = .init(queryId: id, status: .failed, error: .init(
+                code: "dataset_source_changed", message: "The source columns or grants changed. Reopen the dataset and check its fields."
+            ))
         } catch MySQLReadFailure.resultTooLarge {
             response = .init(queryId: id, status: .failed, error: .init(
                 code: "result_too_large", message: "The pivot exceeds the result limits. Add filters or remove an axis field."
@@ -160,28 +167,30 @@ actor PivotJobs {
         activeReads += 1
     }
 
-    private func isCurrent(_ permissions: PivotPermissions, access: WorkspaceAccess) throws -> Bool {
+    private func isCurrent(_ permissions: PivotPermissions, access: WorkspaceAccess, on loop: any EventLoop) async throws -> Bool {
         do {
-            return try datasets.resolve(permissions.dataset, for: access).permissions == permissions
-        } catch let problem as APIProblem where problem.status == .notFound || problem.status == .forbidden {
+            return try await datasets.resolve(permissions.dataset, for: access, on: loop).permissions == permissions
+        } catch let problem as APIProblem where [.notFound, .forbidden, .unprocessableEntity].contains(problem.status) {
             return false
         }
     }
 
-    private func requireCurrentSearch(_ permissions: PivotPermissions, access: WorkspaceAccess) throws {
-        guard try isCurrent(permissions, access: access) else {
+    private func requireCurrentSearch(_ permissions: PivotPermissions, access: WorkspaceAccess, on loop: any EventLoop) async throws {
+        guard try await isCurrent(permissions, access: access, on: loop) else {
             throw APIProblem(.badRequest, code: "invalid_member_search", message: "Workspace query settings changed. Start the search again.")
         }
     }
 
-    private func entry(_ id: String, owner: String, access: WorkspaceAccess) throws -> Entry {
-        guard let entry = entries[id], entry.owner == owner else { throw Self.notFound }
-        guard try isCurrent(entry.permissions, access: access) else {
+    private func entry(_ id: String, session: BrowserSession, access: WorkspaceAccess, on loop: any EventLoop) async throws -> Entry {
+        guard let entry = entries[id], entry.owner == session.id else { throw Self.notFound }
+        guard try await isCurrent(entry.permissions, access: access, on: loop) else {
             terminate(id, status: .cancelled)
             entries.removeValue(forKey: id)
             throw Self.notFound
         }
-        return entry
+        try session.requireActive()
+        guard let current = entries[id] else { throw Self.notFound }
+        return current
     }
 
     private func prune() {

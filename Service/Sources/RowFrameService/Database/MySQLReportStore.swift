@@ -42,15 +42,13 @@ struct MySQLReportStore: Sendable {
         """
     private static let ownerPredicate = "workspace_id = ? AND owner_issuer = ? AND owner_id = ?"
 
-    func list(owner: ReportOwner, datasets: [String], on loop: any EventLoop) async throws -> [SavedReport] {
-        guard !datasets.isEmpty else { return [] }
-        let placeholders = Array(repeating: "?", count: datasets.count).joined(separator: ", ")
+    func list(owner: ReportOwner, on loop: any EventLoop) async throws -> [SavedReport] {
         return try await withConnection(on: loop) { connection in
             let rows = try await connection.query("""
                 SELECT \(Self.columns) FROM saved_reports
-                WHERE \(Self.ownerPredicate) AND dataset_id IN (\(placeholders))
+                WHERE \(Self.ownerPredicate)
                 ORDER BY updated_at DESC, id
-                """, owner.bindings + datasets.map { .init(string: $0) }).get()
+                """, owner.bindings).get()
             return rows.compactMap { try? Self.report($0) }
         }
     }

@@ -4,31 +4,92 @@ import Vapor
 struct DatasetRoutes: Sendable {
     let datasets: WorkspaceDatasets
 
+    private struct Publication: Content {
+        let expectedRevision: String?
+        let definition: CuratedDatasetDraft
+    }
+
+    private struct PublicationState: Content {
+        let published: CuratedDatasetRecord?
+    }
+
     func register(on routes: any RoutesBuilder) {
         routes.get("datasets") { request in
             let access = try request.auth.require(WorkspaceAccess.self)
-            return DatasetList(datasets: try datasets.list(for: access).map { DatasetSummary($0.catalog) })
+            let session = try request.auth.require(BrowserSession.self)
+            let catalog = try await datasets.list(for: access, cursor: request.query[String.self, at: "cursor"], on: request.eventLoop)
+            try session.requireActive()
+            return catalog
         }
         routes.get("datasets", ":datasetId") { request in
             let access = try request.auth.require(WorkspaceAccess.self)
-            return DatasetMetadata(try datasets.resolve(request.parameters.get("datasetId"), for: access))
+            let session = try request.auth.require(BrowserSession.self)
+            let dataset = try await datasets.resolve(request.parameters.get("datasetId"), for: access, on: request.eventLoop)
+            try session.requireActive()
+            return DatasetMetadata(dataset)
         }
+        let definitions = routes.grouped("workspaces", ":workspaceId", "dataset-definitions", ":sourceId")
+        definitions.get(use: publication)
+        definitions.grouped(RequireCSRF()).on(.PUT, body: .collect(maxSize: "16kb"), use: publish)
+    }
+
+    private func publication(_ request: Request) async throws -> PublicationState {
+        let (access, session, id) = try publicationAccess(request)
+        _ = try await datasets.discoveredSource(id, for: access, on: request.eventLoop)
+        let published = try await datasets.curated.read(for: access.workspace, id: id)
+        try session.requireActive()
+        return PublicationState(published: published)
+    }
+
+    private func publish(_ request: Request) async throws -> CuratedDatasetRecord {
+        let (access, session, id) = try publicationAccess(request)
+        guard let input = try? request.content.decode(Publication.self) else { throw DiscoveredDatasetFactory.invalidDefinition }
+        let (metadata, connection) = try await datasets.discoveredSource(id, for: access, on: request.eventLoop)
+        _ = try DiscoveredDatasetFactory.binding(for: metadata, id: id, draft: input.definition)
+        return try await datasets.curated.publish(input.definition, replacing: input.expectedRevision, for: access.workspace, id: id) {
+            try session.requireActive()
+            try datasets.requireCurrent(connection, access: access)
+        }
+    }
+
+    private func publicationAccess(_ request: Request) throws -> (WorkspaceAccess, BrowserSession, DiscoveredDatasetID) {
+        let access = try request.auth.require(WorkspaceAccess.self)
+        let session = try request.auth.require(BrowserSession.self)
+        try session.requireActive()
+        guard access.canManageConnection, request.parameters.get("workspaceId") == access.workspace.rawValue else {
+            throw APIProblem(.forbidden, code: "dataset_publication_forbidden",
+                             message: "Publishing definitions requires administrator access in this workspace.")
+        }
+        guard let value = request.parameters.get("sourceId"), let id = DiscoveredDatasetID(value), id.kind == .discovered else {
+            throw WorkspaceDatasets.sourceUnavailable
+        }
+        return (access, session, .init(kind: .curated, name: id.name))
     }
 }
 
-private struct DatasetList: Content {
+struct DatasetList: Content {
     let datasets: [DatasetSummary]
+    let nextCursor: String?
 }
 
-private struct DatasetSummary: Content {
+struct DatasetSummary: Content {
     let id: String
     let label: String
     let grain: String
+    let kind: String?
 
     init(_ definition: DatasetDefinition) {
         id = definition.id.rawValue
         label = definition.label
         grain = definition.grain
+        kind = nil
+    }
+
+    init(id: DiscoveredDatasetID, label: String, grain: String) {
+        self.id = id.value
+        self.label = label
+        self.grain = grain
+        kind = id.kind == .curated ? "curated" : "discovered"
     }
 }
 
@@ -49,12 +110,14 @@ private struct DatasetMetadata: Content {
         let format: String
         let unit: String
         let validRollups: [String]
+        let suggested: Bool?
 
-        init(_ measure: MeasureDefinition) {
+        init(_ measure: MeasureDefinition, suggested: Bool?) {
             id = measure.id.rawValue
             label = measure.label
             format = measure.format.rawValue
             unit = measure.unit
+            self.suggested = suggested
             validRollups = MeasureRollup.allCases.filter { measure.validRollups.contains($0) }.map(\.rawValue)
             switch measure.aggregation {
             case .sum(let field):
@@ -79,6 +142,7 @@ private struct DatasetMetadata: Content {
     let label: String
     let grain: String
     let revision: String
+    let kind: String?
     let fields: [Field]
     let measures: [Measure]
     let inputs: [Input]
@@ -89,6 +153,7 @@ private struct DatasetMetadata: Content {
         label = definition.label
         grain = definition.grain
         revision = dataset.published.revision
+        kind = DiscoveredDatasetID(id).map { $0.kind == .curated ? "curated" : "discovered" }
         fields = definition.fields.map { field in
             Field(
                 id: field.id.rawValue,
@@ -99,10 +164,18 @@ private struct DatasetMetadata: Content {
                     .filter { field.allowedPlacements.contains($0) }.map(\.rawValue)
             )
         }
-        measures = definition.measures.map(Measure.init)
-        inputs = definition.inputs.map {
-            Input(id: $0.id.rawValue, label: $0.label, valueType: $0.valueType.rawValue, required: $0.isRequired,
-                  memberFieldId: dataset.published.inputs[$0.id]?.field.rawValue)
+        measures = definition.measures.map {
+            Measure($0, suggested: dataset.isDiscovered ? dataset.published.suggestedMeasures.contains($0.id) : nil)
+        }
+        inputs = definition.inputs.map { input in
+            let memberFieldId: String?
+            if case .member(let field, _) = dataset.published.inputs[input.id] {
+                memberFieldId = field.rawValue
+            } else {
+                memberFieldId = nil
+            }
+            return Input(id: input.id.rawValue, label: input.label, valueType: input.valueType.rawValue, required: input.isRequired,
+                         memberFieldId: memberFieldId)
         }
     }
 }

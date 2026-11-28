@@ -23,10 +23,12 @@ struct FixtureRowPolicy: Sendable {
 
     let file: String?
 
-    func permissions(for access: WorkspaceAccess, dataset: PublishedDataset, sourceRevision: String) throws -> PivotPermissions {
-        guard let field = dataset.rowPolicyField, case .unsignedMember = dataset.fields[field] else {
-            throw Self.unavailable
-        }
+    struct Scope: Sendable {
+        let rows: FixtureRowScope
+        let revision: String?
+    }
+
+    func scope(for access: WorkspaceAccess) throws -> Scope {
         let assignedRegions = access.role == .restrictedAnalyst ? Self.restrictedRegions : nil
         var regions = assignedRegions
         var revision: String?
@@ -52,9 +54,19 @@ struct FixtureRowPolicy: Sendable {
                 throw Self.unavailable
             }
         }
+        return Scope(rows: regions.map(FixtureRowScope.regions) ?? .all, revision: revision)
+    }
+
+    func permissions(for access: WorkspaceAccess, dataset: DatasetBinding, sourceRevision: String) throws -> PivotPermissions {
+        let scope = try scope(for: access)
+        switch dataset.rowPolicy {
+        case .regions(let field):
+            guard case .unsignedMember = dataset.fields[field] else { throw Self.unavailable }
+        case .unrestricted:
+            guard scope.rows == .all else { throw WorkspaceDatasets.sourceUnavailable }
+        }
         return PivotPermissions(workspace: access.workspace.rawValue, dataset: dataset.id, definitionRevision: dataset.revision,
-                                sourceRevision: sourceRevision, role: access.role, rows: regions.map(FixtureRowScope.regions) ?? .all,
-                                policyRevision: revision)
+                                sourceRevision: sourceRevision, role: access.role, rows: scope.rows, policyRevision: scope.revision)
     }
 
     private static let unavailable = APIProblem(.serviceUnavailable, code: "row_policy_unavailable",

@@ -13,6 +13,8 @@ export type ReportSummary = components["schemas"]["ReportList"]["reports"][numbe
 export type SaveReportRequest = components["schemas"]["SaveReportRequest"];
 export type ConnectionProfile = components["schemas"]["MySQLConnectionProfile"];
 export type ConnectionSettings = components["schemas"]["ConnectionSettings"];
+export type CuratedDatasetDraft = components["schemas"]["CuratedDatasetDraft"];
+export type CuratedDatasetRecord = components["schemas"]["CuratedDatasetRecord"];
 
 export async function checkHealth(signal: AbortSignal): Promise<void> {
   const { data, response } = await api.GET(healthPath, { cache: "no-store", signal });
@@ -62,9 +64,15 @@ export function createWorkspaceApi(
   });
 
   async function listDatasets(signal: AbortSignal): Promise<DatasetSummary[]> {
-    const { data, error } = await api.GET("/api/v1/datasets", { signal });
-    if (!data) throw new Error(error?.message ?? "Could not read the dataset catalog.");
-    return data.datasets;
+    const datasets: DatasetSummary[] = [];
+    let cursor: string | undefined;
+    do {
+      const { data, error } = await api.GET("/api/v1/datasets", { params: { query: { cursor } }, signal });
+      if (!data) throw new Error(error?.message ?? "Could not read the dataset catalog.");
+      datasets.push(...data.datasets);
+      cursor = data.nextCursor;
+    } while (cursor);
+    return datasets;
   }
 
   async function readDataset(datasetId: string, signal: AbortSignal): Promise<Dataset> {
@@ -146,6 +154,20 @@ export function createWorkspaceApi(
   function connectionSetup(workspaceId: string) {
     const path = { workspaceId };
     return {
+      async readDefinition(sourceId: string, signal: AbortSignal) {
+        const { data, error } = await api.GET("/api/v1/workspaces/{workspaceId}/dataset-definitions/{sourceId}", {
+          params: { path: { workspaceId, sourceId } }, signal,
+        });
+        if (!data) throw new Error(error?.message ?? "Could not read the shared definition.");
+        return data.published;
+      },
+      async publishDefinition(sourceId: string, definition: CuratedDatasetDraft, expectedRevision?: string) {
+        const { data, error } = await api.PUT("/api/v1/workspaces/{workspaceId}/dataset-definitions/{sourceId}", {
+          params: { path: { workspaceId, sourceId }, header }, body: { definition, expectedRevision },
+        });
+        if (!data) throw new Error(error?.message ?? "Could not publish the shared definition.");
+        return data;
+      },
       async read(signal: AbortSignal): Promise<ConnectionSettings> {
         const { data, error } = await api.GET("/api/v1/workspaces/{workspaceId}/connection", {
           params: { path }, cache: "no-store", signal,

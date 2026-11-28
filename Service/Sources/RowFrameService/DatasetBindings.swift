@@ -1,0 +1,343 @@
+import RowFrameCore
+import NIOCore
+import Vapor
+
+enum MySQLFieldBinding: Sendable {
+    case unsignedMember(id: String, label: String)
+    case integer(column: String, unsigned: Bool)
+    case decimal(column: String, precision: Int, scale: Int)
+    case text(column: String)
+    case date(column: String)
+
+    var valueColumn: String {
+        switch self {
+        case .unsignedMember(let id, _): id
+        case .integer(let column, _), .decimal(let column, _, _), .text(let column), .date(let column): column
+        }
+    }
+
+    var columns: [String] {
+        switch self {
+        case .unsignedMember(let id, let label): [id, label]
+        default: [valueColumn]
+        }
+    }
+
+    var valueType: ValueType {
+        switch self {
+        case .unsignedMember: .member
+        case .integer: .integer
+        case .decimal: .decimal
+        case .text: .text
+        case .date: .date
+        }
+    }
+}
+
+struct DatasetBinding: Sendable {
+    enum Input: Sendable {
+        case member(FieldID, approvedIDs: Set<UInt64>)
+        case scalar(FieldID)
+
+        var field: FieldID {
+            switch self {
+            case .member(let field, _), .scalar(let field): field
+            }
+        }
+    }
+
+    enum RowPolicy: Sendable {
+        case regions(FieldID)
+        case unrestricted
+    }
+
+    let definition: DatasetDefinition
+    // Increment when a published definition or its bindings change.
+    let revision: String
+    let viewName: String
+    let fields: [FieldID: MySQLFieldBinding]
+    let inputs: [InputID: Input]
+    let rowPolicy: RowPolicy
+    let fieldGrants: [FixtureRole: Set<FieldID>]
+    var schema: String? = nil
+    var suggestedMeasures: Set<MeasureID> = []
+
+    var id: String { definition.id.rawValue }
+
+    func view(in schema: String) -> MySQLCatalogView {
+        .init(schema: self.schema ?? schema, view: viewName)
+    }
+
+    func catalog(for role: FixtureRole) -> DatasetDefinition? {
+        guard let granted = fieldGrants[role] else { return nil }
+        let grantedInputs = definition.inputs.filter { input in
+            inputs[input.id].map { granted.contains($0.field) } ?? false
+        }
+        guard definition.inputs.filter(\.isRequired).allSatisfy({ input in
+            grantedInputs.contains { $0.id == input.id }
+        }) else { return nil }
+        return DatasetDefinition(
+            id: definition.id, label: definition.label, grain: definition.grain,
+            fields: definition.fields.filter { granted.contains($0.id) },
+            measures: definition.measures.filter {
+                switch $0.aggregation {
+                case .sum(let source): granted.contains(source)
+                case .rowCount: true
+                }
+            },
+            inputs: grantedInputs
+        )
+    }
+
+    private static let region = FieldID("region")
+    private static let channel = FieldID("channel")
+    private static let amount = FieldID("line-amount")
+    private static let eventType = FieldID("event-type")
+    private static let regionInput = InputID("selected-region")
+    static let rollups = Set(MeasureRollup.allCases)
+    static let rowCount = MeasureDefinition(
+        id: MeasureID("row-count"), label: "Row count", aggregation: .rowCount, format: .integer,
+        unit: "rows", validRollups: rollups
+    )
+
+    static let orderLines = DatasetBinding(
+        definition: .init(
+            id: DatasetID("order-lines"), label: "Order lines", grain: "One row per order line",
+            fields: [
+                .init(id: region, label: "Region", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
+                .init(id: channel, label: "Channel", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
+                .init(id: amount, label: "Line amount", valueType: .decimal, allowedPlacements: [.filters]),
+            ],
+            measures: [
+                .init(id: MeasureID("sum-line-amount"), label: "Line amount", aggregation: .sum(amount),
+                      format: .decimal, unit: "fixture currency", validRollups: rollups),
+                rowCount,
+            ]
+        ),
+        revision: "1", viewName: "approved_order_lines",
+        fields: [
+            region: .unsignedMember(id: "region_id", label: "region_label"),
+            channel: .unsignedMember(id: "channel_id", label: "channel_label"),
+            amount: .decimal(column: "line_amount", precision: 24, scale: 2),
+        ],
+        inputs: [:], rowPolicy: .regions(region),
+        fieldGrants: [.administrator: [region, channel, amount], .broadAnalyst: [region, channel, amount],
+                      .restrictedAnalyst: [region]]
+    )
+
+    static let orderEvents = DatasetBinding(
+        definition: .init(
+            id: DatasetID("order-events"), label: "Order events", grain: "One row per order event",
+            fields: [
+                .init(id: region, label: "Region", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
+                .init(id: eventType, label: "Event type", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
+            ],
+            measures: [rowCount],
+            inputs: [.init(id: regionInput, label: "Region", valueType: .member, isRequired: true)]
+        ),
+        revision: "1", viewName: "approved_order_events",
+        fields: [
+            region: .unsignedMember(id: "territory_id", label: "territory_name"),
+            eventType: .unsignedMember(id: "event_type_id", label: "event_type_name"),
+        ],
+        inputs: [regionInput: .member(region, approvedIDs: FixtureRowPolicy.fixtureRegions)],
+        rowPolicy: .regions(region),
+        fieldGrants: [.administrator: [region, eventType], .broadAnalyst: [region, eventType],
+                      .restrictedAnalyst: [region, eventType]]
+    )
+}
+
+extension FixtureWorkspace {
+    var publishedDatasets: [DatasetBinding] {
+        switch self {
+        case .development, .test: [.orderLines, .orderEvents]
+        }
+    }
+}
+
+struct AuthorizedDataset: Sendable {
+    let catalog: DatasetDefinition
+    let published: DatasetBinding
+    let source: WorkspaceMySQLSource
+    let permissions: PivotPermissions
+    var isDiscovered: Bool { published.schema != nil }
+}
+
+struct WorkspaceDatasets: Sendable {
+    let rowPolicy: FixtureRowPolicy
+    let profiles: WorkspaceMySQLProfiles
+    let curated: CuratedDatasetStore
+
+    init(rowPolicy: FixtureRowPolicy, profiles: WorkspaceMySQLProfiles) {
+        self.rowPolicy = rowPolicy
+        self.profiles = profiles
+        curated = CuratedDatasetStore(directory: profiles.curatedDirectory)
+    }
+
+    func hasDatasetGrant(_ access: WorkspaceAccess) -> Bool {
+        access.workspace.publishedDatasets.contains { $0.fieldGrants[access.role] != nil }
+    }
+
+    func legacyList(for access: WorkspaceAccess, on loop: any EventLoop) async throws -> [AuthorizedDataset] {
+        guard hasDatasetGrant(access) else { return [] }
+        let profile = try activeProfile(for: access)
+        let definitions = try await fixtureDatasets(for: access, profile: profile, on: loop)
+        return try definitions.compactMap { published in
+            guard let catalog = published.catalog(for: access.role),
+                  profile.allows(published.view(in: profile.database)) else { return nil }
+            return try authorize(published, catalog: catalog, profile: profile, access: access)
+        }
+    }
+
+    func list(for access: WorkspaceAccess, cursor: String?, on loop: any EventLoop) async throws -> DatasetList {
+        var summaries = cursor == nil ? try await legacyList(for: access, on: loop).map { DatasetSummary($0.catalog) } : []
+        guard hasDatasetGrant(access), try rowPolicy.scope(for: access).rows == .all else {
+            return DatasetList(datasets: summaries, nextCursor: nil)
+        }
+        let profile = try activeProfile(for: access)
+        let reserved = access.workspace.publishedDatasets.map { $0.view(in: profile.database) }
+        guard !profile.allowedSchemas.isEmpty || profile.allowedViews.contains(where: { !reserved.contains($0) }) else {
+            return DatasetList(datasets: summaries, nextCursor: nil)
+        }
+        let connection = try databaseConnection(profile)
+        let parameters = MySQLCatalogDiscovery.Parameters(schema: nil, source: nil, cursor: cursor, limit: 50)
+        let excluded = reserved.map { MySQLCatalogDiscovery.SourceName(schema: $0.schema, name: $0.view) }
+        let page = try await discover(connection) { try await $0.list(parameters, excluding: excluded, on: loop) }
+        for candidate in page.sources {
+            let id = DiscoveredDatasetID(kind: .discovered, name: candidate.name)
+            let curatedID = DiscoveredDatasetID(kind: .curated, name: candidate.name)
+            summaries.append(DatasetSummary(id: id, label: "\(id.name.schema).\(id.name.name)", grain: DiscoveredDatasetFactory.grain))
+            if let saved = try await curated.read(for: access.workspace, id: curatedID) {
+                summaries.append(DatasetSummary(id: curatedID, label: saved.definition.label, grain: saved.definition.grain))
+            }
+        }
+        try requireCurrent(connection, access: access)
+        return DatasetList(datasets: summaries, nextCursor: page.nextCursor)
+    }
+
+    func resolve(_ id: String?, for access: WorkspaceAccess, on loop: any EventLoop) async throws -> AuthorizedDataset {
+        guard hasDatasetGrant(access) else {
+            throw APIProblem(.forbidden, code: "dataset_forbidden", message: "This account cannot read the dataset.")
+        }
+        if let id, let dynamic = DiscoveredDatasetID(id) {
+            let (metadata, connection) = try await discoveredSource(dynamic, for: access, on: loop)
+            let binding: DatasetBinding
+            if dynamic.kind == .curated {
+                guard let record = try await curated.read(for: access.workspace, id: dynamic) else { throw Self.sourceUnavailable }
+                do {
+                    binding = try DiscoveredDatasetFactory.binding(for: metadata, id: dynamic, draft: record.definition, revision: record.revision)
+                } catch let problem as APIProblem where problem.code == "invalid_dataset_definition" {
+                    throw DiscoveredDatasetFactory.changed
+                }
+            } else {
+                binding = try DiscoveredDatasetFactory.binding(for: metadata, id: dynamic)
+            }
+            try requireCurrent(connection, access: access)
+            guard let catalog = binding.catalog(for: access.role) else { throw Self.sourceUnavailable }
+            let source = WorkspaceMySQLSource(connection: connection, view: binding.view(in: connection.profile.database))
+            let permissions = try rowPolicy.permissions(for: access, dataset: binding, sourceRevision: source.revision)
+            return AuthorizedDataset(catalog: catalog, published: binding, source: source, permissions: permissions)
+        }
+        guard let published = access.workspace.publishedDatasets.first(where: { $0.id == id }),
+              let catalog = published.catalog(for: access.role) else { throw Self.notFound }
+        let profile = try activeProfile(for: access)
+        guard profile.allows(published.view(in: profile.database)) else { throw Self.notFound }
+        if !profile.allowedViews.contains(published.view(in: profile.database)) {
+            guard try await fixtureDatasets(for: access, profile: profile, on: loop).contains(where: { $0.id == published.id }) else {
+                throw Self.notFound
+            }
+        }
+        return try authorize(published, catalog: catalog, profile: profile, access: access)
+    }
+
+    func discoveredSource(
+        _ id: DiscoveredDatasetID, for access: WorkspaceAccess, on loop: any EventLoop
+    ) async throws -> (MySQLCatalogDiscovery.Source, WorkspaceMySQLConnection) {
+        guard hasDatasetGrant(access), try rowPolicy.scope(for: access).rows == .all else {
+            throw Self.sourceUnavailable
+        }
+        let profile = try activeProfile(for: access)
+        let sourceName = MySQLCatalogView(schema: id.name.schema, view: id.name.name)
+        guard profile.allows(sourceName) else { throw Self.sourceUnavailable }
+        let connection = try databaseConnection(profile)
+        let parameters = MySQLCatalogDiscovery.Parameters(schema: id.name.schema, source: id.name.name, cursor: nil, limit: 1)
+        let page = try await discover(connection) { try await $0.read(parameters, includeKeys: false, on: loop) }
+        guard let source = page.sources.first,
+              source.kind != .view || !access.workspace.publishedDatasets.contains(where: { $0.view(in: profile.database) == sourceName }) else {
+            throw Self.sourceUnavailable
+        }
+        try requireCurrent(connection, access: access)
+        return (source, connection)
+    }
+
+    private func fixtureDatasets(
+        for access: WorkspaceAccess, profile: MySQLConnectionProfile, on loop: any EventLoop
+    ) async throws -> [DatasetBinding] {
+        let connection = try databaseConnection(profile)
+        do {
+            let definitions = try await profiles.fixtureDatasets(for: access.workspace, connection: connection, on: loop)
+            guard try databaseConnection(activeProfile(for: access)).revision == connection.revision else {
+                throw APIProblem(.conflict, code: "profile_changed", message: "The workspace connection changed. Reload and try again.")
+            }
+            return definitions
+        } catch let problem as APIProblem {
+            throw problem
+        } catch {
+            throw MySQLProfileError.queryUnavailable
+        }
+    }
+
+    func requireCurrent(_ connection: WorkspaceMySQLConnection, access: WorkspaceAccess) throws {
+        guard try rowPolicy.scope(for: access).rows == .all else { throw Self.sourceUnavailable }
+        let current = try databaseConnection(activeProfile(for: access))
+        guard current.revision == connection.revision else {
+            throw APIProblem(.conflict, code: "profile_changed", message: "The workspace connection changed. Reload and try again.")
+        }
+    }
+
+    private func discover<T>(_ connection: WorkspaceMySQLConnection, _ read: (MySQLCatalogDiscovery) async throws -> T) async throws -> T {
+        do {
+            let discovery = try MySQLCatalogDiscovery(mysql: profiles.reportingDatabase(for: connection), profile: connection.profile)
+            return try await read(discovery)
+        } catch let problem as APIProblem {
+            throw problem
+        } catch MySQLProfileError.connectionTimedOut {
+            throw APIProblem(.gatewayTimeout, code: "catalog_timeout", message: "MySQL could not read the source metadata in time. Try again.")
+        } catch {
+            throw MySQLProfileError.queryUnavailable
+        }
+    }
+
+    private func databaseConnection(_ profile: MySQLConnectionProfile) throws -> WorkspaceMySQLConnection {
+        do {
+            return try profiles.connection(for: profile)
+        } catch {
+            throw MySQLProfileError.queryUnavailable
+        }
+    }
+
+    private func activeProfile(for access: WorkspaceAccess) throws -> MySQLConnectionProfile {
+        do {
+            return try profiles.activeProfile(for: access.workspace)
+        } catch {
+            throw MySQLProfileError.queryUnavailable
+        }
+    }
+
+    private func authorize(
+        _ published: DatasetBinding, catalog: DatasetDefinition, profile: MySQLConnectionProfile, access: WorkspaceAccess
+    ) throws -> AuthorizedDataset {
+        let source: WorkspaceMySQLSource
+        do {
+            source = try profiles.source(for: profile, dataset: published)
+        } catch {
+            throw MySQLProfileError.queryUnavailable
+        }
+        let permissions = try rowPolicy.permissions(for: access, dataset: published, sourceRevision: source.revision)
+        return AuthorizedDataset(catalog: catalog, published: published, source: source, permissions: permissions)
+    }
+
+    static let notFound = APIProblem(.notFound, code: "dataset_not_found", message: "Dataset not found.")
+    static let sourceUnavailable = APIProblem(.notFound, code: "dataset_source_unavailable",
+                                               message: "The source is no longer available. Choose an authorized source or ask your administrator to check its grants.")
+}

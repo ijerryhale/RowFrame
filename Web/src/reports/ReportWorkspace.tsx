@@ -6,7 +6,7 @@ import { canRestoreDraft, clearSessionDraft, readSessionDraft, writeSessionDraft
 import { newDraft, pivotDefinition, restoreDraft, type DraftValue, type PivotGridState, type ReportDraft } from "./state";
 
 type Placement = "rows" | "columns" | "measures";
-type Option = { id: string; label: string };
+type Option = { id: string; label: string; suggested?: boolean };
 type Runner = ReturnType<typeof createPivotRunner>;
 type Resource<T> = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; value: T };
 type Editor = SessionDraft & { dirty: boolean; openedId?: string };
@@ -28,6 +28,9 @@ function PlacementPicker({ title, action, selected, available, disabled, onAdd, 
   onAdd: (id: string) => void;
   onRemove: (id: string) => void;
 }) {
+  const renderOption = ({ id, label }: Option) => <option value={id} key={id}>{label}</option>;
+  const suggested = available.filter((option) => option.suggested);
+  const other = available.filter((option) => !option.suggested);
   return (
     <fieldset className="placement" disabled={disabled}>
       <legend>{title}</legend>
@@ -43,7 +46,10 @@ function PlacementPicker({ title, action, selected, available, disabled, onAdd, 
       )}
       <select aria-label={action} disabled={available.length === 0} value="" onChange={({ target }) => onAdd(target.value)}>
         <option value="" disabled>{available.length ? action : "No more options"}</option>
-        {available.map(({ id, label }) => <option value={id} key={id}>{label}</option>)}
+        {suggested.length > 0 ? <>
+          <optgroup label="Suggested">{suggested.map(renderOption)}</optgroup>
+          {other.length > 0 && <optgroup label="Other choices">{other.map(renderOption)}</optgroup>}
+        </> : available.map(renderOption)}
       </select>
     </fieldset>
   );
@@ -184,18 +190,26 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, onEdit, o
   const { draft, savedId, dirty } = editor;
   const [validation, setValidation] = useState<string>();
   const fieldOptions = new Map(dataset.fields.map((field) => [field.id, field]));
-  const measures = dataset.measures.map(({ id, label, aggregation }) => ({
+  const measures = dataset.measures.map(({ id, label, aggregation, suggested }) => ({
     id,
-    label: aggregation === "sum" ? `Sum of ${label.toLowerCase()}` : label,
+    label: aggregation === "sum" && dataset.kind !== "curated"
+      ? `Sum of ${suggested === undefined ? label.toLowerCase() : label}` : label,
+    suggested,
   }));
+  const nativeFields = dataset.measures.some(({ suggested }) => suggested !== undefined);
+  const candidateAmounts = new Set(dataset.measures.flatMap((measure) =>
+    measure.aggregation === "sum" && measure.suggested ? [measure.fieldId] : [],
+  ));
   const measureOptions = new Map(measures.map((measure) => [measure.id, measure]));
   const usedFields = new Set([...draft.rows, ...draft.columns]);
   const rows = draft.rows.map((id) => fieldOptions.get(id) ?? { id, label: id });
   const columns = draft.columns.map((id) => fieldOptions.get(id) ?? { id, label: id });
   const selected = { rows, columns, measures: draft.measures.map((id) => measureOptions.get(id) ?? { id, label: id }) };
   const available = {
-    rows: dataset.fields.filter((field) => !usedFields.has(field.id) && field.allowedPlacements.includes("rows")),
-    columns: dataset.fields.filter((field) => !usedFields.has(field.id) && field.allowedPlacements.includes("columns")),
+    rows: dataset.fields.filter((field) => !usedFields.has(field.id) && field.allowedPlacements.includes("rows"))
+      .map((field) => ({ ...field, suggested: nativeFields && !candidateAmounts.has(field.id) })),
+    columns: dataset.fields.filter((field) => !usedFields.has(field.id) && field.allowedPlacements.includes("columns"))
+      .map((field) => ({ ...field, suggested: nativeFields && !candidateAmounts.has(field.id) })),
     measures: measures.filter(({ id }) => !draft.measures.includes(id)),
   };
 
@@ -205,11 +219,11 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, onEdit, o
     onEdit({ ...draft, [placement]: ids });
   }
 
-  function updateMemberInput(inputId: string, memberId: string) {
+  function updateInput(inputId: string, value?: DraftValue) {
     runner.clear();
     setValidation(undefined);
     const inputs = draft.inputs.filter((input) => input.inputId !== inputId);
-    if (memberId) inputs.push({ inputId, value: { type: "member", memberId } });
+    if (value) inputs.push({ inputId, value });
     onEdit({ ...draft, inputs });
   }
 
@@ -245,13 +259,20 @@ function ReportBuilder({ dataset, api, editor, runner, grid, disabled, onEdit, o
         {dataset.inputs.length > 0 && (
           <fieldset className="dataset-inputs placement" disabled={disabled}>
             <legend>Inputs</legend>
-            {dataset.inputs.map(({ id, label, required, memberFieldId }) => {
+            {dataset.inputs.map(({ id, label, required, memberFieldId, valueType }) => {
               const value = draft.inputs.find(({ inputId }) => inputId === id)?.value;
-              return memberFieldId && (
-                <MemberInput key={id} api={api} datasetId={dataset.id} fieldId={memberFieldId} label={label}
+              if (memberFieldId) return <MemberInput key={id} api={api} datasetId={dataset.id} fieldId={memberFieldId} label={label}
                   required={required} value={value?.type === "member" ? value.memberId ?? "" : ""}
-                  onChange={(memberId) => updateMemberInput(id, memberId)} />
-              );
+                  onChange={(memberId) => updateInput(id, memberId ? { type: "member", memberId } : undefined)} />;
+              if (valueType === "boolean" || valueType === "member") return null;
+              return <label key={id}>
+                {label}
+                <input required={required} type={valueType === "date" ? "date" : "text"}
+                  inputMode={valueType === "integer" ? "numeric" : valueType === "decimal" ? "decimal" : undefined}
+                  pattern={valueType === "integer" ? "-?[0-9]+" : valueType === "decimal" ? "-?[0-9]+(\\.[0-9]+)?" : undefined}
+                  value={value && "text" in value ? value.text : ""}
+                  onChange={({ target }) => updateInput(id, target.value ? { type: valueType, text: target.value } : undefined)} />
+              </label>;
             })}
           </fieldset>
         )}
@@ -343,8 +364,20 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
   }));
 
   useEffect(() => {
-    if (connectionRevision > 0) runner.clear();
-  }, [connectionRevision, runner]);
+    if (connectionRevision === 0) return;
+    runner.clear();
+    const controller = new AbortController();
+    setRecovery(undefined);
+    void api.listDatasets(controller.signal).then(
+      (value) => { if (!controller.signal.aborted) setCatalog({ status: "ready", value }); },
+      (error: Error) => { if (!controller.signal.aborted) setCatalog({ status: "error", message: error.message }); },
+    );
+    void api.listReports(controller.signal).then(
+      (value) => { if (!controller.signal.aborted) setReports({ status: "ready", value }); },
+      (error: Error) => { if (!controller.signal.aborted) setReports({ status: "error", message: error.message }); },
+    );
+    return () => controller.abort();
+  }, [api, connectionRevision, runner]);
   useEffect(() => () => {
     runner.dispose();
     openRequest.current?.abort();
@@ -536,7 +569,7 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
             {saveState.status === "saved" && <p className="status" role="status">Report saved.</p>}
             {editor.savedId && editor.dirty && <p className="status">Save changes to enable refresh.</p>}
           </form>
-          <SelectedDataset key={editor.draft.datasetId} id={editor.draft.datasetId} api={api} runner={runner} grid={grid}
+          <SelectedDataset key={`${editor.draft.datasetId}:${connectionRevision}`} id={editor.draft.datasetId} api={api} runner={runner} grid={grid}
             recoveredDataset={recovery?.dataset}
             editor={editor} disabled={busy}
             onEdit={(draft) => {

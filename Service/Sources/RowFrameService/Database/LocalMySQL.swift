@@ -95,4 +95,20 @@ struct LocalMySQL: Sendable {
             throw MySQLProfileError.sourceUnavailable
         }
     }
+
+    func tlsStatus(using connection: MySQLConnection) async throws -> MySQLConnectionReading {
+        let status = try await connection.simpleQuery("""
+            SHOW SESSION STATUS WHERE Variable_name IN ('Ssl_version', 'Ssl_cipher')
+            """).get()
+        guard let version = statusValue("Ssl_version", in: status),
+              let cipher = statusValue("Ssl_cipher", in: status) else {
+            throw MySQLProfileError.tlsVerificationFailed
+        }
+        return MySQLConnectionReading(tlsVersion: version, tlsCipher: cipher)
+    }
+
+    private func statusValue(_ name: String, in rows: [MySQLRow]) -> String? {
+        let value = rows.first { $0.column("Variable_name")?.string == name }?.column("Value")?.string
+        return value == "" ? nil : value
+    }
 }

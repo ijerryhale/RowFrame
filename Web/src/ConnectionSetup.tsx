@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { ConnectionProfile, ConnectionSettings, WorkspaceApi } from "./api/client";
+import { SharedDatasetSetup } from "./SharedDatasetSetup";
 
 type ConnectionApi = ReturnType<WorkspaceApi["connectionSetup"]>;
 type Draft = Omit<ConnectionProfile, "port" | "allowedSchemas" | "allowedViews"> & {
@@ -155,6 +156,8 @@ export function ConnectionSetup({ api, workspaceId, onSaved }: {
   const [retry, setRetry] = useState(0);
   const [settings, setSettings] = useState<ConnectionSettings>();
   const [error, setError] = useState<string>();
+  const [revision, setRevision] = useState(0);
+  const [showShared, setShowShared] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -176,8 +179,15 @@ export function ConnectionSetup({ api, workspaceId, onSaved }: {
           setRetry((attempt) => attempt + 1);
         }}>Retry</button></div>
       </> : settings
-        ? <ConnectionForm initial={settings} api={connection} onSaved={onSaved} />
+        ? <ConnectionForm initial={settings} api={connection} onSaved={() => {
+          setRevision((value) => value + 1);
+          onSaved();
+        }} />
         : <p className="status" role="status">Loading connection settings…</p>}
+      {settings && <details className="shared-datasets" onToggle={({ currentTarget }) => setShowShared(currentTarget.open)}>
+        <summary>Shared dataset definitions</summary>
+        {showShared && <SharedDatasetSetup key={revision} api={api} workspaceId={workspaceId} onPublished={onSaved} />}
+      </details>}
     </section>
   );
 }

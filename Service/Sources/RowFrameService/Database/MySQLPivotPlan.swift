@@ -8,6 +8,7 @@ enum MySQLReadFailure: Error {
     case invalidFilter(FieldID)
     case invalidInput(InputID)
     case deniedInput(InputID)
+    case sourceChanged
     case resultTooLarge
     case timedOut
 }
@@ -20,16 +21,23 @@ private enum MySQLPivotSQL {
 
     struct Dimension: Sendable {
         let field: String
-        let idColumn: String
-        let labelColumn: String
+        let binding: MySQLFieldBinding
         let index: Int
 
         init?(field: FieldID, binding: MySQLFieldBinding?, index: Int) {
-            guard case .unsignedMember(let id, let label) = binding else { return nil }
+            guard let binding else { return nil }
             self.field = field.rawValue
-            idColumn = MySQLCatalogView.quote(id)
-            labelColumn = MySQLCatalogView.quote(label)
+            self.binding = binding
             self.index = index
+        }
+
+        var idColumn: String { MySQLPivotSQL.comparisonColumn(binding) }
+        var labelColumn: String {
+            switch binding {
+            case .unsignedMember(_, let label): return MySQLCatalogView.quote(label)
+            case .text: return idColumn
+            default: return "CAST(\(idColumn) AS CHAR CHARACTER SET utf8mb4)"
+            }
         }
 
         var idAlias: String { "dimension_\(index)_id" }
@@ -38,8 +46,30 @@ private enum MySQLPivotSQL {
         var rolledUp: String { "NULL AS \(idAlias), NULL AS \(labelAlias)" }
 
         func member(in row: MySQLRow) throws -> PivotResult.Member {
+            guard let raw = row.column(idAlias) else { throw MySQLReadFailure.invalidPlan }
+            guard raw.buffer != nil else { return .init(fieldId: field, memberId: nil, label: "NULL") }
             guard let label = row.column(labelAlias)?.string else { throw MySQLReadFailure.invalidPlan }
-            return try PivotResult.Member(fieldId: field, memberId: row.exactUnsigned(idAlias), label: label)
+            let id: String
+            switch binding {
+            case .unsignedMember: id = try row.exactUnsigned(idAlias)
+            case .text: id = "text." + DiscoveredDatasetID.encode(label)
+            default: id = label
+            }
+            return .init(fieldId: field, memberId: id, label: label)
+        }
+
+        func cursorParameter(_ id: String) -> (String, MySQLData)? {
+            let value: PivotValue
+            switch binding {
+            case .unsignedMember: value = .member(MemberID(id))
+            case .integer: value = .integer(id)
+            case .decimal: value = .decimal(id)
+            case .date: value = .date(id)
+            case .text:
+                guard id.hasPrefix("text."), let decoded = DiscoveredDatasetID.decode(String(id.dropFirst(5))) else { return nil }
+                value = .text(decoded)
+            }
+            return MySQLPivotSQL.parameter(value, binding: binding)
         }
     }
 
@@ -60,13 +90,13 @@ private enum MySQLPivotSQL {
     static var select: String { "SELECT /*+ MAX_EXECUTION_TIME(\(statementTimeMilliseconds)) */" }
 
     static func predicates(for dataset: AuthorizedDataset) throws -> Predicates {
-        guard let field = dataset.published.rowPolicyField,
-              case .unsignedMember(let idColumn, _) = dataset.published.fields[field] else {
-            throw MySQLReadFailure.invalidPlan
-        }
         switch dataset.permissions.rows {
         case .all: return Predicates()
         case .regions(let ids):
+            guard case .regions(let field) = dataset.published.rowPolicy,
+                  case .unsignedMember(let idColumn, _) = dataset.published.fields[field] else {
+                throw MySQLReadFailure.invalidPlan
+            }
             guard !ids.isEmpty else { return Predicates(conditions: ["FALSE"]) }
             let placeholders = Array(repeating: "CAST(? AS UNSIGNED)", count: ids.count).joined(separator: ", ")
             return Predicates(conditions: ["\(MySQLCatalogView.quote(idColumn)) IN (\(placeholders))"],
@@ -79,6 +109,43 @@ private enum MySQLPivotSQL {
               String(id) == member.rawValue else { return nil }
         return id
     }
+    static func comparisonColumn(_ binding: MySQLFieldBinding) -> String {
+        let column = MySQLCatalogView.quote(binding.valueColumn)
+        if case .text = binding { return binaryText(column) }
+        return column
+    }
+
+    private static func binaryText(_ expression: String) -> String {
+        "CAST(CONVERT(\(expression) USING utf8mb4) AS BINARY)"
+    }
+
+    static func parameter(_ value: PivotValue, binding: MySQLFieldBinding) -> (String, MySQLData)? {
+        switch (binding, value) {
+        case (.unsignedMember, .member):
+            guard let id = unsignedMember(value) else { return nil }
+            return ("CAST(? AS UNSIGNED)", .init(string: String(id)))
+        case (.integer(_, true), .integer(let number)):
+            guard let id = UInt64(number) else { return nil }
+            return ("CAST(? AS UNSIGNED)", .init(string: String(id)))
+        case (.integer(_, false), .integer(let number)):
+            guard let id = Int64(number) else { return nil }
+            return ("CAST(? AS SIGNED)", .init(string: String(id)))
+        case (.decimal(_, let precision, let scale), .decimal(let decimal)):
+            let unsigned = decimal.first == "-" ? decimal.dropFirst() : decimal[...]
+            let parts = unsigned.split(separator: ".")
+            guard let whole = parts.first, whole.drop(while: { $0 == "0" }).count <= precision - scale,
+                  parts.count < 2 || parts[1].dropFirst(scale).allSatisfy({ $0 == "0" }) else { return nil }
+            return ("CAST(? AS DECIMAL(\(precision),\(scale)))", .init(string: decimal))
+        case (.text, .text(let text)):
+            guard text.utf8.count <= 512 else { return nil }
+            return (binaryText("?"), .init(string: text))
+        case (.date, .date(let date)):
+            return ("CAST(? AS DATE)", .init(string: date))
+        default:
+            return nil
+        }
+    }
+
 }
 
 struct MySQLPivotPlan: Sendable {
@@ -115,10 +182,12 @@ struct MySQLPivotPlan: Sendable {
             guard let measure = catalog.measures.first(where: { $0.id == id }) else { throw MySQLReadFailure.invalidPlan }
             return measure
         }
+        var readColumns = Set(grouped.flatMap { $0.binding.columns })
         let expressions: [String] = try measures.map { measure in
             switch measure.aggregation {
             case .sum(let field):
                 guard let binding = fields[field] else { throw MySQLReadFailure.invalidPlan }
+                readColumns.insert(binding.valueColumn)
                 return "SUM(\(MySQLCatalogView.quote(binding.valueColumn)))"
             case .rowCount:
                 return "COUNT(*)"
@@ -154,9 +223,11 @@ struct MySQLPivotPlan: Sendable {
             let grouping = groupColumns.isEmpty ? "" : " GROUP BY " + groupColumns.joined(separator: ", ")
             return "\(select) \(projection.joined(separator: ", ")) FROM scoped_rows\(grouping)"
         }
+        let selectedColumns = readColumns.isEmpty ? "1 AS scope_marker"
+            : readColumns.sorted().map(MySQLCatalogView.quote).joined(separator: ", ")
         sql = """
             WITH scoped_rows AS (
-                SELECT * FROM \(dataset.source.view.sql) \(predicates.whereClause)
+                SELECT \(selectedColumns) FROM \(dataset.source.view.sql) \(predicates.whereClause)
             )
             \(branches.joined(separator: "\nUNION ALL\n"))
             LIMIT \(MySQLPivotSQL.maxGroups + 1)
@@ -168,19 +239,20 @@ struct MySQLPivotPlan: Sendable {
         _ inputs: [PivotInput], dataset: AuthorizedDataset, to predicates: inout MySQLPivotSQL.Predicates
     ) throws {
         for input in inputs {
-            guard let binding = dataset.published.inputs[input.inputID],
-                  case .unsignedMember(let column, _) = dataset.published.fields[binding.field] else {
-                throw MySQLReadFailure.invalidPlan
+            guard let mapping = dataset.published.inputs[input.inputID],
+                  let binding = dataset.published.fields[mapping.field] else { throw MySQLReadFailure.invalidPlan }
+            if case .member(let field, let approvedIDs) = mapping {
+                guard let id = MySQLPivotSQL.unsignedMember(input.value) else { throw MySQLReadFailure.invalidInput(input.inputID) }
+                if case .regions(let policyField) = dataset.published.rowPolicy, field == policyField,
+                   case .regions(let allowed) = dataset.permissions.rows, !allowed.contains(id) {
+                    throw MySQLReadFailure.deniedInput(input.inputID)
+                }
+                guard approvedIDs.contains(id) else { throw MySQLReadFailure.invalidInput(input.inputID) }
             }
-            guard let id = MySQLPivotSQL.unsignedMember(input.value) else {
+            guard let (placeholder, value) = MySQLPivotSQL.parameter(input.value, binding: binding) else {
                 throw MySQLReadFailure.invalidInput(input.inputID)
             }
-            if dataset.published.rowPolicyField == binding.field,
-               case .regions(let allowed) = dataset.permissions.rows, !allowed.contains(id) {
-                throw MySQLReadFailure.deniedInput(input.inputID)
-            }
-            guard binding.approvedIDs.contains(id) else { throw MySQLReadFailure.invalidInput(input.inputID) }
-            predicates.append("\(MySQLCatalogView.quote(column)) = CAST(? AS UNSIGNED)", [.init(string: String(id))])
+            predicates.append("\(MySQLPivotSQL.comparisonColumn(binding)) = \(placeholder)", [value])
         }
     }
 
@@ -189,7 +261,7 @@ struct MySQLPivotPlan: Sendable {
     ) throws {
         for filter in filters {
             guard let binding = fields[filter.fieldID] else { throw MySQLReadFailure.invalidPlan }
-            let column = MySQLCatalogView.quote(binding.valueColumn)
+            let column = MySQLPivotSQL.comparisonColumn(binding)
             switch filter.predicate {
             case .equals(let value):
                 let (placeholder, bind) = try parameter(value, binding: binding, field: filter.fieldID)
@@ -202,21 +274,8 @@ struct MySQLPivotPlan: Sendable {
     }
 
     private static func parameter(_ value: PivotValue, binding: MySQLFieldBinding, field: FieldID) throws -> (String, MySQLData) {
-        switch (binding, value) {
-        case (.unsignedMember, .member):
-            guard let id = MySQLPivotSQL.unsignedMember(value) else { throw MySQLReadFailure.invalidFilter(field) }
-            return ("CAST(? AS UNSIGNED)", .init(string: String(id)))
-        case (.decimal(_, let precision, let scale), .decimal(let decimal)):
-            let unsigned = decimal.first == "-" ? decimal.dropFirst() : decimal[...]
-            let parts = unsigned.split(separator: ".")
-            guard let whole = parts.first, whole.drop(while: { $0 == "0" }).count <= precision - scale,
-                  parts.count < 2 || parts[1].dropFirst(scale).allSatisfy({ $0 == "0" }) else {
-                throw MySQLReadFailure.invalidFilter(field)
-            }
-            return ("CAST(? AS DECIMAL(\(precision),\(scale)))", .init(string: decimal))
-        default:
-            throw MySQLReadFailure.invalidFilter(field)
-        }
+        guard let parameter = MySQLPivotSQL.parameter(value, binding: binding) else { throw MySQLReadFailure.invalidFilter(field) }
+        return parameter
     }
 
     func result(from groups: [MySQLRow]) throws -> PivotResult {
@@ -284,8 +343,8 @@ struct MySQLPivotPlan: Sendable {
 
     private static func axisLess(_ lhs: [PivotResult.Member], _ rhs: [PivotResult.Member]) -> Bool {
         lhs.lexicographicallyPrecedes(rhs) {
-            let a = $0.memberId
-            let b = $1.memberId
+            guard let a = $0.memberId else { return $1.memberId != nil }
+            guard let b = $1.memberId else { return false }
             return a.count == b.count ? a < b : a.count < b.count
         }
     }
@@ -295,7 +354,7 @@ struct MySQLMemberSearch: Sendable {
     private struct Cursor: Codable {
         let field: String
         let query: String
-        let after: UInt64
+        let after: String
     }
 
     private struct CursorContext: Encodable, Sendable {
@@ -327,17 +386,25 @@ struct MySQLMemberSearch: Sendable {
         let id = dimension.idColumn
         let label = dimension.labelColumn
         var predicates = try MySQLPivotSQL.predicates(for: dataset)
+        predicates.conditions.append("\(id) IS NOT NULL")
         if !query.isEmpty {
-            predicates.append("(LOCATE(?, \(label)) > 0 OR LOCATE(?, CAST(\(id) AS CHAR)) > 0)", [.init(string: query), .init(string: query)])
+            var matches = ["LOCATE(?, CONVERT(\(label) USING utf8mb4)) > 0", "LOCATE(?, CAST(\(id) AS CHAR)) > 0"]
+            var parameters: [MySQLData] = [.init(string: query), .init(string: query)]
+            if case .text = dimension.binding, let (placeholder, bound) = dimension.cursorParameter(query) {
+                matches.append("\(id) = \(placeholder)")
+                parameters.append(bound)
+            }
+            predicates.append("(" + matches.joined(separator: " OR ") + ")", parameters)
         }
         if let cursor {
             let signatureSize = SHA256.byteCount
-            guard cursor.utf8.count <= 2_048, let bytes = Data(base64Encoded: cursor), bytes.count > signatureSize,
+            guard cursor.utf8.count <= 4_096, let bytes = Data(base64Encoded: cursor), bytes.count > signatureSize,
                   HMAC<SHA256>.isValidAuthenticationCode(bytes.suffix(signatureSize),
                       authenticating: cursorContext + bytes.dropLast(signatureSize), using: Self.cursorKey),
                   let parsed = try? JSONDecoder().decode(Cursor.self, from: bytes.dropLast(signatureSize)),
-                  parsed.field == dimension.field, parsed.query == query else { throw MySQLReadFailure.invalidPlan }
-            predicates.append("\(id) > CAST(? AS UNSIGNED)", [.init(string: String(parsed.after))])
+                  parsed.field == dimension.field, parsed.query == query,
+                  let (placeholder, bound) = dimension.cursorParameter(parsed.after) else { throw MySQLReadFailure.invalidPlan }
+            predicates.append("\(id) > \(placeholder)", [bound])
         }
         sql = """
             \(MySQLPivotSQL.select) DISTINCT \(dimension.selection)
@@ -352,10 +419,11 @@ struct MySQLMemberSearch: Sendable {
     func page(from rows: [MySQLRow]) throws -> MemberPage {
         let members = try rows.prefix(limit).map { row in
             let member = try dimension.member(in: row)
-            return MemberPage.Member(id: member.memberId, label: member.label)
+            guard let id = member.memberId else { throw MySQLReadFailure.invalidPlan }
+            return MemberPage.Member(id: id, label: member.label)
         }
         var nextCursor: String?
-        if rows.count > limit, let id = members.last?.id, let after = UInt64(id) {
+        if rows.count > limit, let after = members.last?.id {
             let payload = try JSONEncoder().encode(Cursor(field: dimension.field, query: query, after: after))
             let signature = HMAC<SHA256>.authenticationCode(for: cursorContext + payload, using: Self.cursorKey)
             nextCursor = (payload + Data(signature)).base64EncodedString()

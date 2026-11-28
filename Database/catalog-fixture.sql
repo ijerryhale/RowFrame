@@ -48,6 +48,14 @@ CREATE TABLE rowframe_catalog_views.table_in_view_list (id INT PRIMARY KEY) ENGI
 CREATE SQL SECURITY DEFINER VIEW rowframe_catalog_views.inspection_summary AS
 SELECT site_id, reading FROM rowframe_catalog.inspections;
 
+INSERT INTO rowframe_catalog_targets.locations (location_id, site_id, code)
+VALUES (9, 7, 'PHX'), (10, 8, 'TUS'), (11, 7, 'MESA');
+INSERT INTO rowframe_catalog.inspections (inspection_id, location_id, site_id, reading, reference)
+VALUES (9007199254740993, 9, 7, 2.125, 'West'),
+       (9007199254740994, 10, 8, 3.500, 'West'),
+       (9007199254740995, 9, 7, NULL, NULL);
+INSERT INTO rowframe_catalog.column_scope (visible_id, hidden_text) VALUES (12, 'Private fixture text');
+
 GRANT SELECT ON rowframe_catalog.inspections TO 'rowframe_query'@'127.0.0.1';
 GRANT SELECT (visible_id) ON rowframe_catalog.column_scope TO 'rowframe_query'@'127.0.0.1';
 GRANT INSERT ON rowframe_catalog.write_only TO 'rowframe_query'@'127.0.0.1';

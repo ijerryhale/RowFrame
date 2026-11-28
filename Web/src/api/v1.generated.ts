@@ -125,6 +125,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{workspaceId}/dataset-definitions/{sourceId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                sourceId: components["schemas"]["Identifier"];
+            };
+            cookie?: never;
+        };
+        /** Read the workspace's optional shared definition for an authorized source */
+        get: operations["readCuratedDataset"];
+        /**
+         * Publish a shared definition for an authorized source
+         * @description A workspace administrator may publish one shared definition per source. Analysts can also use the discovered source directly.
+         */
+        put: operations["publishCuratedDataset"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/session/sign-out": {
         parameters: {
             query?: never;
@@ -443,9 +467,45 @@ export interface components {
             id: components["schemas"]["Identifier"];
             label: string;
             grain: string;
+            /** @enum {string} */
+            kind?: "discovered" | "curated";
         };
         DatasetList: {
             datasets: components["schemas"]["DatasetSummary"][];
+            nextCursor?: string;
+        };
+        CuratedDatasetDraft: {
+            label: string;
+            grain: string;
+            /** @description Label overrides for readable source fields. Omitted fields retain their source labels. */
+            fields: {
+                fieldId: components["schemas"]["Identifier"];
+                label: string;
+            }[];
+            /** @description Measures to share, selected from those supported by the discovered source. */
+            measures: {
+                measureId: components["schemas"]["Identifier"];
+                label: string;
+                unit: string;
+            }[];
+            /** @description An equality input for each selected source field. The input type is derived from that field. */
+            inputs: {
+                fieldId: components["schemas"]["Identifier"];
+                label: string;
+                required: boolean;
+            }[];
+        };
+        CuratedDatasetPublication: {
+            /** @description Omit on first publication. Supply the current revision to replace an existing definition. */
+            expectedRevision?: string;
+            definition: components["schemas"]["CuratedDatasetDraft"];
+        };
+        CuratedDatasetRecord: {
+            revision: string;
+            definition: components["schemas"]["CuratedDatasetDraft"];
+        };
+        CuratedDatasetState: {
+            published?: components["schemas"]["CuratedDatasetRecord"];
         };
         Dataset: {
             id: components["schemas"]["Identifier"];
@@ -453,6 +513,8 @@ export interface components {
             grain: string;
             /** @description Published definition revision in this workspace. */
             revision: string;
+            /** @enum {string} */
+            kind?: "discovered" | "curated";
             fields: components["schemas"]["FieldDefinition"][];
             measures: components["schemas"]["MeasureDefinition"][];
             inputs: components["schemas"]["InputDefinition"][];
@@ -473,6 +535,8 @@ export interface components {
             format: components["schemas"]["DisplayFormat"];
             unit: string;
             validRollups: components["schemas"]["MeasureRollups"];
+            /** @description Whether the discovered source recommends this measure in the builder. */
+            suggested?: boolean;
         } | {
             id: components["schemas"]["Identifier"];
             label: string;
@@ -481,6 +545,8 @@ export interface components {
             format: components["schemas"]["DisplayFormat"];
             unit: string;
             validRollups: components["schemas"]["MeasureRollups"];
+            /** @description Whether the discovered source recommends this measure in the builder. */
+            suggested?: boolean;
         };
         /** @enum {string} */
         DisplayFormat: "text" | "integer" | "decimal" | "boolean" | "date" | "member";
@@ -670,6 +736,21 @@ export interface components {
         };
     };
     responses: {
+        /** @description Administrator access and, for publication, valid CSRF proof are required. */
+        DatasetPublicationDenied: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "code": "dataset_publication_forbidden",
+                 *       "message": "Publishing definitions requires administrator access in this workspace."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
         /** @description The active profile and the endpoint, trust, and credential reference selections available in this workspace. */
         ConnectionSettings: {
             headers: {
@@ -1347,6 +1428,68 @@ export interface operations {
             };
         };
     };
+    readCuratedDataset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                sourceId: components["schemas"]["Identifier"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The current publication. An empty object indicates that the source has no shared definition. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /** @example {} */
+                    "application/json": components["schemas"]["CuratedDatasetState"];
+                };
+            };
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["DatasetPublicationDenied"];
+            default: components["responses"]["Error"];
+        };
+    };
+    publishCuratedDataset: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
+                "X-CSRF-Token": components["parameters"]["CSRFHeader"];
+            };
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                sourceId: components["schemas"]["Identifier"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CuratedDatasetPublication"];
+            };
+        };
+        responses: {
+            /** @description The saved definition and its revision. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CuratedDatasetRecord"];
+                };
+            };
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["DatasetPublicationDenied"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
     signOut: {
         parameters: {
             query?: never;
@@ -1386,7 +1529,10 @@ export interface operations {
     };
     listDatasets: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Continue discovered and shared datasets from the preceding page. */
+                cursor?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1411,6 +1557,12 @@ export interface operations {
                      *           "id": "inventory-checks",
                      *           "label": "Inventory checks",
                      *           "grain": "One row per inventory check"
+                     *         },
+                     *         {
+                     *           "id": "source.YW5hbHl0aWNz.aW5zcGVjdGlvbnM",
+                     *           "label": "analytics.inspections",
+                     *           "grain": "One row per source row",
+                     *           "kind": "discovered"
                      *         }
                      *       ]
                      *     }

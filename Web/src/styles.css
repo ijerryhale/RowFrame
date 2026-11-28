@@ -142,6 +142,7 @@ h1 {
 
 .dataset-picker select,
 .dataset-inputs select,
+.dataset-inputs input,
 .save-report input {
   display: block;
   box-sizing: border-box;
@@ -155,6 +156,7 @@ h1 {
 }
 
 select,
+.dataset-inputs input,
 .save-report input,
 .connection-fields input,
 .connection-fields textarea {
@@ -170,6 +172,21 @@ select,
 .connection-setup h3 {
   margin: 0;
   font-size: 1.05rem;
+}
+
+.shared-datasets {
+  margin-top: 1.25rem;
+}
+
+.shared-datasets select {
+  display: block;
+  max-width: 100%;
+  margin-block: 0.4rem;
+}
+
+.shared-definition details,
+.shared-option {
+  margin-block: 0.65rem;
 }
 
 .connection-form {

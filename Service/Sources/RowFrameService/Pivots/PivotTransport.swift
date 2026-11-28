@@ -94,8 +94,15 @@ struct PivotRequest: Content {
 struct PivotResult: Content {
     struct Member: Codable, Hashable, Sendable {
         let fieldId: String
-        let memberId: String
+        let memberId: String?
         let label: String
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(fieldId, forKey: .fieldId)
+            try container.encode(memberId, forKey: .memberId)
+            try container.encode(label, forKey: .label)
+        }
     }
     struct Axis: Codable, Sendable {
         let members: [Member]

@@ -22,9 +22,9 @@ struct MySQLFixtureDatabase: Sendable {
     let mysql: LocalMySQL
     let source: MySQLCatalogView
 
-    func test(_ datasets: [PublishedDataset], schema: String, on eventLoop: any EventLoop) async throws -> MySQLConnectionReading {
+    func test(_ datasets: [DatasetBinding], schema: String, on eventLoop: any EventLoop) async throws -> MySQLConnectionReading {
         try await mysql.withMetadataConnection(on: eventLoop) { connection in
-            let tls = try await tlsStatus(using: connection)
+            let tls = try await mysql.tlsStatus(using: connection)
             for dataset in datasets {
                 let view = dataset.view(in: schema)
                 let columns = Set(dataset.fields.values.flatMap(\.columns)).sorted()
@@ -41,19 +41,8 @@ struct MySQLFixtureDatabase: Sendable {
         try await mysql.withMetadataConnection(on: eventLoop, readFixture(using:))
     }
 
-    private func tlsStatus(using connection: MySQLConnection) async throws -> MySQLConnectionReading {
-        let status = try await connection.simpleQuery("""
-            SHOW SESSION STATUS WHERE Variable_name IN ('Ssl_version', 'Ssl_cipher')
-            """).get()
-        guard let version = statusValue("Ssl_version", in: status),
-              let cipher = statusValue("Ssl_cipher", in: status) else {
-            throw MySQLProfileError.tlsVerificationFailed
-        }
-        return MySQLConnectionReading(tlsVersion: version, tlsCipher: cipher)
-    }
-
     private func readFixture(using connection: MySQLConnection) async throws -> MySQLFixtureReading {
-        let tls = try await tlsStatus(using: connection)
+        let tls = try await mysql.tlsStatus(using: connection)
         let totals = try await connection.query("""
             SELECT /*+ MAX_EXECUTION_TIME(2000) */ region_id, channel_id,
                    SUM(line_amount) AS sum_line_amount, COUNT(*) AS row_count
@@ -81,11 +70,6 @@ struct MySQLFixtureDatabase: Sendable {
             tlsVersion: tls.tlsVersion,
             tlsCipher: tls.tlsCipher
         )
-    }
-
-    private func statusValue(_ name: String, in rows: [MySQLRow]) -> String? {
-        let value = rows.first { $0.column("Variable_name")?.string == name }?.column("Value")?.string
-        return value == "" ? nil : value
     }
 
     func read(_ plan: MySQLPivotPlan, on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl) async throws -> PivotResult {
@@ -116,9 +100,15 @@ struct MySQLFixtureDatabase: Sendable {
         } catch {
             await control.finish()
             _ = try? await connection.close().get()
-            if case MySQLError.server(let packet) = error,
-               packet.errorCode == .QUERY_TIMEOUT || packet.errorCode == .LOCK_WAIT_TIMEOUT {
-                throw MySQLReadFailure.timedOut
+            if case MySQLError.server(let packet) = error {
+                switch packet.errorCode {
+                case .QUERY_TIMEOUT, .LOCK_WAIT_TIMEOUT:
+                    throw MySQLReadFailure.timedOut
+                case .BAD_FIELD_ERROR, .NO_SUCH_TABLE, .TABLEACCESS_DENIED_ERROR, .COLUMNACCESS_DENIED_ERROR, .VIEW_INVALID:
+                    throw MySQLReadFailure.sourceChanged
+                default:
+                    break
+                }
             }
             throw error
         }
