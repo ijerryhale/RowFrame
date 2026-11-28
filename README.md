@@ -58,10 +58,10 @@ sign-in against a second issuer. **Fixture analyst** can use the same
 synthetic dataset there with a separate set of saved reports.
 
 In Development, **Fixture analyst** and **Fixture peer analyst** can see
-Region, Channel, Line amount, and both measures. **Fixture restricted
-analyst** can use Region and Row count for the two distinct West member
-IDs. **Workspace member without dataset access** can sign in and has an
-empty catalog.
+Region, Channel, Line amount, and their measures. **Fixture restricted
+analyst** can use Region, Row count, and Distinct count of region for the
+two distinct West member IDs. **Workspace member without dataset access**
+can sign in and has an empty catalog.
 
 The fixture provider process listens on loopback at `https://127.0.0.1:8444`
 for Development and `https://127.0.0.1:8445` for Test. Fixture accounts use
@@ -525,5 +525,9 @@ matrix, SQL baselines, and steps to repeat the check.
 
 Run `bash Database/check-workspace-workflow.sh` after building RowFrame and
 configuring local HTTPS to verify sign-in, permissions, and connection setup
-against a disposable MySQL fixture. The [RF15 verification record](docs/rf15-verification.md)
-lists the checks, browser results, and steps for repeating the desktop run.
+against a disposable MySQL fixture. Install the API tools with
+`npm --prefix API ci` before running the workflow. On macOS, add `--browsers`
+to run Safari and Microsoft Edge or use `--browser` to keep the fixture
+open for manual testing. The [RF25 verification record](docs/rf25-verification.md)
+lists the discovery checks and browser setup. The [RF15 verification record](docs/rf15-verification.md)
+contains the manual session recovery and connection setup checks.

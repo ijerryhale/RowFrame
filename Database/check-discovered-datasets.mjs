@@ -88,6 +88,16 @@ function compareSQL(result) {
     sql("SELECT COUNT(*), SUM(reading) FROM rowframe_catalog.inspections").split("\t"));
 }
 
+function compareViewSQL(result) {
+  const expected = sql("SELECT site_id, COUNT(*), SUM(reading) FROM rowframe_catalog_views.inspection_summary " +
+    "WHERE site_id = 7 GROUP BY site_id").split("\n");
+  const observed = result.cells.map(({ row, values }) =>
+    [result.rows[row].members[0].memberId, ...values.map((value) => value?.value ?? "NULL")].join("\t"));
+  assert.deepEqual(observed, expected);
+  assert.deepEqual(result.totals.at(-1).values.map(({ value }) => value),
+    sql("SELECT COUNT(*), SUM(reading) FROM rowframe_catalog_views.inspection_summary WHERE site_id = 7").split("\t"));
+}
+
 try {
   const operator = await client("fixture-test-admin");
   const analyst = await client("fixture-analyst");
@@ -139,6 +149,13 @@ try {
   const countOnly = { ...pivot, rows: [], measures: ["row-count"] };
   const fromView = await run(analyst, { ...countOnly, datasetId: view });
   assert.equal(fromView.cells[0].values[0].value, "3");
+  const site = fieldId("site_id");
+  const choices = await json(await developmentAnalyst.write("POST", members(view, site), { inputs: [], q: "7" }), 200);
+  assert.deepEqual(choices.members, [{ id: "7", label: "7", value: { type: "integer", value: "7" } }]);
+  const viewPivot = { ...pivot, datasetId: view, rows: [site], filters: [{ fieldId: site, operator: "oneOf",
+    values: choices.members.map(({ value }) => value) }] };
+  compareViewSQL(await run(developmentAnalyst, viewPivot));
+  const viewReport = await save(developmentAnalyst, "RF25 discovered view", viewPivot);
   const limited = sourceId("rowframe_catalog", "column_scope");
   const limitedMetadata = await json(await analyst.get(`${datasets}/${limited}`), 200);
   assert.deepEqual(limitedMetadata.fields.map(({ label }) => label), ["visible_id"]);
@@ -146,11 +163,18 @@ try {
 
   const saved = await save(analyst, "RF18 discovered", pivot);
   assert.deepEqual(await json(await analyst.get(`${reports}/${saved.id}`), 200), saved);
+  await json(await developmentAnalyst.get(`${reports}/${saved.id}`), 404, "report_not_found");
+  await json(await analyst.get(`${reports}/${viewReport.id}`), 404, "report_not_found");
   sql(`INSERT INTO rowframe_catalog.inspections (inspection_id, location_id, site_id, reading, reference)
     VALUES (${added}, 11, 7, 4.375, 'west')`);
   const refreshed = await run(analyst, undefined, `${reports}/${saved.id}/refresh`);
   compareSQL(refreshed);
   assert.deepEqual(refreshed.totals.at(-1).values.map(({ value }) => value), ["4", "10.000"]);
+  const returning = await client("fixture-analyst", "fixture");
+  assert.deepEqual(await json(await returning.get(`${reports}/${viewReport.id}`), 200), viewReport);
+  const refreshedView = await run(returning, undefined, `${reports}/${viewReport.id}/refresh`);
+  compareViewSQL(refreshedView);
+  assert.deepEqual(refreshedView.totals.at(-1).values.map(({ value }) => value), ["3", "6.500"]);
   const textPage = await json(await analyst.get(members(source, reference) + "?limit=1"), 200);
   assert.deepEqual(textPage.members.map(({ label }) => label), ["West"]);
   const textNext = await json(await analyst.get(members(source, reference) + "?limit=1&cursor=" + encodeURIComponent(textPage.nextCursor)), 200);
@@ -200,6 +224,12 @@ try {
 
   sql("ALTER TABLE rowframe_catalog.inspections ADD COLUMN rf18_group INT");
   extraColumn = true;
+  await json(await analyst.get(`${pivots}/${refreshed.queryId}`), 404, "query_not_found");
+  await json(await analyst.get(members(source, field) + "?limit=1&cursor=" + encodeURIComponent(numericPage.nextCursor)),
+    400, "invalid_member_search");
+  assert.deepEqual(await json(await analyst.get(`${reports}/${saved.id}`), 200), saved);
+  const refreshedAfterSchema = await run(analyst, undefined, `${reports}/${saved.id}/refresh`);
+  compareSQL(refreshedAfterSchema);
   const stale = await save(analyst, "RF18 removable field", { ...pivot, rows: [fieldId("rf18_group")] });
   sql("ALTER TABLE rowframe_catalog.inspections DROP COLUMN rf18_group");
   extraColumn = false;
@@ -214,7 +244,7 @@ try {
   await json(await analyst.get(`${pivots}/${refreshed.queryId}`), 404, "query_not_found");
   await json(await analyst.write("POST", `${reports}/${saved.id}/refresh`), 404, "dataset_source_unavailable");
 
-  console.log("Verified analyst-first discovery, exact members and totals, saved-report refresh, revisioned publication, and live metadata and grant checks.");
+  console.log("Verified analyst-first table and view reports in both workspaces, exact SQL results, revisioned publication, and refresh after data and catalog changes.");
 } finally {
   writeFileSync(policy, "{}\n", { mode: 0o600 });
   if (!granted) sql("GRANT SELECT ON rowframe_catalog.inspections TO 'rowframe_query'@'127.0.0.1'");

@@ -3,10 +3,15 @@ set -euo pipefail
 umask 077
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-if [[ $# -gt 1 || ( $# -eq 1 && $1 != --browser ) ]]; then
-    printf 'Usage: bash Database/check-workspace-workflow.sh [--browser]\n' >&2
+if [[ $# -gt 1 ]]; then
+    printf 'Usage: bash Database/check-workspace-workflow.sh [--browser|--browser=safari|--browser=edge|--browsers]\n' >&2
     exit 2
 fi
+browser_mode=${1:-}
+case "$browser_mode" in
+    ''|--browser|--browser=safari|--browser=edge|--browsers) ;;
+    *) printf 'Unknown verification mode: %s\n' "$browser_mode" >&2; exit 2 ;;
+esac
 
 export MYSQL_BIN=${MYSQL_BIN:-mysql}
 mysqld_bin=${MYSQLD_BIN:-mysqld}
@@ -22,6 +27,7 @@ for path in "$verifier" "$ROWFRAME_TLS_CERT" "$ROWFRAME_TLS_KEY" "$NODE_EXTRA_CA
         exit 1
     fi
 done
+npm --prefix API run check
 
 export ROWFRAME_MYSQL_HOST=127.0.0.1
 export ROWFRAME_MYSQL_PORT=${ROWFRAME_RF15_MYSQL_PORT:-33306}
@@ -166,11 +172,18 @@ node Database/check-joins.mjs
 "${mysql[@]}" < Database/joined-pivot-fixture.sql
 node Database/check-joined-pivots.mjs
 
-if [[ ${1:-} == --browser ]]; then
-    printf '\nBrowser fixture running at https://127.0.0.1:8443/\n'
-    printf 'export MYSQL_BIN=%q\nexport ROWFRAME_MYSQL_TEST_ADMIN_CNF=%q\n' "$MYSQL_BIN" "$ROWFRAME_MYSQL_TEST_ADMIN_CNF"
-    read -rp 'Press Enter when browser verification is complete. '
-fi
+case "$browser_mode" in
+    --browser)
+        printf '\nBrowser fixture running at https://127.0.0.1:8443/\n'
+        printf 'export MYSQL_BIN=%q\nexport ROWFRAME_MYSQL_TEST_ADMIN_CNF=%q\n' "$MYSQL_BIN" "$ROWFRAME_MYSQL_TEST_ADMIN_CNF"
+        read -rp 'Press Enter when browser verification is complete. '
+        ;;
+    --browsers)
+        node Database/check-discovery-browser.mjs safari
+        node Database/check-discovery-browser.mjs edge
+        ;;
+    --browser=*) node Database/check-discovery-browser.mjs "${browser_mode#--browser=}" ;;
+esac
 
 node --input-type=module - "$work/service.log" <<'JS'
 import assert from "node:assert/strict";

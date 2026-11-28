@@ -122,6 +122,34 @@ function verifyAxis(result, days, period) {
   assert.equal(result.totals.at(-1).values[0].value, String(days.length));
 }
 
+function compareTwoAxisSQL(result) {
+  // Use explicit quarter ranges and date formatting as an independent SQL baseline.
+  const scope = `
+    WITH days AS (
+      SELECT DATE(CONVERT_TZ(occurred_at, '+00:00', 'America/New_York')) AS occurred_on, booked_on
+      FROM rowframe_calendar.events
+    ), quarters AS (
+      SELECT DATE '2024-01-01' AS start_day UNION ALL SELECT DATE '2024-04-01'
+      UNION ALL SELECT DATE '2024-07-01' UNION ALL SELECT DATE '2024-10-01'
+      UNION ALL SELECT DATE '2025-01-01' UNION ALL SELECT DATE '2025-04-01'
+    ), bucketed AS (
+      SELECT q.start_day AS r, DATE_FORMAT(d.booked_on, '%Y-%m-01') AS c
+      FROM days d LEFT JOIN quarters q ON d.occurred_on >= q.start_day
+        AND d.occurred_on < q.start_day + INTERVAL 3 MONTH
+    )
+  `;
+  const expected = [[1, 1], [1, 0], [0, 1], [0, 0]].flatMap(([rowLevel, columnLevel]) => {
+    const columns = [rowLevel && "r", columnLevel && "c"].filter(Boolean);
+    const group = columns.length ? " GROUP BY " + columns.join(", ") : "";
+    return sql(scope + "SELECT " + [rowLevel ? "r" : "'rollup'", columnLevel ? "c" : "'rollup'", "COUNT(*)"].join(", ") +
+      " FROM bucketed" + group).split("\n");
+  });
+  const key = (axis, index) => index === undefined ? "rollup" : axis[index].members[0].memberId ?? "NULL";
+  const observed = [...result.cells, ...result.totals].map(({ row, column, values }) =>
+    [key(result.rows, row), key(result.columns, column), values[0].value].join("\t"));
+  assert.deepEqual(observed.sort(), expected.sort());
+}
+
 const profileFields = (dataset, fields) => ({
   path: datasets + "/" + dataset + "/field-profile", body: { fieldIds: fields, inputs: [] },
 });
@@ -205,6 +233,7 @@ try {
   assert.equal(estimate.fields[0].sampledDistinctCount, memberPage.length);
 
   const all = await run(analyst, pivot(curated, [fiscalQuarter.id], [bookedMonth.id]));
+  compareTwoAxisSQL(all);
   const nullRow = all.rows.findIndex(({ members: [member] }) => member.memberId === null);
   const nullColumn = all.columns.findIndex(({ members: [member] }) => member.memberId === null);
   assert.ok(nullRow >= 0 && nullColumn >= 0);
