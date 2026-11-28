@@ -79,8 +79,19 @@ export function canRestoreDraft(draft: ReportDraft, dataset: Dataset): boolean {
   for (const axis of ["rows", "columns"] as const) {
     if (!Array.isArray(draft[axis]) || !draft[axis].every((id) => fields.get(id)?.allowedPlacements.includes(axis))) return false;
   }
-  if (!draft.measures.every((id) => dataset.measures.some((measure) =>
-    measure.id === id && (measure.aggregation === "rowCount" || fields.has(measure.fieldId))))) return false;
+  const measures = new Map(dataset.measures.map((measure) => [measure.id, measure]));
+  if (!draft.measures.every((id) => {
+    const measure = measures.get(id);
+    if (!measure) return false;
+    if (measure.aggregation === "rowCount") return true;
+    if (measure.aggregation === "weightedRatio") {
+      return [measure.weightedRatio.numeratorFieldId, measure.weightedRatio.denominatorFieldId].every((fieldId) => {
+        const type = fields.get(fieldId)?.valueType;
+        return type === "integer" || type === "decimal";
+      });
+    }
+    return fields.has(measure.fieldId);
+  })) return false;
   for (const filter of draft.filters) {
     if (!filter) return false;
     const field = filter.fieldId === null ? undefined : fields.get(filter.fieldId);

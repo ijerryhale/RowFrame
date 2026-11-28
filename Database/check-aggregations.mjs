@@ -107,6 +107,83 @@ const readingSQL = ["SUM(line_amount)", "MIN(line_amount)", "MAX(line_amount)", 
   "COUNT(*)", "COUNT(DISTINCT customer_id)", "MIN(units)", "MAX(units)", "AVG(units)", "AVG(wide_value)"];
 const fixture = "rowframe_metrics.samples";
 
+async function checkWeightedRatios(analyst, operator) {
+  const source = `source.${encode("rowframe_metrics")}.${encode("ratio_samples")}`;
+  const curated = source.replace(/^source\./, "curated.");
+  const publication = `/api/v1/workspaces/${workspace}/dataset-definitions/${source}`;
+  const ratio = (key, numerator, denominator, format, scale) => ({
+    measureId: "ratio." + key, label: key, format, decimalScale: scale, unit: format === "percentage" ? "%" : "per visit",
+    weightedRatio: {
+      numeratorFieldId: field(numerator), denominatorFieldId: field(denominator),
+      eligibleRows: "pairedNonNull", rounding: "halfAwayFromZero", zeroDenominator: "null",
+    },
+  });
+  const conversion = ratio("conversion", "activations", "visits", "percentage", 4);
+  const precision = ratio("precise", "precision_top", "precision_bottom", "rate", 30);
+  const rounded = ratio("whole", "precision_top", "precision_bottom", "rate", 0);
+  const definition = { label: "Activation ratios", grain: "One row per sample", fields: [], inputs: [],
+    measures: [conversion, precision, rounded, { measureId: "row-count", label: "Rows", unit: "rows" }] };
+  for (const denominator of ["wide_value", "region"]) {
+    const invalid = ratio("invalid", "activations", denominator, "percentage", 4);
+    await json(await operator.put(publication, { definition: { ...definition, measures: [invalid] } }),
+      422, "invalid_dataset_definition");
+  }
+  await json(await analyst.put(publication, { definition }), 403);
+  const record = await json(await operator.put(publication, { definition }), 200);
+  assert.deepEqual((await json(await operator.get(publication), 200)).published, record);
+  const dataset = await json(await analyst.get(catalogs + "/" + curated), 200);
+  assert.deepEqual(dataset.measures[0].weightedRatio, conversion.weightedRatio);
+  assert.equal(dataset.measures[0].aggregation, "weightedRatio");
+  assert.deepEqual(dataset.measures[0].validRollups, ["rowTotal", "columnTotal", "grandTotal"]);
+
+  const report = pivot(curated, [field("region")], [field("channel")], [conversion.measureId, "row-count"]);
+  const saved = await save(analyst, "Activation ratios", report);
+  const runResult = await run(analyst, report);
+  const refreshed = await run(analyst, undefined, reports + "/" + saved.id + "/refresh");
+  assert.deepEqual(refreshed, runResult);
+  assert.deepEqual(runResult.measures[0], {
+    id: conversion.measureId, label: conversion.label, valueType: "decimal", format: "percentage", unit: "%", decimalScale: 4,
+  });
+
+  const eligible = "activations IS NOT NULL AND visits IS NOT NULL";
+  const sqlRatio = `ROUND(SUM(CASE WHEN ${eligible} THEN activations END) /
+    NULLIF(SUM(CASE WHEN ${eligible} THEN visits END), 0), 4)`;
+  compareGroups(runResult, "rowframe_metrics.ratio_samples", "region", "channel", [sqlRatio, "COUNT(*)"]);
+  const detail = (region, channel) => runResult.cells.find(({ row, column }) =>
+    runResult.rows[row].members[0].label === region && runResult.columns[column].members[0].label === channel).values[0];
+  assert.equal(detail("North", "Direct").value, "0.5000");
+  assert.equal(detail("North", "Partner").value, "0.1000");
+  assert.equal(detail("East", "Direct").value, "0.0313");
+  assert.equal(detail("West", "Direct").value, "-0.0313");
+  assert.equal(detail("South", "Direct"), null);
+  assert.equal(detail("South", "Retail"), null);
+  assert.equal(runResult.totals.at(-1).values[0].value, "0.1111");
+
+  const byID = (id) => [{ fieldId: field("id"), operator: "equals", value: { type: "integer", value: id } }];
+  const wide = await run(analyst, pivot(curated, [], [], [precision.measureId], byID("1")));
+  assert.equal(wide.measures[0].format, "rate");
+  assert.equal(wide.cells[0].values[0].value, "36028797018963968.5625" + "0".repeat(26));
+  const nearHalf = await run(analyst, pivot(curated, [], [], [rounded.measureId], byID("2")));
+  assert.equal(nearHalf.cells[0].values[0].value, "0");
+  const empty = await run(analyst, pivot(curated, [], [], [conversion.measureId, "row-count"], byID("999")));
+  assert.deepEqual(empty.cells[0].values, [null, { type: "integer", value: "0" }]);
+
+  sql("REVOKE SELECT ON rowframe_metrics.ratio_samples FROM 'rowframe_query'@'127.0.0.1'; " +
+    "GRANT SELECT (id, region, channel, activations, precision_top, precision_bottom) ON rowframe_metrics.ratio_samples " +
+    "TO 'rowframe_query'@'127.0.0.1'");
+  try {
+    const restricted = await json(await analyst.get(catalogs + "/" + source), 200);
+    assert.ok(restricted.fields.some(({ id }) => id === field("activations")));
+    assert.ok(!restricted.fields.some(({ id }) => id === field("visits")));
+    await json(await analyst.post(pivots, report), 422, "dataset_definition_changed");
+    await json(await analyst.post(reports + "/" + saved.id + "/refresh"), 422, "dataset_definition_changed");
+  } finally {
+    sql("REVOKE SELECT (id, region, channel, activations, precision_top, precision_bottom) ON rowframe_metrics.ratio_samples " +
+      "FROM 'rowframe_query'@'127.0.0.1'; GRANT SELECT ON rowframe_metrics.ratio_samples TO 'rowframe_query'@'127.0.0.1'");
+  }
+  console.log("Matched weighted ratios at every grouping level and checked exact rounding, refresh, and both component grants.");
+}
+
 try {
   const analyst = await session("fixture-analyst", workspace);
   const operator = await session("fixture-test-admin", workspace);
@@ -168,9 +245,17 @@ try {
   await json(await analyst.post(pivots, pivot(limited, [], [], [measure("sum", "amount")])), 422, "currency_policy_required");
 
   const normalized = moneyKinds.map((kind) => measure(kind, "normalized_amount"));
+  const moneyRate = {
+    measureId: "ratio.money-per-unit", label: "Money per unit", unit: "per unit", format: "rate", decimalScale: 4,
+    weightedRatio: {
+      numeratorFieldId: field("line_amount"), denominatorFieldId: field("units"), eligibleRows: "pairedNonNull",
+      rounding: "halfAwayFromZero", zeroDenominator: "null",
+    },
+  };
   const definition = {
     label: "Normalized USD samples", grain: "One row per sample", fields: [], inputs: [],
-    measures: normalized.map((id) => ({ measureId: id, label: id.split(".")[0], unit: "USD", normalizedCurrency: "USD" })),
+    measures: [...normalized.map((id) => ({ measureId: id, label: id.split(".")[0], unit: "USD", normalizedCurrency: "USD" })),
+      moneyRate],
   };
   await json(await operator.put(publication, {
     definition: { ...definition, measures: [{ ...definition.measures[0], currencyFieldId: field("currency_code") }] },
@@ -178,6 +263,9 @@ try {
   await json(await operator.put(publication, {
     definition: { ...definition, measures: [{ measureId: measure("sum", "units"), label: "Price", unit: "USD" }] },
   }), 422, "currency_policy_required");
+  await json(await operator.put(publication, {
+    definition: { ...definition, measures: [{ ...moneyRate, format: "percentage", unit: "%" }] },
+  }), 422, "invalid_dataset_definition");
   const record = await json(await operator.put(publication, { definition }), 200);
   assert.deepEqual((await json(await operator.get(publication), 200)).published, record);
 
@@ -189,6 +277,12 @@ try {
     assert.ok(outcome.measures.every(({ currencyCode, format }) => currencyCode === "USD" && format === "currency"));
     compareGroups(outcome, fixture, "region", "channel", normalizedSQL);
   }
+  const mixedRate = await query(analyst, pivot(curated, [], [], [moneyRate.measureId]));
+  assert.equal(mixedRate.error?.code, "currency_scope_required");
+  const singleCurrencyRate = await run(analyst, pivot(curated, [], [], [moneyRate.measureId], [{
+    fieldId: field("id"), operator: "equals", value: { type: "integer", value: "1" },
+  }]));
+  assert.equal(singleCurrencyRate.cells[0].values[0].value, "-0.2000");
 
   const withInput = {
     ...definition,
@@ -203,6 +297,7 @@ try {
   assert.equal(empty.measures[0].currencyCode, undefined);
 
   console.log("Matched all measure grouping levels to MySQL and verified currency scope, normalization, and saved-report refresh.");
+  await checkWeightedRatios(analyst, operator);
 } finally {
   if (savedIds.length) sql(`DELETE FROM rowframe_reports.saved_reports WHERE id IN (${savedIds.map((id) => `'${id}'`).join(", ")})`);
   rmSync(profileFile, { force: true });

@@ -897,6 +897,17 @@ components:
           measures:
             - { measureId: row-count, label: Inspections, unit: events }
             - { measureId: average.bm9ybWFsaXplZF9jb3N0, label: Average normalized cost, unit: USD, normalizedCurrency: USD }
+            - measureId: ratio.completion
+              label: Completion rate
+              unit: '%'
+              format: percentage
+              decimalScale: 4
+              weightedRatio:
+                numeratorFieldId: field.Y29tcGxldGVk
+                denominatorFieldId: field.YXNzaWduZWQ
+                eligibleRows: pairedNonNull
+                rounding: halfAwayFromZero
+                zeroDenominator: 'null'
           inputs:
             - { fieldId: field.c2l0ZV9pZA, label: Site ID, required: true }
     CuratedPublication:
@@ -1190,21 +1201,32 @@ components:
         measures:
           type: array
           minItems: 1
-          description: Measures to share, selected from those supported by the discovered source.
+          description: Built-in source measures and administrator-defined weighted ratios over the same source row.
           items:
-            type: object
-            additionalProperties: false
-            required: [measureId, label, unit]
-            properties:
-              measureId: { $ref: '#/components/schemas/Identifier' }
-              label: { type: string, minLength: 1, maxLength: 120 }
-              unit: { type: string, minLength: 1, maxLength: 120 }
-              currencyFieldId:
-                description: A readable text field with a currency code for each row. Use this setting or normalizedCurrency.
-                $ref: '#/components/schemas/Identifier'
-              normalizedCurrency:
-                description: Administrator approval that the measure's source values are already in this currency.
-                $ref: '#/components/schemas/CurrencyCode'
+            oneOf:
+              - type: object
+                additionalProperties: false
+                required: [measureId, label, unit]
+                properties:
+                  measureId: { $ref: '#/components/schemas/Identifier' }
+                  label: { type: string, minLength: 1, maxLength: 120 }
+                  unit: { type: string, minLength: 1, maxLength: 120 }
+                  currencyFieldId:
+                    description: A readable text field with a currency code for each row. Use this setting or normalizedCurrency.
+                    $ref: '#/components/schemas/Identifier'
+                  normalizedCurrency:
+                    description: Administrator approval that the measure's source values are already in this currency.
+                    $ref: '#/components/schemas/CurrencyCode'
+              - type: object
+                additionalProperties: false
+                required: [measureId, label, unit, format, decimalScale, weightedRatio]
+                properties:
+                  measureId: { type: string, pattern: '^ratio\.[a-z0-9_-]{1,120}$' }
+                  label: { type: string, minLength: 1, maxLength: 120 }
+                  unit: { type: string, minLength: 1, maxLength: 120, description: Use % for a percentage or name the unit of a rate. }
+                  format: { type: string, enum: [percentage, rate] }
+                  decimalScale: { $ref: '#/components/schemas/RatioScale' }
+                  weightedRatio: { $ref: '#/components/schemas/WeightedRatioSettings' }
         inputs:
           type: array
           description: An equality input for each selected source field. The input type is derived from that field.
@@ -1302,9 +1324,40 @@ components:
             unit: { type: string, minLength: 1 }
             validRollups: { $ref: '#/components/schemas/MeasureRollups' }
             suggested: { type: boolean, description: Whether the discovered source recommends this measure in the builder. }
+        - type: object
+          additionalProperties: false
+          required: [id, label, aggregation, format, unit, validRollups, decimalScale, weightedRatio]
+          properties:
+            id: { $ref: '#/components/schemas/Identifier' }
+            label: { type: string }
+            aggregation: { type: string, const: weightedRatio }
+            format: { type: string, enum: [percentage, rate] }
+            unit: { type: string, minLength: 1 }
+            validRollups: { $ref: '#/components/schemas/MeasureRollups' }
+            decimalScale: { $ref: '#/components/schemas/RatioScale' }
+            weightedRatio: { $ref: '#/components/schemas/WeightedRatioSettings' }
+            currencyFieldId: { $ref: '#/components/schemas/Identifier' }
+            currencyCode: { $ref: '#/components/schemas/CurrencyCode' }
+            suggested: { type: boolean }
     DisplayFormat:
       type: string
-      enum: [text, integer, decimal, boolean, date, member, currency]
+      enum: [text, integer, decimal, boolean, date, member, currency, percentage, rate]
+    WeightedRatioSettings:
+      type: object
+      description: Independently sum exact numeric operands from the same eligible rows at each grouping level, then divide.
+      additionalProperties: false
+      required: [numeratorFieldId, denominatorFieldId, eligibleRows, rounding, zeroDenominator]
+      properties:
+        numeratorFieldId: { $ref: '#/components/schemas/Identifier' }
+        denominatorFieldId: { $ref: '#/components/schemas/Identifier' }
+        eligibleRows: { type: string, const: pairedNonNull, description: Both operands must be non-null on the row. }
+        rounding: { type: string, const: halfAwayFromZero }
+        zeroDenominator: { type: string, const: 'null' }
+    RatioScale:
+      type: integer
+      minimum: 0
+      maximum: 30
+      description: Fractional digits of the returned quotient. Percentage rendering moves the decimal point two places.
     CurrencyCode:
       type: string
       pattern: '^[A-Z]{3}$'
@@ -1540,7 +1593,7 @@ components:
         id: { $ref: '#/components/schemas/Identifier' }
         label: { type: string }
         valueType: { type: string, enum: [decimal, integer] }
-        format: { type: string, enum: [decimal, integer, currency] }
+        format: { type: string, enum: [decimal, integer, currency, percentage, rate] }
         unit: { type: string }
         decimalScale: { type: integer, minimum: 0, maximum: 30 }
         currencyCode: { $ref: '#/components/schemas/CurrencyCode' }

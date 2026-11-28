@@ -140,4 +140,25 @@ struct PivotValidationTests {
             try invalidDate.validate(against: dataset)
         }
     }
+
+    @Test func weightedRatioRequiresBothNumericFieldsAndAnExplicitScale() throws {
+        let measureID = MeasureID("ratio.example")
+        func ratio(denominator: FieldID, scale: Int?) -> MeasureDefinition {
+            MeasureDefinition(id: measureID, label: "Example ratio", aggregation: .weightedRatio(.init(
+                numerator: amount, denominator: denominator, eligibleRows: .pairedNonNull,
+                rounding: .halfAwayFromZero, zeroDenominator: .null
+            )), format: .percentage, unit: "%", validRollups: [.grandTotal], decimalScale: scale)
+        }
+        try dataset.validateMeasure(ratio(denominator: amount, scale: 4))
+        #expect(throws: PivotValidationError.unsupportedAggregation(measureID, region)) {
+            try dataset.validateMeasure(ratio(denominator: region, scale: 4))
+        }
+        let foreign = FieldID("another-source")
+        #expect(throws: PivotValidationError.unknownField(foreign)) {
+            try dataset.validateMeasure(ratio(denominator: foreign, scale: 4))
+        }
+        #expect(throws: PivotValidationError.invalidMeasureDefinition(measureID)) {
+            try dataset.validateMeasure(ratio(denominator: amount, scale: nil))
+        }
+    }
 }

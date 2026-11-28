@@ -41,6 +41,27 @@ struct DiscoveredDatasetID: Sendable {
     }
 }
 
+struct WeightedRatioSettings: Content {
+    let numeratorFieldId: String
+    let denominatorFieldId: String
+    let eligibleRows: WeightedRatio.EligibleRows
+    let rounding: WeightedRatio.Rounding
+    let zeroDenominator: WeightedRatio.ZeroDenominator
+
+    init(_ ratio: WeightedRatio) {
+        numeratorFieldId = ratio.numerator.rawValue
+        denominatorFieldId = ratio.denominator.rawValue
+        eligibleRows = ratio.eligibleRows
+        rounding = ratio.rounding
+        zeroDenominator = ratio.zeroDenominator
+    }
+
+    var ratio: WeightedRatio {
+        .init(numerator: FieldID(numeratorFieldId), denominator: FieldID(denominatorFieldId),
+              eligibleRows: eligibleRows, rounding: rounding, zeroDenominator: zeroDenominator)
+    }
+}
+
 struct CuratedDatasetDraft: Content {
     struct Field: Content {
         let fieldId: String
@@ -53,6 +74,9 @@ struct CuratedDatasetDraft: Content {
         let unit: String
         let currencyFieldId: String?
         let normalizedCurrency: String?
+        let weightedRatio: WeightedRatioSettings?
+        let format: String?
+        let decimalScale: Int?
     }
 
     struct Input: Content {
@@ -176,8 +200,15 @@ struct DiscoveredDatasetFactory {
             let byID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id.rawValue, $0) })
             var seen: Set<String> = []
             measures = try draft.measures.map { measure in
-                guard let available = byID[measure.measureId], seen.insert(measure.measureId).inserted,
-                      label(measure.label), label(measure.unit) else { throw invalidDefinition }
+                guard seen.insert(measure.measureId).inserted, label(measure.label), label(measure.unit) else {
+                    throw invalidDefinition
+                }
+                if let settings = measure.weightedRatio {
+                    return try weightedMeasure(measure, ratio: settings.ratio, fields: fields, currencyColumns: currencyColumns)
+                }
+                guard let available = byID[measure.measureId], measure.format == nil, measure.decimalScale == nil else {
+                    throw invalidDefinition
+                }
                 let currency = try publicationCurrency(measure, available: available, fields: fields)
                 let unit: String
                 switch currency {
@@ -215,6 +246,34 @@ struct DiscoveredDatasetFactory {
                               fields: fields, inputs: inputBindings, rowPolicy: .unrestricted,
                               fieldGrants: [.administrator: grants, .broadAnalyst: grants], schema: source.schema,
                               suggestedMeasures: draft == nil ? suggestions : Set(measures.map(\.id)))
+    }
+
+    private static func weightedMeasure(
+        _ measure: CuratedDatasetDraft.Measure, ratio: WeightedRatio, fields: [FieldID: MySQLFieldBinding],
+        currencyColumns: [String]
+    ) throws -> MeasureDefinition {
+        let id = measure.measureId
+        guard id.hasPrefix("ratio."), (7...126).contains(id.utf8.count),
+              id.dropFirst(6).utf8.allSatisfy({ (48...57).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }),
+              let numerator = fields[ratio.numerator], let denominator = fields[ratio.denominator],
+              let format = measure.format.flatMap(DisplayFormat.init(rawValue:)), let scale = measure.decimalScale,
+              measure.currencyFieldId == nil, measure.normalizedCurrency == nil else { throw invalidDefinition }
+        // Both field IDs resolve against this single source binding and therefore share its row grain.
+        let currencies = [numerator, denominator].compactMap {
+            inferredCurrency(for: $0.valueColumn, markers: currencyColumns, fields: fields)
+        }
+        let currency = currencies.first
+        guard currency != .unresolved, currencies.allSatisfy({ $0 == currency }) else {
+            throw APIProblem(.unprocessableEntity, code: "invalid_dataset_definition",
+                             message: "Weighted ratio fields must share the same readable currency field when they contain money.")
+        }
+        guard format != .percentage || currencies.count != 1 else {
+            throw APIProblem(.unprocessableEntity, code: "invalid_dataset_definition",
+                             message: "Use a named rate when only one component contains money.")
+        }
+        return MeasureDefinition(id: MeasureID(id), label: measure.label, aggregation: .weightedRatio(ratio), format: format,
+                                 unit: measure.unit, validRollups: DatasetBinding.rollups, decimalScale: scale,
+                                 currency: currency)
     }
 
     private static func publicationCurrency(

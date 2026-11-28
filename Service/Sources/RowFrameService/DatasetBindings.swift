@@ -88,7 +88,7 @@ struct DatasetBinding: Sendable {
             id: definition.id, label: definition.label, grain: definition.grain,
             fields: definition.fields.filter { granted.contains($0.id) },
             measures: definition.measures.filter { measure in
-                if let field = measure.aggregation.fieldID, !granted.contains(field) { return false }
+                guard measure.aggregation.fieldIDs.allSatisfy(granted.contains) else { return false }
                 if case .scoped(let currency) = measure.currency {
                     return granted.contains(currency)
                 }

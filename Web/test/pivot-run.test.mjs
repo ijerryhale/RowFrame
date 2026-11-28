@@ -14,6 +14,14 @@ test("measure formatting preserves exact digits and applies the declared scale",
   assert.equal(formatMeasureValue("1234.25", {}), "1234.25");
 });
 
+test("ratios render percentages and named rates without floating-point conversion", () => {
+  assert.equal(formatMeasureValue("-0.0313", { format: "percentage", decimalScale: 4 }), "-3.13%");
+  assert.equal(formatMeasureValue("0.0001", { format: "percentage", decimalScale: 4 }), "0.01%");
+  assert.equal(formatMeasureValue("10.1", { format: "percentage", decimalScale: 1 }), "1,010%");
+  assert.equal(formatMeasureValue("36028797018963968.5625", { format: "rate", unit: "per visit" }),
+    "36,028,797,018,963,968.5625 per visit");
+});
+
 const definition = {
   datasetId: "order-lines",
   rows: ["region"],

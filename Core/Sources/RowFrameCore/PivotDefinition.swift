@@ -90,7 +90,7 @@ public enum FieldPlacement: String, Sendable {
 }
 
 public enum DisplayFormat: String, Sendable {
-    case text, integer, decimal, boolean, date, member, currency
+    case text, integer, decimal, boolean, date, member, currency, percentage, rate
 
     fileprivate init(_ type: ValueType) {
         switch type {
@@ -121,13 +121,34 @@ public struct FieldDefinition: Sendable {
     }
 }
 
+public struct WeightedRatio: Equatable, Sendable {
+    public enum EligibleRows: String, Codable, Sendable { case pairedNonNull }
+    public enum Rounding: String, Codable, Sendable { case halfAwayFromZero }
+    public enum ZeroDenominator: String, Codable, Sendable { case null }
+
+    public let numerator: FieldID
+    public let denominator: FieldID
+    public let eligibleRows: EligibleRows
+    public let rounding: Rounding
+    public let zeroDenominator: ZeroDenominator
+
+    public init(numerator: FieldID, denominator: FieldID, eligibleRows: EligibleRows, rounding: Rounding,
+                zeroDenominator: ZeroDenominator) {
+        self.numerator = numerator
+        self.denominator = denominator
+        self.eligibleRows = eligibleRows
+        self.rounding = rounding
+        self.zeroDenominator = zeroDenominator
+    }
+}
+
 public enum MeasureAggregation: Equatable, Sendable {
     public enum Kind: String, Sendable {
-        case sum, min, max, average, distinctCount, rowCount
+        case sum, min, max, average, distinctCount, rowCount, weightedRatio
 
         public var isNumericAggregate: Bool {
             switch self {
-            case .sum, .min, .max, .average: true
+            case .sum, .min, .max, .average, .weightedRatio: true
             case .distinctCount, .rowCount: false
             }
         }
@@ -139,6 +160,7 @@ public enum MeasureAggregation: Equatable, Sendable {
     case average(FieldID)
     case distinctCount(FieldID)
     case rowCount
+    case weightedRatio(WeightedRatio)
 
     public var kind: Kind {
         switch self {
@@ -148,21 +170,27 @@ public enum MeasureAggregation: Equatable, Sendable {
         case .average: .average
         case .distinctCount: .distinctCount
         case .rowCount: .rowCount
+        case .weightedRatio: .weightedRatio
         }
     }
 
     public var fieldID: FieldID? {
         switch self {
         case .sum(let field), .min(let field), .max(let field), .average(let field), .distinctCount(let field): field
-        case .rowCount: nil
+        case .rowCount, .weightedRatio: nil
         }
+    }
+
+    public var fieldIDs: [FieldID] {
+        if case .weightedRatio(let ratio) = self { return [ratio.numerator, ratio.denominator] }
+        return fieldID.map { [$0] } ?? []
     }
 
     public func resultType(operand: ValueType?) -> ValueType {
         switch self {
         case .rowCount, .distinctCount: .integer
         case .min, .max: operand == .integer ? .integer : .decimal
-        case .sum, .average: .decimal
+        case .sum, .average, .weightedRatio: .decimal
         }
     }
 }

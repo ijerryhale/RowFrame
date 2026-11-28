@@ -285,26 +285,37 @@ struct MySQLPivotPlan: Sendable {
             guard let binding = fields[field] else { throw MySQLReadFailure.invalidPlan }
             readColumns.insert(binding.valueColumn)
         }
-        let expressions: [String] = try measures.map { measure in
-            guard let field = measure.aggregation.fieldID else { return "COUNT(*)" }
-            guard let binding = fields[field] else { throw MySQLReadFailure.invalidPlan }
-            readColumns.insert(binding.valueColumn)
-            let operand = MySQLPivotSQL.comparisonColumn(binding)
+        let expressions: [[String]] = try measures.map { measure in
+            let operands = try measure.aggregation.fieldIDs.map { field in
+                guard let binding = fields[field] else { throw MySQLReadFailure.invalidPlan }
+                readColumns.insert(binding.valueColumn)
+                return MySQLPivotSQL.comparisonColumn(binding)
+            }
+            let operand = operands.first ?? ""
             switch measure.aggregation.kind {
-            case .sum: return "SUM(\(operand))"
-            case .min: return "MIN(\(operand))"
-            case .max: return "MAX(\(operand))"
+            case .sum: return ["SUM(\(operand))"]
+            case .min: return ["MIN(\(operand))"]
+            case .max: return ["MAX(\(operand))"]
             // A fixed-precision UNION column can clip a native AVG of a full-width DECIMAL.
-            case .average: return "CAST(AVG(\(operand)) AS CHAR)"
-            case .distinctCount: return "COUNT(DISTINCT \(operand))"
-            case .rowCount: throw MySQLReadFailure.invalidPlan
+            case .average: return ["CAST(AVG(\(operand)) AS CHAR)"]
+            case .distinctCount: return ["COUNT(DISTINCT \(operand))"]
+            case .rowCount: return ["COUNT(*)"]
+            case .weightedRatio:
+                guard case .weightedRatio(let ratio) = measure.aggregation, operands.count == 2 else {
+                    throw MySQLReadFailure.invalidPlan
+                }
+                switch ratio.eligibleRows {
+                case .pairedNonNull:
+                    let eligible = operands.map { "\($0) IS NOT NULL" }.joined(separator: " AND ")
+                    return operands.map { "CAST(SUM(CASE WHEN \(eligible) THEN \($0) END) AS CHAR)" }
+                }
             }
         }
         metrics = measures.map { measure in
             let operand = measure.aggregation.fieldID.flatMap { fields[$0]?.valueType }
             let kind: PivotResult.Measure.Kind = measure.aggregation.resultType(operand: operand) == .integer ? .integer : .decimal
             let code: String?
-            if case .fixed(let fixed) = measure.currency { code = fixed } else { code = nil }
+            if measure.format == .currency, case .fixed(let fixed) = measure.currency { code = fixed } else { code = nil }
             return .init(id: measure.id.rawValue, label: measure.label, valueType: kind, format: measure.format.rawValue,
                          unit: measure.unit, decimalScale: measure.decimalScale, currencyCode: code)
         }
@@ -324,9 +335,11 @@ struct MySQLPivotPlan: Sendable {
             let dimensions = grouped.map { dimension in
                 included.contains(where: { $0.index == dimension.index }) ? dimension.selection : dimension.rolledUp
             }
-            let values = expressions.enumerated().map { position, expression in
+            let values = expressions.enumerated().flatMap { position, measuresSQL in
                 let allowed = rollup.map { measures[position].validRollups.contains($0) } ?? true
-                return "\(allowed ? expression : "NULL") AS metric_\(position)"
+                return measuresSQL.enumerated().map { component, expression in
+                    "\(allowed ? expression : "NULL") AS metric_\(position)_\(component)"
+                }
             }
             let projection = ["\(rowLevel) AS row_level", "\(columnLevel) AS column_level"] + dimensions + values + currency.projection
             let select = index == 0 ? MySQLPivotSQL.select : "SELECT"
@@ -372,7 +385,8 @@ struct MySQLPivotPlan: Sendable {
         guard groups.count <= MySQLPivotSQL.maxGroups else { throw MySQLReadFailure.resultTooLarge }
         let resultMetrics = metrics.enumerated().map { index, metric in
             var metric = metric
-            if case .scoped(let field) = measureDefinitions[index].currency, let code = codes[field] {
+            if metric.format == DisplayFormat.currency.rawValue,
+               case .scoped(let field) = measureDefinitions[index].currency, let code = codes[field] {
                 metric.currencyCode = code
                 metric.unit = code
             }
@@ -388,9 +402,15 @@ struct MySQLPivotPlan: Sendable {
             let rowKey = try rows.prefix(rowLevel).map { try $0.member(in: row) }
             let columnKey = try columns.prefix(columnLevel).map { try $0.member(in: row) }
             let values: [PivotResult.Value?] = try metrics.enumerated().map { index, metric in
-                let name = "metric_\(index)"
+                let name = "metric_\(index)_0"
                 guard let field = row.column(name) else { throw MySQLReadFailure.invalidPlan }
                 guard field.buffer != nil else { return nil }
+                if case .weightedRatio(let ratio) = measureDefinitions[index].aggregation {
+                    guard let numerator = field.string, let denominator = row.column("metric_\(index)_1")?.string,
+                          let scale = metric.decimalScale else { throw MySQLReadFailure.invalidPlan }
+                    return try ExactWeightedRatio.divide(numerator, by: denominator, scale: scale, ratio: ratio)
+                        .map { .init(type: .decimal, value: $0) }
+                }
                 switch metric.valueType {
                 case .integer:
                     return try .init(type: .integer, value: row.exactInteger(name))

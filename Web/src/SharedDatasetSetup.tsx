@@ -3,6 +3,9 @@ import type { CuratedDatasetDraft, CuratedDatasetRecord, Dataset, DatasetSummary
 import { measureLabel } from "./reports/measureDisplay";
 
 type ConnectionApi = ReturnType<WorkspaceApi["connectionSetup"]>;
+type DraftMeasure = CuratedDatasetDraft["measures"][number];
+type RatioDraft = Extract<DraftMeasure, { weightedRatio: unknown }>;
+type SourceMeasureDraft = Exclude<DraftMeasure, RatioDraft>;
 
 function initialDefinition(dataset: Dataset): CuratedDatasetDraft {
   return {
@@ -14,6 +17,53 @@ function initialDefinition(dataset: Dataset): CuratedDatasetDraft {
     })),
     inputs: [],
   };
+}
+
+function RatioEditor({ measure, fields, onChange, onRemove }: {
+  measure: RatioDraft;
+  fields: Dataset["fields"];
+  onChange: (changes: Partial<RatioDraft>) => void;
+  onRemove: () => void;
+}) {
+  const { weightedRatio, label, unit, format, decimalScale } = measure;
+  return <div className="shared-option">
+    <div className="connection-fields">
+      <label>Weighted ratio label
+        <input required maxLength={120} value={label} onChange={({ target }) => onChange({ label: target.value })} />
+      </label>
+      {([
+        ["Numerator field", "numeratorFieldId"], ["Denominator field", "denominatorFieldId"],
+      ] as const).map(([name, key]) => (
+        <label key={key}>{name}
+          <select required value={weightedRatio[key]} onChange={({ target }) =>
+            onChange({ weightedRatio: { ...weightedRatio, [key]: target.value } })}>
+            <option value="">Choose a field</option>
+            {weightedRatio[key] && !fields.some(({ id }) => id === weightedRatio[key]) &&
+              <option value={weightedRatio[key]} disabled>Unavailable field</option>}
+            {fields.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </label>
+      ))}
+      <label>Result format
+        <select value={format} onChange={({ target }) => {
+          const next = target.value === "rate" ? "rate" : "percentage";
+          onChange({ format: next, unit: next === "percentage" ? "%" : "" });
+        }}>
+          <option value="percentage">Percentage</option>
+          <option value="rate">Rate</option>
+        </select>
+      </label>
+      {format === "rate" && <label>Rate unit
+        <input required maxLength={120} value={unit} onChange={({ target }) => onChange({ unit: target.value })} />
+      </label>}
+      <label>Quotient decimal places
+        <input required type="number" min={0} max={30} value={Number.isNaN(decimalScale) ? "" : decimalScale}
+          onChange={({ target }) => onChange({ decimalScale: target.valueAsNumber })} />
+      </label>
+    </div>
+    <p>Only rows with both values count. A zero denominator returns NULL. Ties round away from zero.</p>
+    <button type="button" onClick={onRemove}>Remove weighted ratio</button>
+  </div>;
 }
 
 function SharedDefinitionForm({ dataset, initial, connection, onPublished }: {
@@ -28,14 +78,20 @@ function SharedDefinitionForm({ dataset, initial, connection, onPublished }: {
   const [feedback, setFeedback] = useState<{ message: string; error?: boolean }>();
   const fields = new Map(dataset.fields.map((field) => [field.id, field]));
   const availableMeasures = new Map(dataset.measures.map((measure) => [measure.id, measure]));
+  const numericFields = dataset.fields.filter(({ valueType }) => valueType === "integer" || valueType === "decimal");
 
   function update(changes: Partial<CuratedDatasetDraft>) {
     setDraft((current) => ({ ...current, ...changes }));
     setFeedback(undefined);
   }
 
-  function updateMeasure(id: string, changes: Partial<CuratedDatasetDraft["measures"][number]>) {
-    update({ measures: draft.measures.map((measure) => measure.measureId === id ? { ...measure, ...changes } : measure) });
+  function updateMeasure(id: string, changes: Partial<SourceMeasureDraft>) {
+    update({ measures: draft.measures.map((measure) => measure.measureId === id && !("weightedRatio" in measure)
+      ? { ...measure, ...changes } : measure) });
+  }
+
+  function removeMeasure(id: string) {
+    update({ measures: draft.measures.filter(({ measureId }) => measureId !== id) });
   }
 
   async function publish(event: FormEvent<HTMLFormElement>) {
@@ -92,7 +148,8 @@ function SharedDefinitionForm({ dataset, initial, connection, onPublished }: {
           <summary>Shared measures</summary>
           {dataset.measures.map((measure) => {
             const { id, unit, aggregation } = measure;
-            const selected = draft.measures.find(({ measureId }) => measureId === id);
+            const selected = draft.measures.find((item): item is SourceMeasureDraft =>
+              item.measureId === id && !("weightedRatio" in item));
             const name = measureLabel(measure);
             const numeric = aggregation !== "rowCount" && aggregation !== "distinctCount";
             const inferred = "currencyFieldId" in measure && measure.currencyFieldId
@@ -134,11 +191,23 @@ function SharedDefinitionForm({ dataset, initial, connection, onPublished }: {
               </div>}
             </div>;
           })}
-          {draft.measures.filter(({ measureId }) => !availableMeasures.has(measureId)).map(({ measureId, label }) => (
-            <button key={measureId} type="button" onClick={() => update({
-              measures: draft.measures.filter((item) => item.measureId !== measureId),
-            })}>Remove unavailable measure {label}</button>
-          ))}
+          {draft.measures.map((measure) => {
+            const id = measure.measureId;
+            if ("weightedRatio" in measure) {
+              return <RatioEditor key={id} measure={measure} fields={numericFields} onRemove={() => removeMeasure(id)}
+                onChange={(changes) => update({ measures: draft.measures.map((item) =>
+                  item.measureId === id ? { ...measure, ...changes } : item) })} />;
+            }
+            return availableMeasures.has(id) ? null :
+              <button key={id} type="button" onClick={() => removeMeasure(id)}>Remove unavailable measure {measure.label}</button>;
+          })}
+          {numericFields.length > 0 && <button type="button" onClick={() => update({ measures: [...draft.measures, {
+            measureId: `ratio.${crypto.randomUUID()}`, label: "", unit: "%", format: "percentage", decimalScale: 4,
+            weightedRatio: {
+              numeratorFieldId: "", denominatorFieldId: "", eligibleRows: "pairedNonNull",
+              rounding: "halfAwayFromZero", zeroDenominator: "null",
+            },
+          }] })}>Add weighted ratio</button>}
         </details>
         <details>
           <summary>Report inputs</summary>

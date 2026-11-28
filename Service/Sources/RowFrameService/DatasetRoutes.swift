@@ -115,6 +115,7 @@ private struct DatasetMetadata: Content {
         let currencyFieldId: String?
         let currencyCode: String?
         let requiresCurrencyPolicy: Bool?
+        let weightedRatio: WeightedRatioSettings?
 
         init(_ measure: MeasureDefinition, suggested: Bool?) {
             id = measure.id.rawValue
@@ -126,6 +127,11 @@ private struct DatasetMetadata: Content {
             aggregation = measure.aggregation.kind.rawValue
             fieldId = measure.aggregation.fieldID?.rawValue
             decimalScale = measure.decimalScale
+            if case .weightedRatio(let ratio) = measure.aggregation {
+                weightedRatio = WeightedRatioSettings(ratio)
+            } else {
+                weightedRatio = nil
+            }
             if case .scoped(let field) = measure.currency { currencyFieldId = field.rawValue } else { currencyFieldId = nil }
             if case .fixed(let code) = measure.currency { currencyCode = code } else { currencyCode = nil }
             requiresCurrencyPolicy = measure.currency == .unresolved ? true : nil

@@ -508,8 +508,8 @@ export interface components {
                 fieldId: components["schemas"]["Identifier"];
                 label: string;
             }[];
-            /** @description Measures to share, selected from those supported by the discovered source. */
-            measures: {
+            /** @description Built-in source measures and administrator-defined weighted ratios over the same source row. */
+            measures: ({
                 measureId: components["schemas"]["Identifier"];
                 label: string;
                 unit: string;
@@ -517,7 +517,16 @@ export interface components {
                 currencyFieldId?: components["schemas"]["Identifier"];
                 /** @description Administrator approval that the measure's source values are already in this currency. */
                 normalizedCurrency?: components["schemas"]["CurrencyCode"];
-            }[];
+            } | {
+                measureId: string;
+                label: string;
+                /** @description Use % for a percentage or name the unit of a rate. */
+                unit: string;
+                /** @enum {string} */
+                format: "percentage" | "rate";
+                decimalScale: components["schemas"]["RatioScale"];
+                weightedRatio: components["schemas"]["WeightedRatioSettings"];
+            })[];
             /** @description An equality input for each selected source field. The input type is derived from that field. */
             inputs: {
                 fieldId: components["schemas"]["Identifier"];
@@ -586,9 +595,39 @@ export interface components {
             validRollups: components["schemas"]["MeasureRollups"];
             /** @description Whether the discovered source recommends this measure in the builder. */
             suggested?: boolean;
+        } | {
+            id: components["schemas"]["Identifier"];
+            label: string;
+            /** @constant */
+            aggregation: "weightedRatio";
+            /** @enum {string} */
+            format: "percentage" | "rate";
+            unit: string;
+            validRollups: components["schemas"]["MeasureRollups"];
+            decimalScale: components["schemas"]["RatioScale"];
+            weightedRatio: components["schemas"]["WeightedRatioSettings"];
+            currencyFieldId?: components["schemas"]["Identifier"];
+            currencyCode?: components["schemas"]["CurrencyCode"];
+            suggested?: boolean;
         };
         /** @enum {string} */
-        DisplayFormat: "text" | "integer" | "decimal" | "boolean" | "date" | "member" | "currency";
+        DisplayFormat: "text" | "integer" | "decimal" | "boolean" | "date" | "member" | "currency" | "percentage" | "rate";
+        /** @description Independently sum exact numeric operands from the same eligible rows at each grouping level, then divide. */
+        WeightedRatioSettings: {
+            numeratorFieldId: components["schemas"]["Identifier"];
+            denominatorFieldId: components["schemas"]["Identifier"];
+            /**
+             * @description Both operands must be non-null on the row.
+             * @constant
+             */
+            eligibleRows: "pairedNonNull";
+            /** @constant */
+            rounding: "halfAwayFromZero";
+            /** @constant */
+            zeroDenominator: "null";
+        };
+        /** @description Fractional digits of the returned quotient. Percentage rendering moves the decimal point two places. */
+        RatioScale: number;
         CurrencyCode: string;
         /** @description Totals this measure can return. A row total collapses columns and a column total collapses rows. */
         MeasureRollups: ("rowTotal" | "columnTotal" | "grandTotal")[];
@@ -727,7 +766,7 @@ export interface components {
             /** @enum {string} */
             valueType: "decimal" | "integer";
             /** @enum {string} */
-            format?: "decimal" | "integer" | "currency";
+            format?: "decimal" | "integer" | "currency" | "percentage" | "rate";
             unit?: string;
             decimalScale?: number;
             currencyCode?: components["schemas"]["CurrencyCode"];

@@ -59,22 +59,27 @@ extension PivotDefinition {
 
 extension DatasetDefinition {
     public func validateMeasure(_ measure: MeasureDefinition) throws(PivotValidationError) {
-        let operand: ValueType?
-        if let source = measure.aggregation.fieldID {
+        var operands: [ValueType] = []
+        for source in measure.aggregation.fieldIDs {
             let field = try self.field(source)
-            operand = field.valueType
-            if measure.aggregation.kind.isNumericAggregate, operand != .integer && operand != .decimal {
+            if measure.aggregation.kind.isNumericAggregate, field.valueType != .integer && field.valueType != .decimal {
                 throw .unsupportedAggregation(measure.id, source)
             }
-        } else {
-            operand = nil
+            operands.append(field.valueType)
         }
 
-        let result = measure.aggregation.resultType(operand: operand)
+        let result = measure.aggregation.resultType(operand: operands.first)
         if let scale = measure.decimalScale, !(0...30).contains(scale) || result != .decimal {
             throw .invalidMeasureDefinition(measure.id)
         }
-        guard (measure.format == .currency) == (measure.currency != nil) else {
+        let isRatio = measure.aggregation.kind == .weightedRatio
+        if isRatio {
+            guard measure.decimalScale != nil, measure.currency != .unresolved,
+                  (measure.format == .percentage && measure.unit == "%") ||
+                  (measure.format == .rate && !measure.unit.isEmpty && measure.unit != "%") else {
+                throw .invalidMeasureDefinition(measure.id)
+            }
+        } else if (measure.format == .currency) != (measure.currency != nil) {
             throw .invalidMeasureDefinition(measure.id)
         }
         switch measure.currency {
@@ -89,7 +94,7 @@ extension DatasetDefinition {
         case .unresolved:
             guard measure.aggregation.kind.isNumericAggregate else { throw .invalidMeasureDefinition(measure.id) }
         case nil:
-            guard measure.format.rawValue == result.rawValue else { throw .invalidMeasureDefinition(measure.id) }
+            guard isRatio || measure.format.rawValue == result.rawValue else { throw .invalidMeasureDefinition(measure.id) }
         }
     }
 

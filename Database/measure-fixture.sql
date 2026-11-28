@@ -40,3 +40,26 @@ INSERT INTO rowframe_metrics.column_scope VALUES (1, 1.00, 'USD'), (2, 2.00, 'EU
 
 GRANT SELECT ON rowframe_metrics.samples TO 'rowframe_query'@'127.0.0.1';
 GRANT SELECT (id, amount) ON rowframe_metrics.column_scope TO 'rowframe_query'@'127.0.0.1';
+
+CREATE TABLE rowframe_metrics.ratio_samples (
+    id INT PRIMARY KEY,
+    region VARCHAR(16) NOT NULL,
+    channel VARCHAR(16) NOT NULL,
+    activations DECIMAL(28, 3),
+    visits DECIMAL(28, 2),
+    precision_top DECIMAL(65, 30),
+    precision_bottom DECIMAL(65, 20)
+) ENGINE = InnoDB;
+
+INSERT INTO rowframe_metrics.ratio_samples VALUES
+    (1, 'North', 'Direct',     1,   2, 72057594037927937.125, 2),
+    (2, 'North', 'Partner',    9,  90, 0.499999999999999999999999999999, 1),
+    (3, 'North', 'Partner', NULL, 100, NULL, NULL),
+    (4, 'North', 'Partner',  500, NULL, NULL, NULL),
+    (5, 'South', 'Direct',     7,   0, NULL, NULL),
+    (6, 'South', 'Retail',  NULL, NULL, NULL, NULL),
+    (7, 'South', 'Partner',    1,   6, NULL, NULL),
+    (8, 'West',  'Direct',    -1,  32, NULL, NULL),
+    (9, 'East',  'Direct',     1,  32, NULL, NULL);
+
+GRANT SELECT ON rowframe_metrics.ratio_samples TO 'rowframe_query'@'127.0.0.1';

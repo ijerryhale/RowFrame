@@ -245,6 +245,21 @@ column, every row in the filtered scope must carry the same valid currency
 code before any monetary detail or total can be returned. Empty input
 keeps its usual aggregate results. The built-in order-line fixture uses USD.
 
+To publish a reusable weighted ratio, open **Shared measures** in the
+shared dataset definition and choose **Add weighted ratio**. Select an
+exact numeric numerator and denominator from that source and choose a
+percentage or a named rate unit. Both fields must be readable at the
+dataset's row grain. Money fields must pass the same currency check as
+other measures and share a currency field when both contain money.
+Use a named rate when only one component contains money.
+
+At each detail or total, RowFrame sums the numerator and denominator over
+the same rows where both values are present, then divides the two sums.
+A zero denominator or no eligible rows produces NULL. The quotient is
+rounded once to the configured 0–30 fractional digits, with ties away from
+zero. The API returns the quotient as an exact decimal string. The grid
+shifts the decimal point two places to display percentages.
+
 ### Field estimates and member filters
 
 In the report builder, open **Field estimates**, choose up to eight fields,

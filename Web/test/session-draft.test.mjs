@@ -55,3 +55,13 @@ test("recovery checks access to fields, measure sources, filter placements, and 
     { ...dataset.fields[0], allowedPlacements: ["rows", "columns"] }, dataset.fields[1],
   ] }), false);
 });
+
+test("ratio recovery needs access to both numeric components", () => {
+  const ratio = { id: "ratio.net", aggregation: "weightedRatio",
+    weightedRatio: { numeratorFieldId: "revenue", denominatorFieldId: "quantity" } };
+  const quantity = { id: "quantity", valueType: "integer" };
+  const draft = { ...report.draft, measures: [ratio.id] };
+  const available = { ...dataset, measures: [ratio], fields: [...dataset.fields, quantity] };
+  assert.equal(canRestoreDraft(draft, available), true);
+  assert.equal(canRestoreDraft(draft, { ...available, fields: dataset.fields }), false);
+});
