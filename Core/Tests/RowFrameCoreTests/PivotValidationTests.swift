@@ -215,4 +215,21 @@ struct PivotValidationTests {
             try dataset.validateMeasure(ratio(denominator: amount, scale: nil))
         }
     }
+
+    @Test func percentOfTotalRequiresAnAuthorizedAdditiveBaseAndItsRollups() throws {
+        let id = MeasureID("percent.example")
+        let rollups = Set(MeasureRollup.allCases)
+        func percent(_ base: MeasureID, scale: Int = 4, validRollups: Set<MeasureRollup> = rollups) -> MeasureDefinition {
+            .init(id: id, label: "Example share", aggregation: .percentOfTotal(.init(baseMeasureID: base, denominator: .rowTotal)),
+                  format: .percentage, unit: "%", validRollups: validRollups, decimalScale: scale)
+        }
+        try dataset.validateMeasure(percent(total))
+        try dataset.validateMeasure(percent(count))
+        for invalid in [percent(id), percent(MeasureID("hidden")), percent(total, scale: 31), percent(count, validRollups: [])] {
+            #expect(throws: PivotValidationError.invalidMeasureDefinition(id)) { try dataset.validateMeasure(invalid) }
+        }
+        #expect(throws: PivotValidationError.unsupportedAggregation(invalidSum, customer)) {
+            try dataset.validateMeasure(percent(invalidSum, validRollups: []))
+        }
+    }
 }

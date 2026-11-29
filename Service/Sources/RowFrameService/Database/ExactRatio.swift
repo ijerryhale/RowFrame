@@ -1,6 +1,6 @@
 import RowFrameCore
 
-enum ExactWeightedRatio {
+enum ExactRatio {
     private struct DecimalDigits {
         let digits: [Int]
         let scale: Int
@@ -19,10 +19,12 @@ enum ExactWeightedRatio {
         }
     }
 
-    static func divide(_ numerator: String, by denominator: String, scale: Int, ratio: WeightedRatio) throws -> String? {
+    static func divide(_ numerator: String, by denominator: String, scale: Int,
+                       rounding: WeightedRatio.Rounding = .halfAwayFromZero,
+                       zeroDenominator: WeightedRatio.ZeroDenominator = .null) throws -> String? {
         let top = try DecimalDigits(numerator)
         let bottom = try DecimalDigits(denominator)
-        switch ratio.zeroDenominator {
+        switch zeroDenominator {
         case .null:
             guard !bottom.digits.isEmpty else { return nil }
         }
@@ -44,7 +46,7 @@ enum ExactWeightedRatio {
             if next != 0 { subtract(multiples[next], from: &remainder) }
         }
 
-        switch ratio.rounding {
+        switch rounding {
         case .halfAwayFromZero:
             if (quotient.popLast() ?? 0) >= 5 {
                 var index = quotient.endIndex

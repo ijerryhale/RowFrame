@@ -47,7 +47,8 @@ export function compareHierarchy(result, { rows, columns, measures, source, sql 
       const groupBy = group.length ? " GROUP BY " + group.join(", ") : "";
       const json = (aliases) => "JSON_ARRAY(" + aliases.map((alias) => `CAST(${alias} AS CHAR)`).join(", ") + ")";
       const select = `SELECT JSON_ARRAY(${rowLevel}, ${columnLevel}, ${json(rowAliases)}, ${json(colAliases)}, JSON_ARRAY(${measureAliases.join(", ")}))`;
-      expected.push(...sql(`${select} FROM (${selectGroups} ${projection} FROM ${source}${groupBy}) reference`).map((line) =>
+      const scopedSource = typeof source === "function" ? source(rowLevel, columnLevel) : source;
+      expected.push(...sql(`${select} FROM (${selectGroups} ${projection} FROM ${scopedSource}${groupBy}) reference`).map((line) =>
         JSON.stringify(JSON.parse(line))));
     }
   }

@@ -84,6 +84,10 @@ struct DatasetBinding: Sendable {
     }
 
     func measureScope(for measure: MeasureDefinition) -> MeasureScope? {
+        if case .percentOfTotal(let percent) = measure.aggregation {
+            guard let base = definition.additiveBase(for: percent) else { return nil }
+            return measureScope(for: base)
+        }
         var operands = measure.aggregation.fieldIDs
         if case .scoped(let currency) = measure.currency { operands.append(currency) }
         // These measures are defined over base rows. A target dimension never becomes an operand.
@@ -115,15 +119,20 @@ struct DatasetBinding: Sendable {
         guard definition.inputs.filter(\.isRequired).allSatisfy({ input in
             grantedInputs.contains { $0.id == input.id }
         }) else { return nil }
+        let permitted = definition.measures.filter { measure in
+            guard measureScope(for: measure) != nil,
+                  measure.aggregation.fieldIDs.allSatisfy(granted.contains) else { return false }
+            if case .scoped(let currency) = measure.currency {
+                return granted.contains(currency)
+            }
+            return true
+        }
+        let permittedIDs = Set(permitted.map(\.id))
         return DatasetDefinition(
             id: definition.id, label: definition.label, grain: definition.grain,
             fields: definition.fields.filter { granted.contains($0.id) },
-            measures: definition.measures.filter { measure in
-                guard measureScope(for: measure) != nil,
-                      measure.aggregation.fieldIDs.allSatisfy(granted.contains) else { return false }
-                if case .scoped(let currency) = measure.currency {
-                    return granted.contains(currency)
-                }
+            measures: permitted.filter { measure in
+                if case .percentOfTotal(let percent) = measure.aggregation { return permittedIDs.contains(percent.baseMeasureID) }
                 return true
             },
             inputs: grantedInputs
@@ -145,6 +154,11 @@ struct DatasetBinding: Sendable {
         id: MeasureID("row-count"), label: "Row count", aggregation: .rowCount, format: .integer,
         unit: "rows", validRollups: rollups
     )
+    private static let rowCountShare = MeasureDefinition(
+        id: MeasureID("percent.row-count"), label: "Row count as % of grand total",
+        aggregation: .percentOfTotal(.init(baseMeasureID: rowCount.id, denominator: .grandTotal)),
+        format: .percentage, unit: "%", validRollups: rollups, decimalScale: 4
+    )
 
     static let orderDetails = DatasetBinding(
         definition: .init(
@@ -160,6 +174,7 @@ struct DatasetBinding: Sendable {
             measures: [
                 numericMeasure("sum-line-amount", label: "Line amount", aggregation: .sum(amount), operand: .decimal, scale: 2, currency: .fixed("USD")),
                 rowCount,
+                rowCountShare,
                 numericMeasure("min-line-amount", label: "Line amount", aggregation: .min(amount), operand: .decimal, scale: 2, currency: .fixed("USD")),
                 numericMeasure("max-line-amount", label: "Line amount", aggregation: .max(amount), operand: .decimal, scale: 2, currency: .fixed("USD")),
                 numericMeasure("average-line-amount", label: "Line amount", aggregation: .average(amount), operand: .decimal, scale: 2, currency: .fixed("USD")),

@@ -453,6 +453,14 @@ paths:
                     format: integer
                     unit: distinct values
                     validRollups: [rowTotal, columnTotal, grandTotal]
+                  - id: percent.checks
+                    label: Share of checks
+                    aggregation: percentOfTotal
+                    format: percentage
+                    unit: '%'
+                    decimalScale: 4
+                    percentOfTotal: { baseMeasureId: row-count, denominator: grandTotal }
+                    validRollups: [rowTotal, columnTotal, grandTotal]
                 inputs:
                   - { id: selected-warehouse, label: Warehouse, valueType: member, required: true, memberFieldId: warehouse }
         '401': { $ref: '#/components/responses/AuthenticationRequired' }
@@ -1225,6 +1233,12 @@ components:
             - { fieldId: field.c2l0ZV9pZA, label: Site }
           measures:
             - { measureId: row-count, label: Inspections, unit: events }
+            - measureId: percent.inspections
+              label: Share of inspections
+              unit: '%'
+              format: percentage
+              decimalScale: 4
+              percentOfTotal: { baseMeasureId: row-count, denominator: grandTotal }
             - { measureId: average.bm9ybWFsaXplZF9jb3N0, label: Average normalized cost, unit: USD, normalizedCurrency: USD }
             - measureId: ratio.completion
               label: Completion rate
@@ -1614,7 +1628,7 @@ components:
         measures:
           type: array
           minItems: 1
-          description: Built-in source measures and administrator-defined weighted ratios over the same source row.
+          description: Built-in source measures, administrator-defined weighted ratios, and percent-of-total measures.
           items:
             oneOf:
               - type: object
@@ -1640,6 +1654,16 @@ components:
                   format: { type: string, enum: [percentage, rate] }
                   decimalScale: { $ref: '#/components/schemas/RatioScale' }
                   weightedRatio: { $ref: '#/components/schemas/WeightedRatioSettings' }
+              - type: object
+                additionalProperties: false
+                required: [measureId, label, unit, format, decimalScale, percentOfTotal]
+                properties:
+                  measureId: { type: string, pattern: '^percent\.[a-z0-9_-]{1,120}$' }
+                  label: { type: string, minLength: 1, maxLength: 120 }
+                  unit: { type: string, const: '%' }
+                  format: { type: string, const: percentage }
+                  decimalScale: { $ref: '#/components/schemas/RatioScale' }
+                  percentOfTotal: { $ref: '#/components/schemas/PercentOfTotalSettings' }
         inputs:
           type: array
           description: Each input uses the selected source field’s value type. The default is scalar equality.
@@ -1819,6 +1843,37 @@ components:
             currencyFieldId: { $ref: '#/components/schemas/Identifier' }
             currencyCode: { $ref: '#/components/schemas/CurrencyCode' }
             suggested: { type: boolean }
+        - type: object
+          additionalProperties: false
+          required: [id, label, aggregation, format, unit, validRollups, decimalScale, percentOfTotal]
+          properties:
+            id: { $ref: '#/components/schemas/Identifier' }
+            label: { type: string }
+            aggregation: { type: string, const: percentOfTotal }
+            format: { type: string, const: percentage }
+            unit: { type: string, const: '%' }
+            validRollups: { $ref: '#/components/schemas/MeasureRollups' }
+            sourceGrain: { type: string, description: Row grain of the base measure in a joined dataset. }
+            allowedJoinPathIds: { type: array, items: { $ref: '#/components/schemas/JoinEvidenceRevision' } }
+            decimalScale: { $ref: '#/components/schemas/RatioScale' }
+            percentOfTotal: { $ref: '#/components/schemas/PercentOfTotalSettings' }
+            currencyFieldId: { $ref: '#/components/schemas/Identifier' }
+            currencyCode: { $ref: '#/components/schemas/CurrencyCode' }
+            suggested: { type: boolean }
+    PercentOfTotalSettings:
+      type: object
+      additionalProperties: false
+      required: [baseMeasureId, denominator]
+      description: >-
+        Divide the base aggregate for the cell at (r, c) by the same base aggregate at (0, 0) for grandTotal,
+        (r, 0) for rowTotal, or (0, c) for columnTotal. Zero is the empty axis path. Both groups use the same filtered,
+        authorized source rows and must support the base measure. Round ties away from zero at the declared scale.
+        A missing or NULL aggregate or a zero denominator yields NULL.
+      properties:
+        baseMeasureId:
+          description: ID of a readable sum or row count included in the shared definition. The base's grain and currency policy apply.
+          $ref: '#/components/schemas/Identifier'
+        denominator: { type: string, enum: [grandTotal, rowTotal, columnTotal] }
     DisplayFormat:
       type: string
       enum: [text, integer, decimal, boolean, date, member, currency, percentage, rate]

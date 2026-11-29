@@ -13,7 +13,7 @@ export const measurePrefixes = {
 };
 
 export function measureLabel(measure: Measure, curated = false): string {
-  if (curated || measure.aggregation === "rowCount" || measure.aggregation === "weightedRatio") return measure.label;
+  if (curated || measure.aggregation === "rowCount" || measure.aggregation === "weightedRatio" || measure.aggregation === "percentOfTotal") return measure.label;
   const label = measure.suggested === undefined ? measure.label.toLowerCase() : measure.label;
   return `${measurePrefixes[measure.aggregation]} ${label}`;
 }

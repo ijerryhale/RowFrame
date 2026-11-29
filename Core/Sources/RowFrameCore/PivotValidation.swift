@@ -57,7 +57,21 @@ extension PivotDefinition {
 }
 
 extension DatasetDefinition {
+    public func additiveBase(for percent: PercentOfTotal) -> MeasureDefinition? {
+        guard let base = measures.first(where: { $0.id == percent.baseMeasureID }),
+              base.aggregation.kind == .sum || base.aggregation.kind == .rowCount else { return nil }
+        return base
+    }
+
     public func validateMeasure(_ measure: MeasureDefinition) throws(PivotValidationError) {
+        if case .percentOfTotal(let percent) = measure.aggregation {
+            guard let base = additiveBase(for: percent), measure.format == .percentage, measure.unit == "%",
+                  let scale = measure.decimalScale, (0...30).contains(scale),
+                  base.currency != .unresolved, measure.currency == base.currency,
+                  measure.validRollups == base.validRollups else { throw .invalidMeasureDefinition(measure.id) }
+            try validateMeasure(base)
+            return
+        }
         var operands: [ValueType] = []
         for source in measure.aggregation.fieldIDs {
             let field = try self.field(source)

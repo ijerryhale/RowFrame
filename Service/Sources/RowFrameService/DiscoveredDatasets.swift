@@ -62,6 +62,20 @@ struct WeightedRatioSettings: Content {
     }
 }
 
+struct PercentOfTotalSettings: Content {
+    let baseMeasureId: String
+    let denominator: PercentOfTotal.Denominator
+
+    init(_ percent: PercentOfTotal) {
+        baseMeasureId = percent.baseMeasureID.rawValue
+        denominator = percent.denominator
+    }
+
+    var percent: PercentOfTotal {
+        .init(baseMeasureID: MeasureID(baseMeasureId), denominator: denominator)
+    }
+}
+
 struct CuratedDatasetDraft: Content {
     struct Field: Content {
         let fieldId: String
@@ -75,6 +89,7 @@ struct CuratedDatasetDraft: Content {
         let currencyFieldId: String?
         let normalizedCurrency: String?
         let weightedRatio: WeightedRatioSettings?
+        let percentOfTotal: PercentOfTotalSettings?
         let format: String?
         let decimalScale: Int?
     }
@@ -206,11 +221,9 @@ struct DiscoveredDatasetFactory {
                 labels[id] = field.label
             }
             let byID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id.rawValue, $0) })
-            var seen: Set<String> = []
-            measures = try draft.measures.map { measure in
-                guard seen.insert(measure.measureId).inserted, label(measure.label), label(measure.unit) else {
-                    throw invalidDefinition
-                }
+            guard Set(draft.measures.map(\.measureId)).count == draft.measures.count,
+                  draft.measures.allSatisfy({ label($0.label) && label($0.unit) }) else { throw invalidDefinition }
+            let direct = try draft.measures.filter { $0.percentOfTotal == nil }.map { measure in
                 if let settings = measure.weightedRatio {
                     return try weightedMeasure(measure, ratio: settings.ratio, fields: fields, currencyColumns: currencyColumns)
                 }
@@ -227,6 +240,19 @@ struct DiscoveredDatasetFactory {
                 return MeasureDefinition(id: available.id, label: measure.label, aggregation: available.aggregation,
                                          format: currency == nil ? available.format : .currency, unit: unit,
                                          validRollups: available.validRollups, decimalScale: available.decimalScale, currency: currency)
+            }
+            let directByID = Dictionary(uniqueKeysWithValues: direct.map { ($0.id.rawValue, $0) })
+            measures = try draft.measures.map { measure in
+                if let direct = directByID[measure.measureId] { return direct }
+                guard let settings = measure.percentOfTotal, let base = directByID[settings.baseMeasureId],
+                      base.aggregation.kind == .sum || base.aggregation.kind == .rowCount,
+                      isDerivedMeasureID(measure.measureId, prefix: "percent."), measure.format == "percentage",
+                      measure.weightedRatio == nil, measure.currencyFieldId == nil, measure.normalizedCurrency == nil else {
+                    throw invalidDefinition
+                }
+                return MeasureDefinition(id: MeasureID(measure.measureId), label: measure.label,
+                                         aggregation: .percentOfTotal(settings.percent), format: .percentage, unit: measure.unit,
+                                         validRollups: base.validRollups, decimalScale: measure.decimalScale, currency: base.currency)
             }
             for input in draft.inputs {
                 let fieldID = FieldID(input.fieldId)
@@ -274,8 +300,7 @@ struct DiscoveredDatasetFactory {
         currencyColumns: [String]
     ) throws -> MeasureDefinition {
         let id = measure.measureId
-        guard id.hasPrefix("ratio."), (7...126).contains(id.utf8.count),
-              id.dropFirst(6).utf8.allSatisfy({ (48...57).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }),
+        guard isDerivedMeasureID(id, prefix: "ratio."),
               let numerator = fields[ratio.numerator], let denominator = fields[ratio.denominator],
               let format = measure.format.flatMap(DisplayFormat.init(rawValue:)), let scale = measure.decimalScale,
               measure.currencyFieldId == nil, measure.normalizedCurrency == nil else { throw invalidDefinition }
@@ -295,6 +320,14 @@ struct DiscoveredDatasetFactory {
         return MeasureDefinition(id: MeasureID(id), label: measure.label, aggregation: .weightedRatio(ratio), format: format,
                                  unit: measure.unit, validRollups: DatasetBinding.rollups, decimalScale: scale,
                                  currency: currency)
+    }
+
+    private static func isDerivedMeasureID(_ id: String, prefix: String) -> Bool {
+        guard id.hasPrefix(prefix) else { return false }
+        let suffix = id.utf8.dropFirst(prefix.utf8.count)
+        return (1...120).contains(suffix.count) && suffix.allSatisfy {
+            (48...57).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+        }
     }
 
     private static func publicationCurrency(

@@ -158,6 +158,7 @@ private struct DatasetMetadata: Content {
         let currencyCode: String?
         let requiresCurrencyPolicy: Bool?
         let weightedRatio: WeightedRatioSettings?
+        let percentOfTotal: PercentOfTotalSettings?
         let sourceGrain: String?
         let allowedJoinPathIds: [String]?
 
@@ -175,6 +176,11 @@ private struct DatasetMetadata: Content {
                 weightedRatio = WeightedRatioSettings(ratio)
             } else {
                 weightedRatio = nil
+            }
+            if case .percentOfTotal(let percent) = measure.aggregation {
+                percentOfTotal = PercentOfTotalSettings(percent)
+            } else {
+                percentOfTotal = nil
             }
             if case .scoped(let field) = measure.currency { currencyFieldId = field.rawValue } else { currencyFieldId = nil }
             if case .fixed(let code) = measure.currency { currencyCode = code } else { currencyCode = nil }

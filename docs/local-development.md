@@ -325,6 +325,32 @@ levels with direct SQL on the disposable MySQL fixture. The measure checks
 cover repeated distinct values across groups, unequal average group sizes,
 large decimals, signed rounding ties, empty scopes, and excluded ratio rows.
 
+### Percent of total
+
+In **Connection setup → Shared dataset definitions → Shared measures**, select
+a sum or row count, then choose **Add percent of total**. Give the share a label
+and choose its base measure, denominator, and quotient decimal places. The
+base must stay in the shared definition. A report can select the share on its
+own. Order details also offers **Row count as % of grand total**.
+
+| Denominator | Base aggregate used for a cell at row path `r` and column path `c` |
+| --- | --- |
+| Filtered grand total | `(0, 0)` |
+| Same row total | `(r, 0)` |
+| Same column total | `(0, c)` |
+
+Zero denotes the empty path for an axis. The same rules apply to detail,
+subtotals, and totals. Both aggregates use one snapshot scoped by dataset
+inputs, filters, joins, and row grants. The share follows the base measure's
+grain, rollup permissions, and currency policy. A missing or NULL aggregate
+or a zero denominator returns NULL. The service rounds the quotient once,
+with ties away from zero. At scale 4, an API value of `0.1234` displays as
+`12.34%`.
+
+Expand, collapse, and **Exclude zeros** change visibility. The displayed shares
+and measure-sort values come from the completed result. Refresh recomputes
+both aggregates under the current filters and grants.
+
 ### Calendar and fiscal date buckets
 
 Discovered sources offer Gregorian month, quarter, and year for MySQL

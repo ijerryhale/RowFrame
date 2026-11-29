@@ -157,13 +157,25 @@ public struct WeightedRatio: Equatable, Sendable {
     }
 }
 
+public struct PercentOfTotal: Equatable, Sendable {
+    public enum Denominator: String, Codable, Sendable { case grandTotal, rowTotal, columnTotal }
+
+    public let baseMeasureID: MeasureID
+    public let denominator: Denominator
+
+    public init(baseMeasureID: MeasureID, denominator: Denominator) {
+        self.baseMeasureID = baseMeasureID
+        self.denominator = denominator
+    }
+}
+
 public enum MeasureAggregation: Equatable, Sendable {
     public enum Kind: String, Sendable {
-        case sum, min, max, average, distinctCount, rowCount, weightedRatio
+        case sum, min, max, average, distinctCount, rowCount, weightedRatio, percentOfTotal
 
         public var isNumericAggregate: Bool {
             switch self {
-            case .sum, .min, .max, .average, .weightedRatio: true
+            case .sum, .min, .max, .average, .weightedRatio, .percentOfTotal: true
             case .distinctCount, .rowCount: false
             }
         }
@@ -176,6 +188,7 @@ public enum MeasureAggregation: Equatable, Sendable {
     case distinctCount(FieldID)
     case rowCount
     case weightedRatio(WeightedRatio)
+    case percentOfTotal(PercentOfTotal)
 
     public var kind: Kind {
         switch self {
@@ -186,13 +199,14 @@ public enum MeasureAggregation: Equatable, Sendable {
         case .distinctCount: .distinctCount
         case .rowCount: .rowCount
         case .weightedRatio: .weightedRatio
+        case .percentOfTotal: .percentOfTotal
         }
     }
 
     public var fieldID: FieldID? {
         switch self {
         case .sum(let field), .min(let field), .max(let field), .average(let field), .distinctCount(let field): field
-        case .rowCount, .weightedRatio: nil
+        case .rowCount, .weightedRatio, .percentOfTotal: nil
         }
     }
 
@@ -205,7 +219,7 @@ public enum MeasureAggregation: Equatable, Sendable {
         switch self {
         case .rowCount, .distinctCount: .integer
         case .min, .max: operand == .integer ? .integer : .decimal
-        case .sum, .average, .weightedRatio: .decimal
+        case .sum, .average, .weightedRatio, .percentOfTotal: .decimal
         }
     }
 }

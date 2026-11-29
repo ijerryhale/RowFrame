@@ -59,7 +59,8 @@ assert.equal(details.status, 200);
 const dataset = await details.json();
 assert.equal(dataset.grain, "One row per order and product");
 assert.deepEqual(dataset.fields.map(({ id }) => id), ["customer", "product-line", "line-amount", "quantity-ordered", "customer-country", "order-date"]);
-assert.deepEqual(dataset.measures.map(({ aggregation }) => aggregation), ["sum", "rowCount", "min", "max", "average", "distinctCount", "distinctCount", "sum"]);
+assert.deepEqual(dataset.measures.map(({ aggregation }) => aggregation),
+  ["sum", "rowCount", "percentOfTotal", "min", "max", "average", "distinctCount", "distinctCount", "sum"]);
 assert.equal((await analyst.request(datasetsPath + "/outside-catalog")).status, 404);
 
 for (const headers of [
@@ -94,7 +95,8 @@ const restrictedMetadata = await restricted.request(datasetPath);
 assert.equal(restrictedMetadata.status, 200);
 const restrictedDataset = await restrictedMetadata.json();
 assert.deepEqual(restrictedDataset.fields.map(({ id }) => id), ["customer"]);
-assert.deepEqual(restrictedDataset.measures.map(({ id }) => id), ["row-count", "distinct-count-customer"]);
+assert.deepEqual(restrictedDataset.measures.map(({ id }) => id), ["row-count", "percent.row-count", "distinct-count-customer"]);
+assert.deepEqual(restrictedDataset.measures[1].percentOfTotal, { baseMeasureId: "row-count", denominator: "grandTotal" });
 assert.equal((await restricted.request(datasetPath + "/fields/product-line/members")).status, 404);
 const permittedPivot = { datasetId: "order-details", rows: ["customer"], columns: [], measures: ["row-count"], filters: [], inputs: [] };
 for (const denied of [

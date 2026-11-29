@@ -72,6 +72,17 @@ test("ratio recovery needs access to both numeric components", () => {
   assert.equal(canRestoreDraft(draft, { ...available, fields: dataset.fields }), false);
 });
 
+test("percent of total recovery needs an available additive base", () => {
+  const share = { id: "percent.net", aggregation: "percentOfTotal",
+    percentOfTotal: { baseMeasureId: "total", denominator: "rowTotal" } };
+  const available = { ...dataset, measures: [share, ...dataset.measures] };
+  const draft = { ...report.draft, measures: [share.id] };
+  assert.equal(canRestoreDraft(draft, available), true);
+  assert.equal(canRestoreDraft(draft, { ...available, measures: [share] }), false);
+  assert.equal(canRestoreDraft(draft, { ...available, measures: [share, { ...dataset.measures[0], aggregation: "average" }] }), false);
+  assert.equal(canRestoreDraft(draft, { ...available, fields: dataset.fields.slice(0, 1) }), false);
+});
+
 test("typed filter and input selections survive draft recovery and exact saved-definition round trips", () => {
   const lower = { type: "decimal", value: "12345678901234567890.01" };
   const upper = { type: "decimal", value: "12345678901234567890.05" };

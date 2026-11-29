@@ -639,7 +639,7 @@ export interface components {
                 fieldId: components["schemas"]["Identifier"];
                 label: string;
             }[];
-            /** @description Built-in source measures and administrator-defined weighted ratios over the same source row. */
+            /** @description Built-in source measures, administrator-defined weighted ratios, and percent-of-total measures. */
             measures: ({
                 measureId: components["schemas"]["Identifier"];
                 label: string;
@@ -657,6 +657,15 @@ export interface components {
                 format: "percentage" | "rate";
                 decimalScale: components["schemas"]["RatioScale"];
                 weightedRatio: components["schemas"]["WeightedRatioSettings"];
+            } | {
+                measureId: string;
+                label: string;
+                /** @constant */
+                unit: "%";
+                /** @constant */
+                format: "percentage";
+                decimalScale: components["schemas"]["RatioScale"];
+                percentOfTotal: components["schemas"]["PercentOfTotalSettings"];
             })[];
             /** @description Each input uses the selected source field’s value type. The default is scalar equality. */
             inputs: {
@@ -793,6 +802,31 @@ export interface components {
             currencyFieldId?: components["schemas"]["Identifier"];
             currencyCode?: components["schemas"]["CurrencyCode"];
             suggested?: boolean;
+        } | {
+            id: components["schemas"]["Identifier"];
+            label: string;
+            /** @constant */
+            aggregation: "percentOfTotal";
+            /** @constant */
+            format: "percentage";
+            /** @constant */
+            unit: "%";
+            validRollups: components["schemas"]["MeasureRollups"];
+            /** @description Row grain of the base measure in a joined dataset. */
+            sourceGrain?: string;
+            allowedJoinPathIds?: components["schemas"]["JoinEvidenceRevision"][];
+            decimalScale: components["schemas"]["RatioScale"];
+            percentOfTotal: components["schemas"]["PercentOfTotalSettings"];
+            currencyFieldId?: components["schemas"]["Identifier"];
+            currencyCode?: components["schemas"]["CurrencyCode"];
+            suggested?: boolean;
+        };
+        /** @description Divide the base aggregate for the cell at (r, c) by the same base aggregate at (0, 0) for grandTotal, (r, 0) for rowTotal, or (0, c) for columnTotal. Zero is the empty axis path. Both groups use the same filtered, authorized source rows and must support the base measure. Round ties away from zero at the declared scale. A missing or NULL aggregate or a zero denominator yields NULL. */
+        PercentOfTotalSettings: {
+            /** @description ID of a readable sum or row count included in the shared definition. The base's grain and currency policy apply. */
+            baseMeasureId: components["schemas"]["Identifier"];
+            /** @enum {string} */
+            denominator: "grandTotal" | "rowTotal" | "columnTotal";
         };
         /** @enum {string} */
         DisplayFormat: "text" | "integer" | "decimal" | "boolean" | "date" | "member" | "currency" | "percentage" | "rate";
@@ -2441,6 +2475,23 @@ export interface operations {
                      *           "fieldId": "warehouse",
                      *           "format": "integer",
                      *           "unit": "distinct values",
+                     *           "validRollups": [
+                     *             "rowTotal",
+                     *             "columnTotal",
+                     *             "grandTotal"
+                     *           ]
+                     *         },
+                     *         {
+                     *           "id": "percent.checks",
+                     *           "label": "Share of checks",
+                     *           "aggregation": "percentOfTotal",
+                     *           "format": "percentage",
+                     *           "unit": "%",
+                     *           "decimalScale": 4,
+                     *           "percentOfTotal": {
+                     *             "baseMeasureId": "row-count",
+                     *             "denominator": "grandTotal"
+                     *           },
                      *           "validRollups": [
                      *             "rowTotal",
                      *             "columnTotal",

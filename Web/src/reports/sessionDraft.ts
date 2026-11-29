@@ -95,6 +95,13 @@ export function canRestoreDraft(draft: ReportDraft, dataset: Dataset): boolean {
     const measure = measures.get(id);
     if (!measure) return false;
     if (measure.aggregation === "rowCount") return true;
+    if (measure.aggregation === "percentOfTotal") {
+      const base = measures.get(measure.percentOfTotal.baseMeasureId);
+      if (base?.aggregation === "rowCount") return true;
+      if (base?.aggregation !== "sum") return false;
+      const type = fields.get(base.fieldId)?.valueType;
+      return type === "integer" || type === "decimal";
+    }
     if (measure.aggregation === "weightedRatio") {
       return [measure.weightedRatio.numeratorFieldId, measure.weightedRatio.denominatorFieldId].every((fieldId) => {
         const type = fields.get(fieldId)?.valueType;

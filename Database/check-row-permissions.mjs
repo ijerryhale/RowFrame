@@ -238,15 +238,26 @@ try {
   }
 
   if (policyFile) {
-    const nestedPivot = { ...broadPivot, rows: ["customer-country", "customer"], columns: ["product-line", "order-date"] };
+    const share = "percent.row-count";
+    const shareSQL = (predicate) => `ROUND(CAST(COUNT(*) AS DECIMAL(65,20)) / NULLIF((SELECT COUNT(*) FROM ${source} WHERE ${predicate}), 0), 4)`;
+    const nestedPivot = { ...broadPivot, rows: ["customer-country", "customer"], columns: ["product-line", "order-date"],
+      measures: [...broadPivot.measures, share] };
     const checkNested = async (queryId, predicate) => compareHierarchy(await result(broad, queryId), {
       rows: ["BINARY customer_country", "customer_number"], columns: ["product_line_id", "order_date"],
-      measures: ["SUM(line_amount)", "COUNT(*)"], source: `${source} WHERE ${predicate}`,
+      measures: ["SUM(line_amount)", "COUNT(*)", shareSQL(predicate)], source: `${source} WHERE ${predicate}`,
       sql: (statement) => sql(statement).map(([line]) => line),
     });
     const nestedSaved = await saveReport(broad, nestedPivot);
     const initialNested = await json(await broad.post(queries, nestedPivot), 202);
     await checkNested(initialNested.queryId, amountFilter);
+    const checkRestrictedShare = async (queryId, predicate) => compareHierarchy(await result(restricted, queryId), {
+      rows: ["customer_number"], columns: [], measures: [shareSQL(predicate)], source: `${source} WHERE ${predicate}`,
+      sql: (statement) => sql(statement).map(([line]) => line),
+    });
+    const sharedPivot = { ...restrictedPivot, measures: [share] };
+    const restrictedShare = await saveReport(restricted, sharedPivot);
+    const sharedRun = await json(await restricted.post(queries, sharedPivot), 202);
+    await checkRestrictedShare(sharedRun.queryId, assigned);
 
     replacePolicy(JSON.stringify({ fixture: { "fixture-restricted": [allowedCustomers[0], otherCustomer], "fixture-analyst": allowedCustomers } }));
     policyChanged = true;
@@ -254,6 +265,9 @@ try {
     assert.equal((await json(await restricted.get(previousQuery), 404)).code, "query_not_found");
     assert.equal((await restricted.get(cursorURL)).status, 400);
     const narrowed = `customer_number = ${allowedCustomers[0]}`;
+    assert.equal((await json(await restricted.get(`${queries}/${sharedRun.queryId}`), 404)).code, "query_not_found");
+    const narrowedShare = await json(await restricted.post(`${reports}/${restrictedShare.id}/refresh`), 202);
+    await checkRestrictedShare(narrowedShare.queryId, narrowed);
     await checkMemberPages(restricted, narrowed);
     await checkRun(restricted, restrictedPivot, narrowed);
     await refresh(restricted, restrictedReport.saved, narrowed);

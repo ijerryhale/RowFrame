@@ -23,6 +23,7 @@ const sharedLabel = "RF25 shared inspections";
 const rangeLabel = "RF29 booking ranges";
 const calendar = "source." + encode("rowframe_calendar") + "." + encode("events");
 const pagingSchema = "rowframe_catalog_pages_" + browser;
+const shareLabel = "Share of reading";
 const field = (name) => "field." + encode(name);
 const reading = "sum." + encode("reading");
 const reportName = (suffix) => "RF25 " + browser + " " + suffix;
@@ -299,6 +300,70 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
       if (cell.classList.contains("hidden-pivot-value")) return "hidden";
       return cell.title || cell.textContent;
     }, row, column, measure);
+  }
+
+  async function checkPercentOfTotalGrid() {
+    const previous = await resultTime();
+    const share = await waitFor((label) => [...(document.querySelector("[aria-label='Add measure']")?.options ?? [])]
+      .find((option) => option.textContent === label)?.value, shareLabel);
+    const inspection = field("inspection_id"), site = field("site_id"), location = field("location_id");
+    const site7 = pathKey([site, "7"]), site8 = pathKey([site, "8"]);
+    const column9 = pathKey([location, "9"]), column11 = pathKey([location, "11"]);
+    const inspectionId = "9007199254740993", zeroId = "18446744073709551040";
+    const inspectionKey = pathKey([site, "7"], [inspection, inspectionId]);
+    const zeroKey = pathKey([site, "7"], [inspection, zeroId]);
+    const toggle = `${rowPath(site7)} .pivot-toggle`;
+    const rowOrder = () => evaluate(() => [...document.querySelectorAll('.pivot-results tbody[data-row-kind="subtotal"]')]
+      .map((row) => row.dataset.rowKey));
+    const reference = (predicate) => sql(`SELECT ROUND(CAST(SUM(CASE WHEN ${predicate} THEN reading END) AS DECIMAL(65,20))
+      / NULLIF(SUM(reading), 0), 4) FROM rowframe_catalog.inspections`);
+    await click(`${chip("rows", inspection)} button[aria-label^="Remove "]`);
+    for (const id of [reading, "row-count"]) await click(`${chip("measures", id)} button[aria-label^="Remove "]`);
+    await addRow(site);
+    await addRow(inspection);
+    await addColumn(location);
+    await addMeasure(share);
+
+    sql(`INSERT INTO rowframe_catalog.inspections (inspection_id, location_id, site_id, reading, reference)
+      VALUES (${zeroId}, 11, 7, 0, 'RF40 zero')`);
+    try {
+      await run();
+      const timestamp = await resultTime(previous);
+      assert.equal(await gridValue(inspectionKey, column9, share), reference(`inspection_id = ${inspectionId}`));
+      assert.equal(await gridValue(zeroKey, column11, share), "0.0000");
+      assert.equal(await gridValue(site7, rootPath, share), reference("site_id = 7"));
+      const displayed = `${rowPath(inspectionKey)} [data-column-key="${column9}"][data-measure-id="${share}"]`;
+      assert.equal(await evaluate((selector) => document.querySelector(selector).textContent, displayed), "37.78%");
+
+      await open("Sort and totals");
+      await choose("Sort site_id", `desc:${share}`);
+      assert.deepEqual(await rowOrder(), [site8, site7]);
+      await click(toggle);
+      assert.equal(await gridValue(inspectionKey, column9, share), null);
+      assert.equal(await gridValue(site7, rootPath, share), reference("site_id = 7"));
+      await click(toggle);
+      await open("Display options");
+      await setChecked("Exclude zeros", true);
+      assert.equal(await evaluate((selector) => !!document.querySelector(selector), rowPath(zeroKey)), false);
+      assert.equal(await gridValue(inspectionKey, column9, share), reference(`inspection_id = ${inspectionId}`));
+      assert.equal(await resultTime(), timestamp);
+
+      const name = reportName("shared inspections");
+      await save(name);
+      await open("Report definition");
+      await waitFor(() => document.querySelector(".report-definition[open]").innerText.includes("Inspection identifier"));
+      await reopen(name);
+      sql(`UPDATE rowframe_catalog.inspections SET reading = 4.125 WHERE inspection_id = ${inspectionId}`);
+      await button("Refresh saved report");
+      await resultTime(timestamp);
+      assert.equal(await gridValue(inspectionKey, column9, share), reference(`inspection_id = ${inspectionId}`));
+      assert.equal(await gridValue(rootPath, rootPath, share), "1.0000");
+      assert.deepEqual(await rowOrder(), [site7, site8]);
+    } finally {
+      sql(`UPDATE rowframe_catalog.inspections SET reading = 2.125 WHERE inspection_id = ${inspectionId};
+        DELETE FROM rowframe_catalog.inspections WHERE inspection_id = ${zeroId}`);
+    }
+    console.log("RF40 verified publishing, exact percent display, sorting, collapse, Exclude Zeros, and saved refresh in", browser);
   }
 
   async function chooseByKeyboard(selector, key) {
@@ -906,12 +971,14 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await addRow("customer");
     const values = await waitFor(() => [...(document.querySelector("[aria-label='Add measure']")?.options ?? [])]
       .map(({ value }) => value).filter(Boolean));
-    assert.deepEqual(values, ["row-count", "distinct-count-customer"]);
+    assert.deepEqual(values, ["row-count", "percent.row-count", "distinct-count-customer"]);
     await addMeasure("row-count");
+    await addMeasure("percent.row-count");
     await displayIDs();
     await run();
-    await compareGrid("SELECT customer_number, COUNT(*) FROM rowframe_fixture.approved_order_details " +
-      "WHERE customer_number IN (124, 141) GROUP BY customer_number", 1, false);
+    await compareGrid(`SELECT customer_number, COUNT(*), ROUND(CAST(COUNT(*) AS DECIMAL(65,20)) /
+      (SELECT COUNT(*) FROM rowframe_fixture.approved_order_details WHERE customer_number IN (124, 141)), 4)
+      FROM rowframe_fixture.approved_order_details WHERE customer_number IN (124, 141) GROUP BY customer_number`, 2, false);
     await button("Sign out");
 
     await signIn("fixture-analyst", workspace);
@@ -1365,6 +1432,12 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await fill("Dataset label", sharedLabel);
     await open("Field labels");
     await fill("inspection_id", "Inspection identifier");
+    await open("Shared measures");
+    await button("Add percent of total");
+    await fill("Percent-of-total label", shareLabel);
+    await choose("Base measure", reading);
+    await choose("Denominator group", "columnTotal");
+    await choose("Denominator group", "grandTotal");
     await button("Publish shared definition");
     await visible("Shared definition published.");
     await select(".shared-datasets > label > select", calendar);
@@ -1391,9 +1464,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await displayIDs();
     await run();
     await compareGrid("SELECT inspection_id, SUM(reading), COUNT(*) FROM rowframe_catalog.inspections GROUP BY inspection_id", 2, false);
-    await save(reportName("shared inspections"));
-    await open("Report definition");
-    await waitFor(() => document.querySelector(".report-definition[open]").innerText.includes("Inspection identifier"));
+    await checkPercentOfTotalGrid();
     await button("Browse datasets");
     await fill("Search datasets", "");
     await keyboardOpen("booking ranges", rangeLabel);

@@ -257,6 +257,95 @@ async function checkWeightedRatios(analyst, operator) {
   console.log("Matched weighted ratios at every grouping level and checked exact rounding, refresh, and both component grants.");
 }
 
+async function checkPercentOfTotal(analyst, operator, expectedRevision) {
+  const sum = { measureId: rawMoney[0], label: "Line amount", unit: "currency", currencyFieldId: field("currency_code") };
+  const count = { measureId: "row-count", label: "Rows", unit: "rows" };
+  const percent = (name, baseMeasureId, denominator) => ({
+    measureId: `percent.${name}`, label: name, format: "percentage", unit: "%", decimalScale: 4,
+    percentOfTotal: { baseMeasureId, denominator },
+  });
+  const grand = percent("of-grand-total", sum.measureId, "grandTotal");
+  const row = percent("of-row-total", sum.measureId, "rowTotal");
+  const column = percent("of-column-total", sum.measureId, "columnTotal");
+  const countShare = percent("of-rows", count.measureId, "grandTotal");
+  const definition = { label: "Percent of totals", grain: "One row per sample", fields: [],
+    inputs: [{ fieldId: field("currency_code"), label: "Currency", required: false }],
+    measures: [grand, sum, row, column, countShare, count] };
+  const nonAdditive = { measureId: rawMoney[3], label: "Average amount", unit: "currency" };
+  for (const measures of [
+    [grand, count],
+    [percent("bad", nonAdditive.measureId, "rowTotal"), nonAdditive],
+    [percent("chain", grand.measureId, "grandTotal"), grand, sum],
+    [{ ...grand, decimalScale: 31 }, sum],
+    [{ ...grand, currencyFieldId: field("currency_code") }, sum],
+  ]) {
+    await json(await operator.put(publication, { definition: { ...definition, measures }, expectedRevision }), 422, "invalid_dataset_definition");
+  }
+  await json(await analyst.put(publication, { definition, expectedRevision }), 403);
+  const published = await json(await operator.put(publication, { definition, expectedRevision }), 200);
+  assert.deepEqual(published.definition.measures, definition.measures);
+  const metadata = await json(await analyst.get(catalogs + "/" + curated), 200);
+  for (const share of [grand, row, column, countShare]) {
+    const measure = metadata.measures.find(({ id }) => id === share.measureId);
+    assert.deepEqual(measure.percentOfTotal, share.percentOfTotal);
+    assert.equal(measure.aggregation, "percentOfTotal");
+  }
+  const rowFields = ["region", "customer_id"], columnFields = ["channel", "id"];
+  const rows = ["BINARY region", "customer_id"], columns = ["BINARY channel", "id"];
+  const measureIds = [grand.measureId, sum.measureId, row.measureId, column.measureId, countShare.measureId];
+  const input = (value) => [{ inputId: metadata.inputs[0].id, value: { type: "text", value } }];
+  const basePivot = pivot(curated, rowFields.map(field), columnFields.map(field), measureIds, [], input("USD"));
+  const quotient = (aggregate, denominator) =>
+    `ROUND(CAST(${aggregate} AS DECIMAL(65,20)) / NULLIF(MAX(${denominator}), 0), 4)`;
+  function compare(result, where) {
+    const partition = (keys) => keys.length ? `PARTITION BY ${keys.join(", ")}` : "";
+    compareHierarchy(result, {
+      rows, columns,
+      measures: [quotient("SUM(line_amount)", "grand_sum"), "SUM(line_amount)",
+        quotient("SUM(line_amount)", "row_sum"), quotient("SUM(line_amount)", "column_sum"), quotient("COUNT(*)", "grand_count")],
+      source: (r, c) => `(SELECT line_amount, region, customer_id, channel, id,
+        SUM(line_amount) OVER () AS grand_sum, COUNT(*) OVER () AS grand_count,
+        SUM(line_amount) OVER (${partition(rows.slice(0, r))}) AS row_sum,
+        SUM(line_amount) OVER (${partition(columns.slice(0, c))}) AS column_sum
+        FROM ${fixture} WHERE ${where}) scoped`,
+      sql: (statement) => sql(statement).map(([line]) => line),
+    });
+  }
+  const initial = await run(analyst, basePivot);
+  compare(initial, "BINARY currency_code = 'USD'");
+  assert.deepEqual(initial.measures[0], {
+    id: grand.measureId, label: grand.label, valueType: "decimal", format: "percentage", unit: "%", decimalScale: 4,
+  });
+  const byId = (result, id) => result.cells.find(({ column }) => result.columns[column].members[1].memberId === id).values;
+  assert.deepEqual(byId(initial, "4").map((item) => item?.value ?? null), [null, null, null, null, "0.1667"]);
+  assert.deepEqual(byId(initial, "5").map((item) => item?.value ?? null), ["0.0000", "0.00", null, null, "0.1667"]);
+
+  const filtered = { ...basePivot, filters: [{ fieldId: field("id"), operator: "lessThan",
+    value: { type: "integer", value: "10" } }] };
+  const scope = "BINARY currency_code = 'USD' AND id < 10";
+  const filteredResult = await run(analyst, filtered);
+  compare(filteredResult, scope);
+  assert.equal(byId(filteredResult, "1")[0].value, "0.0667");
+  const report = await save(analyst, "Filtered shares", filtered);
+  const refresh = `${reports}/${report.id}/refresh`;
+  sql(`UPDATE ${fixture} SET line_amount = 2.00 WHERE id = 1`);
+  try {
+    const result = await run(analyst, undefined, refresh);
+    compare(result, scope);
+    assert.equal(byId(result, "1")[0].value, "0.1250");
+  } finally {
+    sql(`UPDATE ${fixture} SET line_amount = 1.00 WHERE id = 1`);
+  }
+  const empty = await run(analyst, { ...basePivot, inputs: input("JPY") });
+  compare(empty, "BINARY currency_code = 'JPY'");
+  assert.deepEqual(empty.totals[0].values, Array(measureIds.length).fill(null));
+  const noAxes = await run(analyst, { ...basePivot, rows: [], columns: [], measures: [row.measureId, countShare.measureId] });
+  assert.deepEqual(noAxes.cells[0].values.map(({ value }) => value), ["1.0000", "1.0000"]);
+  const mixed = await query(analyst, { ...basePivot, inputs: [], measures: [grand.measureId] });
+  assert.equal(mixed.error?.code, "currency_scope_required");
+  console.log("Matched grand, row, and column shares to SQL at every grouping level and after a filtered saved-report refresh.");
+}
+
 try {
   const analyst = await session("fixture-analyst", workspace);
   const operator = await session("fixture-test-admin", workspace);
@@ -387,7 +476,7 @@ try {
     inputs: [{ fieldId: field("currency_code"), label: "Original currency", required: true }],
     measures: rawMoney.map((id) => ({ measureId: id, label: id.split(".")[0], unit: "currency", currencyFieldId: field("currency_code") })),
   };
-  await json(await operator.put(publication, { expectedRevision: record.revision, definition: withInput }), 200);
+  const inputRecord = await json(await operator.put(publication, { expectedRevision: record.revision, definition: withInput }), 200);
   const metadata = await json(await analyst.get(catalogs + "/" + curated), 200);
   const inputPivot = pivot(curated, [], [], rawMoney, [], [{ inputId: metadata.inputs[0].id, value: { type: "text", value: "JPY" } }]);
   const empty = await run(analyst, inputPivot);
@@ -397,6 +486,7 @@ try {
   await checkAverageTies(analyst);
   console.log("Matched exact aggregates at all grouping levels, including full-width sums, signed average ties, sparse cells, and currency scope.");
   await checkWeightedRatios(analyst, operator);
+  await checkPercentOfTotal(analyst, operator, inputRecord.revision);
 } finally {
   if (savedIds.length) sql(`DELETE FROM rowframe_reports.saved_reports WHERE id IN (${savedIds.map((id) => `'${id}'`).join(", ")})`);
   rmSync(profileFile, { force: true });

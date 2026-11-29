@@ -321,10 +321,17 @@ struct MySQLPivotPlan: Sendable {
         }
     }
 
+    private struct GroupKey: Hashable {
+        let row: String
+        let column: String
+    }
+
     private struct Group {
         let row: Path
         let column: Path
         let values: [PivotResult.Value?]
+
+        var key: GroupKey { .init(row: row.key, column: column.key) }
     }
 
     private struct CurrencyScope {
@@ -380,6 +387,9 @@ struct MySQLPivotPlan: Sendable {
     private let columns: [MySQLPivotSQL.Dimension]
     private let metrics: [PivotResult.Measure]
     private let measureDefinitions: [MeasureDefinition]
+    private let measureColumns: [Int]
+    private let aggregateDefinitions: [MeasureDefinition]
+    private let aggregateTypes: [PivotResult.Measure.Kind]
     private let currencyScope: CurrencyScope
     private let joined: MySQLJoinedSource
 
@@ -413,6 +423,28 @@ struct MySQLPivotPlan: Sendable {
             return measure
         }
         measureDefinitions = measures
+        var aggregateList: [MeasureDefinition] = []
+        var aggregateColumns: [MeasureID: Int] = [:]
+        measureColumns = try measures.map { measure in
+            let aggregate: MeasureDefinition
+            if case .percentOfTotal(let percent) = measure.aggregation {
+                guard let base = catalog.additiveBase(for: percent) else { throw MySQLReadFailure.invalidPlan }
+                aggregate = base
+            } else {
+                aggregate = measure
+            }
+            if let column = aggregateColumns[aggregate.id] { return column }
+            let column = aggregateList.count
+            aggregateList.append(aggregate)
+            aggregateColumns[aggregate.id] = column
+            return column
+        }
+        aggregateDefinitions = aggregateList
+        func valueType(_ measure: MeasureDefinition) -> PivotResult.Measure.Kind {
+            let operand = measure.aggregation.fieldID.flatMap { fields[$0]?.valueType }
+            return measure.aggregation.resultType(operand: operand) == .integer ? .integer : .decimal
+        }
+        aggregateTypes = aggregateList.map(valueType)
         var seenCurrencies: Set<FieldID> = []
         let currencyFields = try measures.compactMap { measure -> FieldID? in
             switch measure.currency {
@@ -431,7 +463,7 @@ struct MySQLPivotPlan: Sendable {
         // Leave room for MySQL's internal decimal digits, sign, and point across UNION branches.
         let decimalTextType = "CHAR(90) CHARACTER SET ascii"
         var needsSortedGrouping = false
-        let expressions: [[String]] = try measures.map { measure in
+        let expressions: [[String]] = try aggregateList.map { measure in
             let kind = measure.aggregation.kind
             let operands = try measure.aggregation.fieldIDs.map { field in
                 guard let binding = fields[field] else { throw MySQLReadFailure.invalidPlan }
@@ -460,14 +492,14 @@ struct MySQLPivotPlan: Sendable {
                     let eligible = operands.map { "\($0) IS NOT NULL" }.joined(separator: " AND ")
                     return operands.map { "CAST(SUM(CASE WHEN \(eligible) THEN \($0) END) AS \(decimalTextType))" }
                 }
+            case .percentOfTotal:
+                throw MySQLReadFailure.invalidPlan
             }
         }
         metrics = measures.map { measure in
-            let operand = measure.aggregation.fieldID.flatMap { fields[$0]?.valueType }
-            let kind: PivotResult.Measure.Kind = measure.aggregation.resultType(operand: operand) == .integer ? .integer : .decimal
             let code: String?
             if measure.format == .currency, case .fixed(let fixed) = measure.currency { code = fixed } else { code = nil }
-            return .init(id: measure.id.rawValue, label: measure.label, valueType: kind, format: measure.format.rawValue,
+            return .init(id: measure.id.rawValue, label: measure.label, valueType: valueType(measure), format: measure.format.rawValue,
                          unit: measure.unit, decimalScale: measure.decimalScale, currencyCode: code)
         }
 
@@ -484,7 +516,7 @@ struct MySQLPivotPlan: Sendable {
             let (rowLevel, columnLevel) = level
             let required = MeasureRollup.required(rowLevel: rowLevel, columnLevel: columnLevel,
                                                   rowDepth: rowCount, columnDepth: columnCount)
-            let allowed = measures.map { $0.validRollups.isSuperset(of: required) }
+            let allowed = aggregateList.map { $0.validRollups.isSuperset(of: required) }
             let included = Array(grouped.prefix(rowLevel)) + grouped.dropFirst(rowCount).prefix(columnLevel)
             let groupColumns = included.map(\.idColumn)
             let dimensions = grouped.map { dimension in
@@ -539,17 +571,18 @@ struct MySQLPivotPlan: Sendable {
             }
             let rowPath: Path = rowLevel == 0 ? .root : try Path(members: rows.prefix(rowLevel).map { try $0.member(in: row) }, encoder: encoder)
             let columnPath: Path = columnLevel == 0 ? .root : try Path(members: columns.prefix(columnLevel).map { try $0.member(in: row) }, encoder: encoder)
-            let values: [PivotResult.Value?] = try metrics.enumerated().map { index, metric in
+            let values: [PivotResult.Value?] = try aggregateDefinitions.enumerated().map { index, measure in
                 let name = "metric_\(index)_0"
                 guard let field = row.column(name) else { throw MySQLReadFailure.invalidPlan }
                 guard field.buffer != nil else { return nil }
-                if case .weightedRatio(let ratio) = measureDefinitions[index].aggregation {
+                if case .weightedRatio(let ratio) = measure.aggregation {
                     guard let numerator = field.string, let denominator = row.column("metric_\(index)_1")?.string,
-                          let scale = metric.decimalScale else { throw MySQLReadFailure.invalidPlan }
-                    return try ExactWeightedRatio.divide(numerator, by: denominator, scale: scale, ratio: ratio)
+                          let scale = measure.decimalScale else { throw MySQLReadFailure.invalidPlan }
+                    return try ExactRatio.divide(numerator, by: denominator, scale: scale,
+                                                 rounding: ratio.rounding, zeroDenominator: ratio.zeroDenominator)
                         .map { .init(type: .decimal, value: $0) }
                 }
-                switch (metric.valueType, measureDefinitions[index].aggregation.kind) {
+                switch (aggregateTypes[index], measure.aggregation.kind) {
                 case (.integer, _):
                     return try .init(type: .integer, value: row.exactInteger(name))
                 case (.decimal, .sum):
@@ -559,7 +592,7 @@ struct MySQLPivotPlan: Sendable {
                     guard let text = field.string else { throw MySQLReadFailure.invalidPlan }
                     let point = text.firstIndex(of: ".")
                     let scale = point.map { text.distance(from: text.index(after: $0), to: text.endIndex) } ?? 0
-                    let padding = max(0, (metric.decimalScale ?? 4) - scale)
+                    let padding = max(0, (measure.decimalScale ?? 4) - scale)
                     let separator = point == nil && padding > 0 ? "." : ""
                     return .init(type: .decimal, value: text + separator + String(repeating: "0", count: padding))
                 case (.decimal, _):
@@ -576,25 +609,53 @@ struct MySQLPivotPlan: Sendable {
               rowPaths.all.count * columnPaths.all.count * metrics.count <= MySQLPivotSQL.maxLogicalCells else {
             throw MySQLReadFailure.resultTooLarge
         }
+        let hasPercentOfTotal = measureDefinitions.contains { $0.aggregation.kind == .percentOfTotal }
+        var aggregatesByGroup: [GroupKey: [PivotResult.Value?]] = [:]
+        if hasPercentOfTotal {
+            for group in details + rollups {
+                guard aggregatesByGroup.updateValue(group.values, forKey: group.key) == nil else {
+                    throw MySQLReadFailure.invalidPlan
+                }
+            }
+        }
+        func displayedValues(_ group: Group) throws -> [PivotResult.Value?] {
+            guard hasPercentOfTotal else { return group.values }
+            return try measureDefinitions.enumerated().map { index, measure in
+                let column = measureColumns[index]
+                let numerator = group.values[column]
+                guard case .percentOfTotal(let percent) = measure.aggregation else { return numerator }
+                let denominatorKey: GroupKey
+                switch percent.denominator {
+                case .grandTotal: denominatorKey = .init(row: Path.root.key, column: Path.root.key)
+                case .rowTotal: denominatorKey = .init(row: group.row.key, column: Path.root.key)
+                case .columnTotal: denominatorKey = .init(row: Path.root.key, column: group.column.key)
+                }
+                guard let numerator, let denominator = aggregatesByGroup[denominatorKey]?[column] else { return nil }
+                guard let scale = measure.decimalScale else { throw MySQLReadFailure.invalidPlan }
+                return try ExactRatio.divide(numerator.value, by: denominator.value, scale: scale)
+                    .map { .init(type: .decimal, value: $0) }
+            }
+        }
         let positioned = try details.map { cell in
             guard let row = rowPaths.indices[cell.row.key], let column = columnPaths.indices[cell.column.key] else {
                 throw MySQLReadFailure.invalidPlan
             }
-            return PivotResult.Cell(row: row, column: column, values: cell.values)
+            return PivotResult.Cell(row: row, column: column, values: try displayedValues(cell))
         }.sorted { ($0.row, $0.column) < ($1.row, $1.column) }
         var totals: [PivotResult.Total] = []
         var subtotals: [PivotResult.Hierarchy.Subtotal] = []
         for group in rollups {
+            let values = try displayedValues(group)
             let rowLevel = group.row.level
             let columnLevel = group.column.level
             if (rowLevel == 0 || rowLevel == rows.count) && (columnLevel == 0 || columnLevel == columns.count) {
                 let row: Int? = rowLevel == 0 ? nil : rowPaths.indices[group.row.key]
                 let column: Int? = columnLevel == 0 ? nil : columnPaths.indices[group.column.key]
                 guard rowLevel == 0 || row != nil, columnLevel == 0 || column != nil else { throw MySQLReadFailure.invalidPlan }
-                totals.append(.init(rowLevel: rowLevel, columnLevel: columnLevel, row: row, column: column, values: group.values))
+                totals.append(.init(rowLevel: rowLevel, columnLevel: columnLevel, row: row, column: column, values: values))
             } else {
                 subtotals.append(.init(rowKey: group.row.key, columnKey: group.column.key,
-                                       rowLevel: rowLevel, columnLevel: columnLevel, values: group.values))
+                                       rowLevel: rowLevel, columnLevel: columnLevel, values: values))
             }
         }
         func order(_ total: PivotResult.Total) -> (Int, Int, Int, Int) {
