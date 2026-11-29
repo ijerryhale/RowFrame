@@ -84,7 +84,7 @@ function compareGroups(result, table, rowColumn, columnColumn, expressions, wher
   const expected = [[rowColumn, columnColumn], [rowColumn, null], [null, columnColumn], [null, null]]
     .flatMap(([row, column]) => {
       const group = [row, column].filter(Boolean).join(", ");
-      return sql(`SELECT ${row ?? "NULL"}, ${column ?? "NULL"}, ${expressions.join(", ")}
+      return sql(`SELECT ${group ? "SQL_BIG_RESULT " : ""}${row ?? "NULL"}, ${column ?? "NULL"}, ${expressions.join(", ")}
         FROM ${table} WHERE ${where} ${group ? "GROUP BY " + group : ""}`);
     });
   // The discovered text dimensions use encoded IDs. Fixtures using the order view have numeric member IDs.
@@ -104,10 +104,25 @@ const lineSQL = ["SUM(line_amount)", "COUNT(*)", "MIN(line_amount)", "MAX(line_a
 const moneyKinds = ["sum", "min", "max", "average"];
 const rawMoney = moneyKinds.map((kind) => measure(kind, "line_amount"));
 const readings = [...rawMoney, "row-count", measure("distinctCount", "customer_id"), measure("min", "units"), measure("max", "units"),
-  measure("average", "units"), measure("average", "wide_value")];
+  measure("average", "units"), measure("sum", "wide_value"), measure("average", "wide_value"),
+  measure("sum", "wide_fraction"), measure("average", "wide_fraction")];
 const readingSQL = ["SUM(line_amount)", "MIN(line_amount)", "MAX(line_amount)", "AVG(line_amount)",
-  "COUNT(*)", "COUNT(DISTINCT customer_id)", "MIN(units)", "MAX(units)", "AVG(units)", "AVG(wide_value)"];
+  "COUNT(*)", "COUNT(DISTINCT customer_id)", "MIN(units)", "MAX(units)", "AVG(units)", "SUM(wide_value)", "AVG(wide_value)",
+  "SUM(wide_fraction)", "AVG(wide_fraction)"];
 const fixture = "rowframe_metrics.samples";
+
+async function checkAverageTies(analyst) {
+  const dataset = `source.${encode("rowframe_metrics")}.${encode("average_ties")}`;
+  const definition = pivot(dataset, [field("polarity")], [], [measure("average", "reading"), "row-count"]);
+  const result = await run(analyst, definition);
+  compareHierarchy(result, {
+    rows: ["BINARY polarity"], columns: [], measures: ["AVG(reading)", "COUNT(*)"],
+    source: "rowframe_metrics.average_ties", sql: (statement) => sql(statement).map(([line]) => line),
+  });
+  assert.deepEqual(result.cells.map(({ row, values }) => [result.rows[row].members[0].label, ...values.map(({ value }) => value)]),
+    [["Negative", "-0.000313", "33"], ["Positive", "0.000313", "33"]]);
+  assert.deepEqual(result.totals[0].values, [{ type: "decimal", value: "0.000000" }, { type: "integer", value: "66" }]);
+}
 
 async function checkHierarchyBudgets(analyst) {
   const source = `source.${encode("rowframe_metrics")}.${encode("hierarchy_budget")}`;
@@ -206,6 +221,13 @@ async function checkWeightedRatios(analyst, operator) {
   const wide = await run(analyst, pivot(curated, [], [], [precision.measureId], byID("1")));
   assert.equal(wide.measures[0].format, "rate");
   assert.equal(wide.cells[0].values[0].value, "36028797018963968.5625" + "0".repeat(26));
+  const wideTotals = await run(analyst, pivot(curated, report.rows, report.columns, [precision.measureId], [
+    { fieldId: field("id"), operator: "greaterThanOrEqual", value: { type: "integer", value: "8" } },
+  ]));
+  const wideRatio = "-" + "9".repeat(35) + "." + "78".repeat(15);
+  for (const { values } of [...wideTotals.cells, ...wideTotals.totals]) {
+    assert.deepEqual(values, [{ type: "decimal", value: wideRatio }]);
+  }
   const nearHalf = await run(analyst, pivot(curated, [], [], [rounded.measureId], byID("2")));
   assert.equal(nearHalf.cells[0].values[0].value, "0");
   const empty = await run(analyst, pivot(curated, [], [], [conversion.measureId, "row-count"], byID("999")));
@@ -264,11 +286,33 @@ try {
   const usdResult = await run(analyst, usd);
   assert.deepEqual(usdResult.measures.slice(0, 4).map(({ unit, currencyCode }) => [unit, currencyCode]),
     Array.from({ length: 4 }, () => ["USD", "USD"]));
-  assert.equal(usdResult.measures.at(-1).decimalScale, 4);
+  assert.equal(usdResult.measures.at(-3).decimalScale, 4);
+  assert.equal(usdResult.measures.at(-1).decimalScale, 6);
   assert.equal(usdResult.measures[7].valueType, "integer");
   compareGroups(usdResult, fixture, "region", "channel", readingSQL, "BINARY currency_code = 'USD'");
-  assert.equal(usdResult.totals.at(-1).values[6].value, "-9223372036854775808");
-  assert.equal(usdResult.totals.at(-1).values.at(-1).value, "9".repeat(65) + ".0000");
+  const grandValues = usdResult.totals.at(-1).values;
+  assert.equal(grandValues[6].value, "-9223372036854775808");
+  assert.deepEqual(grandValues.slice(-4).map(({ value }) => value), [
+    "1" + "9".repeat(64) + "8", "9".repeat(65) + ".0000",
+    "-1" + "9".repeat(63) + ".56", "-" + "9".repeat(63) + ".780000",
+  ]);
+
+  const nestedUSD = await run(analyst, { ...usd, rows: [...usd.rows, field("customer_id")], columns: [...usd.columns, field("id")] });
+  compareHierarchy(nestedUSD, {
+    rows: ["BINARY region", "customer_id"], columns: ["BINARY channel", "id"], measures: readingSQL,
+    source: `${fixture} WHERE BINARY currency_code = 'USD'`, sql: (statement) => sql(statement).map(([line]) => line),
+  });
+  const northRow = nestedUSD.rows.findIndex(({ members }) => members[0].label === "North");
+  const southColumn = nestedUSD.columns.findIndex(({ members }) => members[1].memberId === "4");
+  assert.ok(northRow >= 0 && southColumn >= 0);
+  assert.ok(!nestedUSD.cells.some(({ row, column }) => row === northRow && column === southColumn));
+  const detail = (region, channel) => usdResult.cells.find(({ row, column }) =>
+    usdResult.rows[row].members[0].label === region && usdResult.columns[column].members[0].label === channel);
+  assert.deepEqual(detail("South", "Direct").values.slice(0, 5), [null, null, null, null, { type: "integer", value: "1" }]);
+  assert.deepEqual(detail("South", "Partner").values.slice(0, 6), [
+    ...["0.00", "0.00", "0.00", "0.000000"].map((value) => ({ type: "decimal", value })),
+    { type: "integer", value: "1" }, { type: "integer", value: "0" },
+  ]);
 
   for (const id of rawMoney) {
     const mixed = await query(analyst, pivot(source, [field("region")], [field("currency_code")], [id], [{
@@ -289,6 +333,8 @@ try {
   const trimmed = await run(analyst, pivot(source, [field("region")], [field("channel")], readings, [currency("JPY")]));
   assert.deepEqual(trimmed.cells, []);
   compareGroups(trimmed, fixture, "region", "channel", readingSQL, "currency_code = 'JPY'");
+  assert.deepEqual(trimmed.totals[0].values.slice(0, 6), [null, null, null, null,
+    { type: "integer", value: "0" }, { type: "integer", value: "0" }]);
   assert.equal(trimmed.measures[0].currencyCode, undefined);
 
   const limited = `source.${encode("rowframe_metrics")}.${encode("column_scope")}`;
@@ -348,7 +394,8 @@ try {
   assert.deepEqual(empty.cells[0].values, [null, null, null, null]);
   assert.equal(empty.measures[0].currencyCode, undefined);
 
-  console.log("Matched all measure grouping levels to MySQL and verified currency scope, normalization, and saved-report refresh.");
+  await checkAverageTies(analyst);
+  console.log("Matched exact aggregates at all grouping levels, including full-width sums, signed average ties, sparse cells, and currency scope.");
   await checkWeightedRatios(analyst, operator);
 } finally {
   if (savedIds.length) sql(`DELETE FROM rowframe_reports.saved_reports WHERE id IN (${savedIds.map((id) => `'${id}'`).join(", ")})`);

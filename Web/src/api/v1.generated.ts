@@ -1006,7 +1006,7 @@ export interface components {
             column?: number;
             values: components["schemas"]["PivotValues"];
         };
-        /** @description One value per measure in measures order, matching its valueType or null for a null aggregate or an unsupported rollup. */
+        /** @description One value per measure in measures order. Numeric values, including zero, carry their exact strings and valueType. A null in a returned group is a null aggregate when the measure supports the grouping, or an unsupported rollup otherwise. Use hierarchy.measureRollups for a nested pivot or the dataset measure's validRollups for a flat pivot. */
         PivotValues: (components["schemas"]["DecimalValue"] | components["schemas"]["IntegerValue"] | null)[];
         /** @description Opaque stable key for the ordered field and member IDs in the path. Labels and detail indexes can change without changing the key. */
         AxisPathKey: string;
@@ -1041,9 +1041,9 @@ export interface components {
             columns: components["schemas"]["AxisTuple"][];
             /** @description Measures in definition order. */
             measures: components["schemas"]["ResultMeasure"][];
-            /** @description At most one entry per row and column pair. An absent pair represents a missing intersection. */
+            /** @description At most one entry per row and column pair. An absent pair represents a missing intersection. With no axes, the sole cell at (0, 0) carries the grand total, including over an empty scope. */
             cells: components["schemas"]["PivotCell"][];
-            /** @description Additional groups for full row and column paths and the grand total. A grouping already represented by a detail cell is omitted from this array. With two axes, (0, 0) is the grand total. */
+            /** @description Additional groups for full row and column paths and the grand total. A grouping already represented by a detail cell is omitted from this array. With any axis fields, level (0, 0) is the grand total, even when the filtered scope has no detail groups. */
             totals?: components["schemas"]["PivotTotal"][];
             hierarchy?: components["schemas"]["PivotHierarchy"];
         };

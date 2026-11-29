@@ -261,24 +261,56 @@ report-store migration.
 
 ### Measure values and totals
 
-Each detail cell, axis total, and grand total aggregates its own authorized
-source rows after inputs and filters. Sum, Minimum, Maximum, and Average
-skip NULL operands and return NULL when no operand remains. Distinct count
-counts unique non-NULL values, using member IDs for member fields. Row
-count includes every row. Both counts return zero on empty input.
+Every detail cell, subtotal, axis total, and grand total aggregates source
+rows at the dataset's declared grain after permissions, joins, inputs, and
+filters. Verified joins preserve the base grain. For example, Order details
+counts order lines, and Orders counts orders. The service recomputes each
+group from its own source rows, so an average uses that group's non-NULL
+count and a distinct count counts repeated values once across the group.
 
-Minimum and Maximum keep the operand's numeric type. Sum and Average use
-exact decimals. Sum and decimal extrema keep the source scale. Average
-uses the source scale plus four decimal places, capped at 30. The API
-returns numbers as exact strings and the grid applies the measure's display
-format and scale.
+| Measure | Eligible rows and calculation | Exact result and rounding | All operands NULL in an existing group | Empty scope, for the grand total |
+| --- | --- | --- | --- | --- |
+| Sum | Add non-NULL operands. | Decimal at the operand scale, including scale 0 for integer operands. | `null` | `null` |
+| Row count | Count every source row. | Integer. | Number of rows in the group | `0` |
+| Minimum | Take the smallest non-NULL operand. | Integer or decimal at the operand scale. | `null` | `null` |
+| Maximum | Take the largest non-NULL operand. | Integer or decimal at the operand scale. | `null` | `null` |
+| Average | Divide the sum of non-NULL operands by their count. | Decimal at the operand scale plus four, capped at 30. MySQL rounds to that scale with ties away from zero. | `null` | `null` |
+| Distinct count | Count different non-NULL values. Use member IDs for member values and compare text bytewise after conversion to UTF-8. | Integer. | `0` | `0` |
+| Weighted ratio | Sum both operands over rows where both are non-NULL, then divide the numerator sum by the denominator sum. | Decimal rounded once to the configured scale from 0 to 30, with ties away from zero. | `null` | `null` |
 
-Discovered money columns can use a readable currency column found by name.
-Shared dataset definitions can specify that column or approve a column
-whose values are already normalized to a declared currency. With a currency
-column, every row in the filtered scope must carry the same valid currency
-code before any monetary detail or total can be returned. Empty input
-keeps its usual aggregate results. Order details displays line amounts in USD.
+A weighted ratio also yields `null` when the eligible denominator sums to
+zero. A zero numerator with a nonzero denominator yields a numeric zero.
+The API carries integers and decimals as exact strings, including trailing
+fractional zeros. The grid formats those strings for display and copies their
+exact values. Percentage rendering shifts the decimal point two places.
+For wide decimal sums, averages, and ratio components, the planner requests
+sorted grouping to avoid clipping in MySQL's temporary decimal accumulators.
+[MySQL SELECT grouping options](https://dev.mysql.com/doc/refman/8.4/en/select.html)
+
+Each measure declares `validRollups`. The supplied measures support row
+totals, column totals, and grand totals. A row total or partial row total
+reduces the column axis. A column total or partial column total reduces the
+row axis. A subtotal that reduces both axes requires both permissions. The
+grand total of a grouped pivot requires its own permission. A pivot with no
+axes returns its single aggregate as a detail cell at `(0, 0)`.
+
+| Intersection | API result | Grid | Clipboard |
+| --- | --- | --- | --- |
+| Missing group | No entry for that pair of paths. | `—` | Empty field |
+| Numeric zero | Typed value with an exact string such as `"0"` or `"0.00"`. | Formatted number | Exact number string |
+| NULL aggregate | `null` for a supported measure in a returned group. | `NULL` | `NULL` |
+| Unsupported rollup | `null` for a measure whose rollup permissions exclude that group. Check `hierarchy.measureRollups` on a nested result or `validRollups` in the dataset catalog. | `N/A` | `N/A` |
+
+An empty grouped pivot returns no detail cells and still includes a grand
+total in the API. The grid shows **No matching data** for that layout. An
+axis-free pivot displays the empty-scope aggregates in its single cell.
+
+Monetary operands use exact decimals. Order details declares USD. A shared
+measure can name a fixed currency when its source values are already normalized,
+or use a readable currency column. A scoped currency column must contain the
+same valid three-letter uppercase code on every row in the filtered scope.
+Mixed, missing, or malformed codes fail the pivot. An empty scope keeps its
+usual aggregate results and carries no resolved scoped currency code.
 
 To publish a reusable weighted ratio, open **Shared measures** in the
 shared dataset definition and choose **Add weighted ratio**. Select an
@@ -288,12 +320,10 @@ dataset's row grain. Money fields must pass the same currency check as
 other measures and share a currency field when both contain money.
 Use a named rate when only one component contains money.
 
-At each detail or total, RowFrame sums the numerator and denominator over
-the same rows where both values are present, then divides the two sums.
-A zero denominator or no eligible rows produces NULL. The quotient is
-rounded once to the configured 0–30 fractional digits, with ties away from
-zero. The API returns the quotient as an exact decimal string. The grid
-shifts the decimal point two places to display percentages.
+Run `bash Database/check-workspace-workflow.sh` to compare all grouping
+levels with direct SQL on the disposable MySQL fixture. The measure checks
+cover repeated distinct values across groups, unequal average group sizes,
+large decimals, signed rounding ties, empty scopes, and excluded ratio rows.
 
 ### Calendar and fiscal date buckets
 

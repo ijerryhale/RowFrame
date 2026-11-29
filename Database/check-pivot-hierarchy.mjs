@@ -39,12 +39,15 @@ export function compareHierarchy(result, { rows, columns, measures, source, sql 
       const colAliases = columns.slice(0, columnLevel).map((_, index) => `c${index}`);
       const measureAliases = measures.map((_, index) => `m${index}`);
       const group = [...rowAliases, ...colAliases];
-      const expressions = [...rows.slice(0, rowLevel), ...columns.slice(0, columnLevel), ...measures];
+      // Serialize aggregates before their derived columns can narrow decimal precision.
+      const exactMeasures = measures.map((measure) => `CAST(${measure} AS CHAR(90) CHARACTER SET ascii)`);
+      const expressions = [...rows.slice(0, rowLevel), ...columns.slice(0, columnLevel), ...exactMeasures];
       const projection = [...group, ...measureAliases].map((alias, index) => `${expressions[index]} AS ${alias}`).join(", ");
+      const selectGroups = group.length ? "SELECT SQL_BIG_RESULT" : "SELECT";
       const groupBy = group.length ? " GROUP BY " + group.join(", ") : "";
       const json = (aliases) => "JSON_ARRAY(" + aliases.map((alias) => `CAST(${alias} AS CHAR)`).join(", ") + ")";
-      const select = `SELECT JSON_ARRAY(${rowLevel}, ${columnLevel}, ${json(rowAliases)}, ${json(colAliases)}, ${json(measureAliases)})`;
-      expected.push(...sql(`${select} FROM (SELECT ${projection} FROM ${source}${groupBy}) reference`).map((line) =>
+      const select = `SELECT JSON_ARRAY(${rowLevel}, ${columnLevel}, ${json(rowAliases)}, ${json(colAliases)}, JSON_ARRAY(${measureAliases.join(", ")}))`;
+      expected.push(...sql(`${select} FROM (${selectGroups} ${projection} FROM ${source}${groupBy}) reference`).map((line) =>
         JSON.stringify(JSON.parse(line))));
     }
   }

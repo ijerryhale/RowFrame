@@ -9,7 +9,8 @@ CREATE TABLE rowframe_metrics.samples (
     currency_code VARCHAR(3),
     line_amount DECIMAL(28, 2),
     normalized_amount DECIMAL(28, 2),
-    wide_value DECIMAL(65, 0)
+    wide_value DECIMAL(65, 0),
+    wide_fraction DECIMAL(65, 2)
 ) ENGINE = InnoDB;
 
 -- The normalized fixture operand is declared USD, independently of the original currency.
@@ -28,7 +29,24 @@ VALUES
     (10, 'North', 'Partner', 9007199254740994, -9223372036854775808, 'USD',
          123456789012345678901.25, 123456789012345678901.25);
 
-UPDATE rowframe_metrics.samples SET wide_value = REPEAT('9', 65) WHERE id = 10;
+UPDATE rowframe_metrics.samples
+SET wide_value = REPEAT('9', 65), wide_fraction = CONCAT('-', REPEAT('9', 63), '.78')
+WHERE id IN (1, 10);
+
+CREATE TABLE rowframe_metrics.average_ties (
+    polarity VARCHAR(8) NOT NULL,
+    sample_id INT NOT NULL,
+    reading DECIMAL(3, 2),
+    PRIMARY KEY (polarity, sample_id)
+) ENGINE = InnoDB;
+
+INSERT INTO rowframe_metrics.average_ties
+WITH RECURSIVE samples (n) AS (
+    SELECT 1 UNION ALL SELECT n + 1 FROM samples WHERE n < 33
+)
+SELECT 'Positive', n, CASE n WHEN 1 THEN 0.01 WHEN 33 THEN NULL ELSE 0 END FROM samples
+UNION ALL
+SELECT 'Negative', n, CASE n WHEN 1 THEN -0.01 WHEN 33 THEN NULL ELSE 0 END FROM samples;
 
 CREATE TABLE rowframe_metrics.column_scope (
     id INT PRIMARY KEY,
@@ -39,6 +57,7 @@ CREATE TABLE rowframe_metrics.column_scope (
 INSERT INTO rowframe_metrics.column_scope VALUES (1, 1.00, 'USD'), (2, 2.00, 'EUR');
 
 GRANT SELECT ON rowframe_metrics.samples TO 'rowframe_query'@'127.0.0.1';
+GRANT SELECT ON rowframe_metrics.average_ties TO 'rowframe_query'@'127.0.0.1';
 GRANT SELECT (id, amount) ON rowframe_metrics.column_scope TO 'rowframe_query'@'127.0.0.1';
 
 CREATE TABLE rowframe_metrics.ratio_samples (
@@ -61,6 +80,10 @@ INSERT INTO rowframe_metrics.ratio_samples VALUES
     (7, 'South', 'Partner',    1,   6, NULL, NULL),
     (8, 'West',  'Direct',    -1,  32, NULL, NULL),
     (9, 'East',  'Direct',     1,  32, NULL, NULL);
+
+UPDATE rowframe_metrics.ratio_samples
+SET precision_top = CONCAT('-', REPEAT('9', 35), '.', REPEAT('78', 15)), precision_bottom = 1
+WHERE id IN (8, 9);
 
 GRANT SELECT ON rowframe_metrics.ratio_samples TO 'rowframe_query'@'127.0.0.1';
 

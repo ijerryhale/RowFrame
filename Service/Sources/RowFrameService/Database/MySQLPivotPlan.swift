@@ -428,19 +428,27 @@ struct MySQLPivotPlan: Sendable {
             guard let binding = fields[field] else { throw MySQLReadFailure.invalidPlan }
             readColumns.insert(binding.valueColumn)
         }
+        // Leave room for MySQL's internal decimal digits, sign, and point across UNION branches.
+        let decimalTextType = "CHAR(90) CHARACTER SET ascii"
+        var needsSortedGrouping = false
         let expressions: [[String]] = try measures.map { measure in
+            let kind = measure.aggregation.kind
             let operands = try measure.aggregation.fieldIDs.map { field in
                 guard let binding = fields[field] else { throw MySQLReadFailure.invalidPlan }
                 readColumns.insert(binding.valueColumn)
+                // A temporary DECIMAL accumulator has 65 digits. A row count can add up to 20.
+                if case .decimal(_, let precision, _) = binding, precision > 65 - 20,
+                   kind == .sum || kind == .average || kind == .weightedRatio {
+                    needsSortedGrouping = true
+                }
                 return MySQLPivotSQL.comparisonColumn(binding)
             }
             let operand = operands.first ?? ""
-            switch measure.aggregation.kind {
-            case .sum: return ["SUM(\(operand))"]
+            switch kind {
+            case .sum: return ["CAST(SUM(\(operand)) AS \(decimalTextType))"]
+            case .average: return ["CAST(AVG(\(operand)) AS \(decimalTextType))"]
             case .min: return ["MIN(\(operand))"]
             case .max: return ["MAX(\(operand))"]
-            // A fixed-precision UNION column can clip a native AVG of a full-width DECIMAL.
-            case .average: return ["CAST(AVG(\(operand)) AS CHAR)"]
             case .distinctCount: return ["COUNT(DISTINCT \(operand))"]
             case .rowCount: return ["COUNT(*)"]
             case .weightedRatio:
@@ -450,7 +458,7 @@ struct MySQLPivotPlan: Sendable {
                 switch ratio.eligibleRows {
                 case .pairedNonNull:
                     let eligible = operands.map { "\($0) IS NOT NULL" }.joined(separator: " AND ")
-                    return operands.map { "CAST(SUM(CASE WHEN \(eligible) THEN \($0) END) AS CHAR)" }
+                    return operands.map { "CAST(SUM(CASE WHEN \(eligible) THEN \($0) END) AS \(decimalTextType))" }
                 }
             }
         }
@@ -489,6 +497,7 @@ struct MySQLPivotPlan: Sendable {
             }
             let projection = ["\(rowLevel) AS row_level", "\(columnLevel) AS column_level"] + dimensions + values + currency.projection + joinProjection
             let select = index == 0 ? MySQLPivotSQL.select : "SELECT"
+            let groupModifier = needsSortedGrouping && !groupColumns.isEmpty ? " SQL_BIG_RESULT" : ""
             let grouping: String
             if !groupColumns.isEmpty {
                 grouping = " GROUP BY " + groupColumns.joined(separator: ", ")
@@ -496,7 +505,7 @@ struct MySQLPivotPlan: Sendable {
                 // An unsupported grand total still returns a single aggregate group.
                 grouping = allowed.contains(true) ? "" : " HAVING COUNT(*) >= 0"
             }
-            return "\(select) \(projection.joined(separator: ", ")) FROM scoped_rows\(currency.whereClause)\(grouping)"
+            return "\(select)\(groupModifier) \(projection.joined(separator: ", ")) FROM scoped_rows\(currency.whereClause)\(grouping)"
         }
         let selectedColumns = readColumns.isEmpty ? "1 AS scope_marker"
             : readColumns.sorted().map(MySQLCatalogView.quote).joined(separator: ", ")
@@ -540,18 +549,20 @@ struct MySQLPivotPlan: Sendable {
                     return try ExactWeightedRatio.divide(numerator, by: denominator, scale: scale, ratio: ratio)
                         .map { .init(type: .decimal, value: $0) }
                 }
-                switch metric.valueType {
-                case .integer:
+                switch (metric.valueType, measureDefinitions[index].aggregation.kind) {
+                case (.integer, _):
                     return try .init(type: .integer, value: row.exactInteger(name))
-                case .decimal:
-                    if measureDefinitions[index].aggregation.kind == .average {
-                        guard let text = field.string else { throw MySQLReadFailure.invalidPlan }
-                        let point = text.firstIndex(of: ".")
-                        let scale = point.map { text.distance(from: text.index(after: $0), to: text.endIndex) } ?? 0
-                        let padding = max(0, (metric.decimalScale ?? 4) - scale)
-                        let separator = point == nil && padding > 0 ? "." : ""
-                        return .init(type: .decimal, value: text + separator + String(repeating: "0", count: padding))
-                    }
+                case (.decimal, .sum):
+                    guard let text = field.string else { throw MySQLReadFailure.invalidPlan }
+                    return .init(type: .decimal, value: text)
+                case (.decimal, .average):
+                    guard let text = field.string else { throw MySQLReadFailure.invalidPlan }
+                    let point = text.firstIndex(of: ".")
+                    let scale = point.map { text.distance(from: text.index(after: $0), to: text.endIndex) } ?? 0
+                    let padding = max(0, (metric.decimalScale ?? 4) - scale)
+                    let separator = point == nil && padding > 0 ? "." : ""
+                    return .init(type: .decimal, value: text + separator + String(repeating: "0", count: padding))
+                case (.decimal, _):
                     return try .init(type: .decimal, value: row.exactDecimal(name))
                 }
             }

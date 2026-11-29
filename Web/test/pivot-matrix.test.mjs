@@ -75,3 +75,17 @@ test("TSV uses model values, keeps placeholders distinct, and skips header-only 
   assert.equal(selectionTSV(noSubtotals, { top: 0, bottom: 3, left: 0, right: 3 }),
     "9007199254740993.010\t2\t\t\n\t\tNULL\t0");
 });
+
+test("grid keeps missing intersections, zero, NULL and unsupported rollups distinct on both measure axes", () => {
+  const layout = newGridLayout();
+  for (const measuresOnRows of [false, true]) {
+    const visible = matrix(layout, measuresOnRows);
+    const value = (rowKey, columnKey, measureId) => visible.valueAt(visible.resolve({ rowKey, columnKey, measureId }));
+
+    assert.deepEqual(value("east-1", "q2", "sales"), { kind: "missing" });
+    assert.deepEqual(value("west-1", "q2", "orders"), { kind: "number", exact: "0" });
+    assert.deepEqual(value("west-1", "q2", "sales"), { kind: "null" });
+    assert.deepEqual(value("east", "q1", "orders"), { kind: "unsupported" });
+    assert.deepEqual(value("east", "q2", "orders"), { kind: "missing" });
+  }
+});
