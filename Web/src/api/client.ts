@@ -151,14 +151,14 @@ export function createWorkspaceApi(
     return {
       async start(body) {
         const { data, error } = await api.POST("/api/v1/pivots", { params: { header: scopedHeader }, body });
-        if (!data) throw new PivotRequestError(error?.message ?? "Could not start the pivot.", error?.details, error?.code);
+        if (!data) throw new PivotRequestError(error?.message ?? "Could not start the pivot.", error?.details, error?.code, error?.budget);
         return data;
       },
       async refresh(reportId) {
         const { data, error } = await api.POST("/api/v1/reports/{reportId}/refresh", {
           params: { path: { reportId }, header: scopedHeader },
         });
-        if (!data) throw new PivotRequestError(error?.message ?? "Could not refresh the report.", error?.details, error?.code);
+        if (!data) throw new PivotRequestError(error?.message ?? "Could not refresh the report.", error?.details, error?.code, error?.budget);
         return data;
       },
       async confirmReport(reportId, signal) {

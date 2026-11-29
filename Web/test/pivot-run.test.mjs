@@ -203,6 +203,35 @@ test("a timed-out refresh retains the same result and timestamp after both acces
   assert.notEqual(states.at(-1).snapshot, previous);
 });
 
+test("budget failures retain their reason and show a prior result only after access checks", async () => {
+  for (const phase of ["plan", "result"]) {
+    const proof = Promise.withResolvers();
+    const budget = { resource: "columnPaths", phase, limit: 100, minimum: 101, fieldId: "channel" };
+    const message = "Narrow the column groups.";
+    const { runner, states } = setup({
+      refresh: async () => {
+        if (phase === "plan") throw new PivotRequestError(message, undefined, "result_too_large", budget);
+        return { ...accepted("over-budget"), report: savedReport };
+      },
+      confirmReport: () => proof.promise,
+      read: async (id) => id === "over-budget" ? { queryId: id, status: "failed",
+        error: { code: "result_too_large", message, budget } } : completed(id),
+    });
+    runner.run(definition);
+    await setImmediate();
+    const previous = states.at(-1).snapshot;
+    const finished = runner.refresh(savedReport.id, () => {}, definition);
+    await finished;
+    assert.equal(states.at(-1).kind, "budget");
+    assert.deepEqual(states.at(-1).budget, budget);
+    assert.deepEqual(states.at(-1).definition, definition);
+    assert.equal(states.at(-1).snapshot, undefined);
+    proof.resolve();
+    await setImmediate();
+    assert.equal(states.at(-1).snapshot, previous);
+  }
+});
+
 test("access loss clears a result even if its prior query could still be read", async () => {
   const reads = [];
   const { runner, states } = setup({

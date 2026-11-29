@@ -1,4 +1,5 @@
 import type { DraftFilter, DraftValue, ReportDraft } from "./state";
+import type { Dataset } from "../api/client";
 
 export type Axis = "rows" | "columns";
 export type Zone = Axis | "measures" | "filters";
@@ -8,6 +9,7 @@ export type Position = { zone: Zone; index: number };
 export type PlacementCommand =
   | { type: "place"; item: Item; to: Zone; at?: number }
   | { type: "remove"; position: Position }
+  | { type: "replace-axis-field"; axis: Axis; from: string; id: string }
   | { type: "swap" };
 
 export type PlacementOption = { id: string; label: string; suggested?: boolean };
@@ -21,6 +23,19 @@ type ArrangementResult =
   | { status: "unchanged" };
 
 export const zoneLabels: Record<Zone, string> = { rows: "Rows", columns: "Columns", measures: "Values", filters: "Filters" };
+
+const periodMonths = { month: 1, quarter: 3, year: 12, fiscalMonth: 1, fiscalQuarter: 3, fiscalYear: 12 };
+
+export function coarserDateBucket(fields: Dataset["fields"], sourceId: string, axis: Axis, used: ReadonlySet<string>) {
+  const source = fields.find(({ id }) => id === sourceId)?.dateBucket;
+  const size = source ? periodMonths[source.period] : 0;
+  return fields.filter(({ id, allowedPlacements, dateBucket: bucket }) => {
+    if (!bucket || used.has(id) || !allowedPlacements.includes(axis) || periodMonths[bucket.period] <= size) return false;
+    return source ? bucket.sourceColumn === source.sourceColumn && bucket.sourceType === source.sourceType &&
+      bucket.timeZone === source.timeZone && bucket.fiscalYearStartMonth === source.fiscalYearStartMonth
+      : bucket.sourceFieldId === sourceId && bucket.fiscalYearStartMonth === undefined;
+  }).sort((left, right) => periodMonths[left.dateBucket!.period] - periodMonths[right.dateBucket!.period])[0];
+}
 
 export function filterValues(filter: DraftFilter): readonly DraftValue[] {
   if ("values" in filter) return filter.values;
@@ -62,6 +77,16 @@ export function arrangeFields(draft: ReportDraft, catalog: Catalog, command: Pla
     if (index < 0 || index >= draft[zone].length) return { status: "unchanged" };
     const next = draft[zone].filter((_, position) => position !== index);
     return { status: "changed", draft: { ...draft, [zone]: next }, focus: { zone, index: Math.min(index, next.length - 1) } };
+  }
+
+  if (command.type === "replace-axis-field") {
+    const { axis, from, id } = command;
+    const index = draft[axis].indexOf(from);
+    if (index < 0 || [...draft.rows, ...draft.columns].includes(id)) return { status: "unchanged" };
+    const field = catalog.fields.get(id);
+    if (!field?.allowedPlacements.includes(axis)) return invalidPlacement(field?.label ?? id, axis);
+    return { status: "changed", draft: { ...draft, [axis]: draft[axis].map((value) => value === from ? id : value) },
+      focus: { zone: axis, index } };
   }
 
   const { item, to, at } = command;

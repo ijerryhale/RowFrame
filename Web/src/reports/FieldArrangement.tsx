@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import type { Dataset, PivotInput, WorkspaceApi } from "../api/client";
-import { arrangeFields, remainingFilterValues, zoneLabels, type Dimension, type Item, type Measure,
+import type { components } from "../api/v1.generated";
+import { arrangeFields, coarserDateBucket, remainingFilterValues, zoneLabels, type Axis, type Dimension, type Item, type Measure,
   type PlacementCommand, type PlacementOption, type Position, type Zone } from "./fieldPlacement";
 import { FilterEditor, filterSummary } from "./MemberFilters";
 import { filterControlId } from "./selections";
@@ -32,7 +33,7 @@ function AddPlacement({ zone, options, disabled, onAdd }: {
   </select>;
 }
 
-export function FieldArrangement({ dataset, api, inputs, inputScope, draft, fields, measures, isWide, disabled, errors, onEdit }: {
+export function FieldArrangement({ dataset, api, inputs, inputScope, draft, fields, measures, isWide, budget, disabled, errors, onEdit }: {
   dataset: Dataset;
   api: WorkspaceApi;
   inputs: PivotInput[] | undefined;
@@ -41,6 +42,7 @@ export function FieldArrangement({ dataset, api, inputs, inputScope, draft, fiel
   fields: readonly Dimension[];
   measures: readonly Measure[];
   isWide: (id: string) => boolean;
+  budget?: components["schemas"]["PivotBudgetFailure"];
   disabled: boolean;
   errors: ReadonlyMap<string, string>;
   onEdit: (draft: ReportDraft) => void;
@@ -110,6 +112,39 @@ export function FieldArrangement({ dataset, api, inputs, inputScope, draft, fiel
       else if (command.type === "remove") setAnnouncement(`${labelAt(command.position, draft)} removed from ${zoneLabels[command.position.zone]}.`);
       else if (result.focus) setAnnouncement(`${labelAt(result.focus, result.draft)} in ${zoneLabels[result.focus.zone]}, position ${result.focus.index + 1}.`);
     }
+  }
+
+  function budgetRecovery() {
+    if (!budget) return null;
+    const axes: Axis[] = budget.resource === "rowPaths" ? ["rows"] : budget.resource === "columnPaths" ? ["columns"] : ["rows", "columns"];
+    const placed = axes.flatMap((axis) => draft[axis].map((id, index) => ({ axis, id, index })));
+    const preferred = placed.find(({ id }) => id === budget.fieldId) ?? placed.at(-1);
+    const ordered = preferred ? [preferred, ...placed.filter((item) => item !== preferred)] : placed;
+    const filter = ordered.map(({ id }) => filterFields.get(id)).find((field) => field?.allowedPlacements.includes("filters"));
+    const coarser = ordered.flatMap(({ axis, id }) => {
+      const bucket = coarserDateBucket(dataset.fields, id, axis, used);
+      return bucket ? [{ axis, id, bucket }] : [];
+    })[0];
+    const move = budget.resource === "columnPaths" ? ordered.find(({ id }) => filterFields.get(id)?.allowedPlacements.includes("rows")) : undefined;
+    const actualResult = budget.phase === "result";
+    const buttons = [
+      actualResult && filter && <button key="filter" type="button" disabled={disabled || !inputs || filterLocked ||
+        (filterFull && !draft.filters.some(({ fieldId }) => fieldId === filter.id))}
+        onClick={() => execute({ type: "place", item: { placement: "field", id: filter.id }, to: "filters" })}>Filter {filter.label}</button>,
+      actualResult && coarser && <button key="bucket" type="button" disabled={disabled}
+        onClick={() => execute({ type: "replace-axis-field", axis: coarser.axis, from: coarser.id, id: coarser.bucket.id })}>Use {coarser.bucket.label}</button>,
+      actualResult && move && <button key="move" type="button" disabled={disabled}
+        onClick={() => execute({ type: "place", item: { placement: "columns", id: move.id }, to: "rows" })}>
+        Move {filterFields.get(move.id)?.label} to Rows
+      </button>,
+    ];
+    if (!buttons.some(Boolean) && preferred) {
+      buttons.push(<button key="remove" type="button" disabled={disabled}
+        onClick={() => execute({ type: "remove", position: { zone: preferred.axis, index: preferred.index } })}>
+        Remove {filterFields.get(preferred.id)?.label} from {zoneLabels[preferred.axis]}
+      </button>);
+    }
+    return buttons.some(Boolean) ? <div className="report-actions" role="group" aria-label="Reduce the pivot size">{buttons}</div> : null;
   }
 
   function startDrag(event: DragEvent, item: Item) {
@@ -274,6 +309,7 @@ export function FieldArrangement({ dataset, api, inputs, inputScope, draft, fiel
           </fieldset>;
         })}
       </div>
+      {budgetRecovery()}
       {error && <p className="report-error" role="alert">{error}</p>}
       <p className="visually-hidden" role="status">{announcement}</p>
       {editing && editingField && inputs && <FilterEditor key={`${inputScope}:${editing.id}:${editing.index}`} api={api}

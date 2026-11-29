@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { arrangeFields } from "../src/reports/fieldPlacement.ts";
+import { arrangeFields, coarserDateBucket } from "../src/reports/fieldPlacement.ts";
 import { newDraft, pivotDefinition } from "../src/reports/state.ts";
 
 const catalog = {
@@ -23,6 +23,24 @@ function apply(draft, command, focus) {
   assert.deepEqual(result.focus, focus);
   return result.draft;
 }
+
+test("budget recovery chooses a coarser bucket for the same date field and calendar", () => {
+  const bucket = (id, period, fiscalYearStartMonth) => ({ id, allowedPlacements: ["columns"],
+    dateBucket: { sourceColumn: "booked_on", sourceFieldId: "date", sourceType: "date", period, fiscalYearStartMonth } });
+  const fields = [{ id: "date", label: "Renamed date" }, bucket("fiscal-quarter", "fiscalQuarter", 7),
+    bucket("fiscal-month", "fiscalMonth", 7), bucket("month", "month"), bucket("quarter", "quarter")];
+  assert.equal(coarserDateBucket(fields, "date", "columns", new Set()).id, "month");
+  assert.equal(coarserDateBucket(fields, "date", "columns", new Set(["month"])).id, "quarter");
+  assert.equal(coarserDateBucket(fields, "fiscal-month", "columns", new Set()).id, "fiscal-quarter");
+  assert.equal(coarserDateBucket(fields, "quarter", "columns", new Set()), undefined);
+
+  const draft = { ...newDraft("orders"), columns: ["customer", "date", "product-line"] };
+  const dateCatalog = { ...catalog, fields: new Map([...catalog.fields, ["month", fields[3]]]) };
+  const result = arrangeFields(draft, dateCatalog, { type: "replace-axis-field", axis: "columns", from: "date", id: "month" });
+  assert.equal(result.status, "changed");
+  assert.deepEqual(result.draft.columns, ["customer", "month", "product-line"]);
+  assert.deepEqual(result.focus, { zone: "columns", index: 1 });
+});
 
 test("inserts, reorders, moves and removes fields and ordered measures", () => {
   let draft = newDraft("order-details");

@@ -14,7 +14,6 @@ enum MySQLReadFailure: Error {
     case currencyScopeRequired
     case joinFanOut
     case sourceChanged
-    case resultTooLarge
     case timedOut
 }
 
@@ -311,6 +310,12 @@ struct MySQLPivotPlan: Sendable {
             all.map { .init(key: $0.key, level: $0.level, members: $0.members, detailIndex: indices[$0.key]) }
         }
 
+        func widestField(in dimensions: [MySQLPivotSQL.Dimension]) -> String? {
+            let counts = Dictionary(grouping: all, by: \.level).mapValues(\.count)
+            func growth(at index: Int) -> Int { (counts[index + 1] ?? 0) - (counts[index] ?? 0) }
+            return dimensions.indices.max { growth(at: $0) < growth(at: $1) }.map { dimensions[$0].field }
+        }
+
         private static func unique(_ paths: [Path]) -> [Path] {
             let byKey = Dictionary(paths.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
             return byKey.values.sorted { left, right in
@@ -380,8 +385,12 @@ struct MySQLPivotPlan: Sendable {
         }
     }
 
-    let sql: String
-    let binds: [MySQLData]
+    enum Execution: Sendable {
+        case statement(String, [MySQLData])
+        case overBudget(PivotBudgetFailure)
+    }
+
+    let execution: Execution
     let permissions: PivotPermissions
     private let rows: [MySQLPivotSQL.Dimension]
     private let columns: [MySQLPivotSQL.Dimension]
@@ -400,11 +409,6 @@ struct MySQLPivotPlan: Sendable {
         let fields = dataset.published.fields
         let rowCount = definition.rows.count
         let columnCount = definition.columns.count
-        // Each grouping consumes at least one group on a nonempty scope.
-        guard rowCount < MySQLPivotSQL.maxAxisPaths, columnCount < MySQLPivotSQL.maxAxisPaths,
-              (rowCount + 1) * (columnCount + 1) <= MySQLPivotSQL.maxGroups else {
-            throw MySQLReadFailure.resultTooLarge
-        }
         let grouped = try (definition.rows + definition.columns).enumerated().map { index, field in
             guard let dimension = MySQLPivotSQL.Dimension(field: field, binding: fields[field], index: index) else {
                 throw MySQLReadFailure.invalidPlan
@@ -507,6 +511,21 @@ struct MySQLPivotPlan: Sendable {
         try MySQLPivotSQL.addFilters(definition.filters, dataset: dataset, to: &predicates)
         let source = MySQLJoinedSource(dataset: dataset, columns: readColumns.union(predicates.columns))
         joined = source
+        // Check structural limits after validating permissions, inputs, and filters. A saved
+        // definition is still readable and editable when its query is over budget.
+        let rowLevels = rowCount + 1
+        let columnLevels = columnCount + 1
+        let groupingLevels = rowLevels * columnLevels
+        let planBudgets: [PivotBudgetFailure] = [
+            .init(resource: .rowPaths, phase: .plan, limit: MySQLPivotSQL.maxAxisPaths, minimum: rowLevels),
+            .init(resource: .columnPaths, phase: .plan, limit: MySQLPivotSQL.maxAxisPaths, minimum: columnLevels),
+            .init(resource: .groups, phase: .plan, limit: MySQLPivotSQL.maxGroups, minimum: groupingLevels),
+            .init(resource: .logicalCells, phase: .plan, limit: MySQLPivotSQL.maxLogicalCells, minimum: measures.count),
+        ]
+        if let failure = planBudgets.first(where: { $0.minimum > $0.limit }) {
+            execution = .overBudget(failure)
+            return
+        }
         let joinProjection = source.hasJoins ? [source.validationColumn] : []
 
         let levels = (0...rowCount).reversed().flatMap { rowLevel in
@@ -542,15 +561,17 @@ struct MySQLPivotPlan: Sendable {
         let selectedColumns = readColumns.isEmpty ? "1 AS scope_marker"
             : readColumns.sorted().map(MySQLCatalogView.quote).joined(separator: ", ")
         let scope = "scoped_rows AS (SELECT \(selectedColumns) FROM \(source.from) \(predicates.whereClause))"
-        sql = source.with([scope + currency.cte]) + branches.joined(separator: "\nUNION ALL\n") +
+        let sql = source.with([scope + currency.cte]) + branches.joined(separator: "\nUNION ALL\n") +
             "\nLIMIT \(MySQLPivotSQL.maxGroups + 1)"
-        binds = predicates.binds
+        execution = .statement(sql, predicates.binds)
     }
 
     func result(from groups: [MySQLRow]) throws -> PivotResult {
         try joined.validate(groups.first)
         let codes = try currencyScope.codes(from: groups.first)
-        guard groups.count <= MySQLPivotSQL.maxGroups else { throw MySQLReadFailure.resultTooLarge }
+        guard groups.count <= MySQLPivotSQL.maxGroups else {
+            throw PivotBudgetFailure(resource: .groups, phase: .result, limit: MySQLPivotSQL.maxGroups, minimum: groups.count)
+        }
         let resultMetrics = metrics.enumerated().map { index, metric in
             var metric = metric
             if metric.format == DisplayFormat.currency.rawValue,
@@ -605,9 +626,15 @@ struct MySQLPivotPlan: Sendable {
         }
         let rowPaths = AxisPaths(all: details.map(\.row) + rollups.map(\.row), detail: details.map(\.row))
         let columnPaths = AxisPaths(all: details.map(\.column) + rollups.map(\.column), detail: details.map(\.column))
-        guard rowPaths.all.count <= MySQLPivotSQL.maxAxisPaths, columnPaths.all.count <= MySQLPivotSQL.maxAxisPaths,
-              rowPaths.all.count * columnPaths.all.count * metrics.count <= MySQLPivotSQL.maxLogicalCells else {
-            throw MySQLReadFailure.resultTooLarge
+        for (resource, paths, dimensions) in [(PivotBudgetFailure.Resource.rowPaths, rowPaths, rows), (.columnPaths, columnPaths, columns)] {
+            if paths.all.count > MySQLPivotSQL.maxAxisPaths {
+                throw PivotBudgetFailure(resource: resource, phase: .result, limit: MySQLPivotSQL.maxAxisPaths,
+                                         minimum: paths.all.count, fieldId: paths.widestField(in: dimensions))
+            }
+        }
+        let cellCount = rowPaths.all.count * columnPaths.all.count * metrics.count
+        guard cellCount <= MySQLPivotSQL.maxLogicalCells else {
+            throw PivotBudgetFailure(resource: .logicalCells, phase: .result, limit: MySQLPivotSQL.maxLogicalCells, minimum: cellCount)
         }
         let hasPercentOfTotal = measureDefinitions.contains { $0.aggregation.kind == .percentOfTotal }
         var aggregatesByGroup: [GroupKey: [PivotResult.Value?]] = [:]

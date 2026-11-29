@@ -97,11 +97,16 @@ CREATE TABLE rowframe_metrics.hierarchy_budget (
 
 INSERT INTO rowframe_metrics.hierarchy_budget
 WITH RECURSIVE sample_numbers (n) AS (
-    SELECT 1 UNION ALL SELECT n + 1 FROM sample_numbers WHERE n < 36
+    SELECT 1 UNION ALL SELECT n + 1 FROM sample_numbers WHERE n < 100
 )
-SELECT 1, n, n, n, n FROM sample_numbers
+SELECT 1, n, n, n, n FROM sample_numbers WHERE n <= 36
 UNION ALL
 SELECT 2, (r.n - 1) DIV 5, r.n, (c.n - 1) DIV 5, c.n
-FROM sample_numbers r CROSS JOIN sample_numbers c WHERE r.n <= 20 AND c.n <= 20;
+FROM sample_numbers r CROSS JOIN sample_numbers c WHERE r.n <= 20 AND c.n <= 20
+UNION ALL
+SELECT 3, IF(r.n = 1 AND c.n = 20, 1, 0), r.n, 0, c.n
+FROM sample_numbers r CROSS JOIN sample_numbers c WHERE r.n <= 19 AND c.n <= 25 AND (r.n > 1 OR c.n >= 20)
+UNION ALL
+SELECT 4, IF(n = 100, 1, 0), n, 0, n FROM sample_numbers;
 
 GRANT SELECT ON rowframe_metrics.hierarchy_budget TO 'rowframe_query'@'127.0.0.1';

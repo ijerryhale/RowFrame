@@ -73,8 +73,13 @@ struct MySQLFixtureDatabase: Sendable {
     }
 
     func read(_ plan: MySQLPivotPlan, on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl) async throws -> PivotResult {
-        let rows = try await query(plan.sql, binds: plan.binds, on: eventLoop, logger: logger, control: control)
-        return try plan.result(from: rows)
+        switch plan.execution {
+        case .statement(let sql, let binds):
+            let rows = try await query(sql, binds: binds, on: eventLoop, logger: logger, control: control)
+            return try plan.result(from: rows)
+        case .overBudget(let failure):
+            throw failure
+        }
     }
 
     func search(_ plan: MySQLMemberSearch, on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl) async throws -> MemberPage {
@@ -90,7 +95,7 @@ struct MySQLFixtureDatabase: Sendable {
 
     private func query(
         _ sql: String, binds: [MySQLData], on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl,
-        statementMilliseconds: Int = 2_000
+        statementMilliseconds: Int = MySQLPivotSQL.statementTimeMilliseconds
     ) async throws -> [MySQLRow] {
         try await control.check()
         let connection = try await mysql.open(on: eventLoop)

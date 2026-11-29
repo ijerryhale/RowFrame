@@ -30,6 +30,8 @@ const pivotFailureTitles: Record<PivotFailure["kind"], string> = {
   access: "Report or result access is unavailable.",
   timeout: "The query timed out.",
   connection: "Disconnected from RowFrame.",
+  budget: "The pivot exceeds a query limit.",
+  busy: "All query slots are in use.",
   query: "The query failed.",
 };
 const resultTimeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
@@ -241,8 +243,8 @@ function ReportBuilder({ dataset, api, editor, grid, disabled, saveDetails, onEd
     }
   }, [missingInputs, draft.inputs]);
   const errors = new Map<string, string>();
-  const runDetails = grid.status === "error" && (!grid.definition || matchesPivot(draft, grid.definition)) ? grid.details : undefined;
-  const details = [...(runDetails ?? []), ...(saveDetails ?? [])];
+  const currentFailure = grid.status === "error" && (!grid.definition || matchesPivot(draft, grid.definition)) ? grid : undefined;
+  const details = [...(currentFailure?.details ?? []), ...(saveDetails ?? [])];
   for (const { path, message } of details) {
     const id = selectionControlId(path, draft);
     if (id) errors.set(id, message);
@@ -308,9 +310,10 @@ function ReportBuilder({ dataset, api, editor, grid, disabled, saveDetails, onEd
         <InputPanel dataset={dataset} api={api} inputs={draft.inputs} disabled={disabled} errors={errors}
           onChange={(inputs) => edit({ ...draft, inputs })} />
         <FieldArrangement dataset={dataset} api={api} inputs={profileInputs} inputScope={inputScope} draft={draft}
-          fields={dimensions} measures={measures} isWide={isWide} disabled={disabled} errors={errors} onEdit={edit} />
+          fields={dimensions} measures={measures} isWide={isWide} budget={currentFailure?.budget}
+          disabled={disabled} errors={errors} onEdit={edit} />
         {draft.columns.some(isWide) && (
-          <p className="status" role="status">A column field exceeds the column limit in the sample. Filter it or move it to Rows.</p>
+          <p className="status" role="status">The sample preview shows a wide column field. Filter it or move it to Rows.</p>
         )}
         <FieldEstimates key={`estimates:${inputScope}`} dataset={dataset} inputs={profileInputs} api={api} disabled={disabled}
           onProfile={(profile) => setEstimates(profile ? { inputScope, profile } : undefined)} />
@@ -326,7 +329,7 @@ function ReportBuilder({ dataset, api, editor, grid, disabled, saveDetails, onEd
           )}
           <button type="button" className="cancel-pivot" disabled={grid.status !== "loading" && grid.status !== "queued"}
             onClick={onCancel}>Cancel</button>
-          {grid.status === "error" && <button type="button" className="cancel-pivot" disabled={disabled || !!repairIssues}
+          {grid.status === "error" && !currentFailure?.budget && <button type="button" className="cancel-pivot" disabled={disabled || !!repairIssues}
             onClick={grid.operation === "refresh" && savedId && !dirty ? refresh : run}>Retry</button>}
         </div>
       </form>
@@ -712,7 +715,7 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
       if (api.signal.aborted) return;
       const current = currentReports.current.find(({ editor }) => editor.instance === instance);
       if (current?.editor === report.editor) applyReport(saved, instance);
-    });
+    }, pivotDefinition(report.editor.draft));
   }
 
   async function openReport(reportId: string, opener: HTMLSelectElement) {

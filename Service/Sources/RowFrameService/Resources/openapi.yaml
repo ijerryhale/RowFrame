@@ -701,6 +701,14 @@ paths:
                     queryId: query-2
                     status: failed
                     error: { code: currency_scope_required, message: Filter to a single known currency or choose an approved normalized measure. }
+                resultTooLarge:
+                  value:
+                    queryId: query-3
+                    status: failed
+                    error:
+                      code: result_too_large
+                      message: Narrow the column groups.
+                      budget: { resource: columnPaths, phase: result, limit: 100, minimum: 101, fieldId: checked-on }
                 completed:
                   value:
                     queryId: query-1
@@ -1780,6 +1788,9 @@ components:
       properties:
         calendar: { type: string, const: gregorian }
         sourceColumn: { type: string }
+        sourceFieldId:
+          description: Catalog field ID of the underlying date when it is available as a dimension.
+          $ref: '#/components/schemas/Identifier'
         sourceType: { type: string, enum: [date, timestamp] }
         period: { type: string, enum: [month, quarter, year, fiscalMonth, fiscalQuarter, fiscalYear] }
         timeZone: { type: string }
@@ -2383,6 +2394,23 @@ components:
         details:
           type: array
           items: { $ref: '#/components/schemas/ValidationIssue' }
+        budget: { $ref: '#/components/schemas/PivotBudgetFailure' }
+    PivotBudgetFailure:
+      type: object
+      description: Result budget that stopped Run or Refresh. Preflight errors return 422. Collection errors return a failed query with no result.
+      additionalProperties: false
+      required: [resource, phase, limit, minimum]
+      properties:
+        resource: { type: string, enum: [groups, rowPaths, columnPaths, logicalCells] }
+        phase: { type: string, enum: [plan, result] }
+        limit: { type: integer, minimum: 1 }
+        minimum:
+          type: integer
+          minimum: 1
+          description: Lower bound on the planned or observed count. Group collection stops at one past the limit.
+        fieldId:
+          description: Field contributing the most paths on the over-budget axis, when known.
+          $ref: '#/components/schemas/Identifier'
     ValidationIssue:
       type: object
       additionalProperties: false

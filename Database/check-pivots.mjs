@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -149,15 +150,33 @@ async function verifyInterruption(owner, adminConfig, expected) {
   console.log(`Cancelled a blocked pivot. MySQL work stopped within ${elapsed} ms of submission while the lock was still held.`);
 
   await withFixtureLock(adminConfig, async () => {
+    const started = performance.now();
     const id = await start(owner);
     await until(runningMySQL, 1_000, "Timeout probe did not appear in MySQL");
     const expired = await finalState(owner, id);
     assert.equal(expired.status, "failed");
     assert.equal(expired.error.code, "query_timeout");
     assert.ok(!Object.hasOwn(expired, "result"));
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed >= 1_800 && elapsed < 6_000, `MySQL timeout took ${Math.round(elapsed)} ms`);
   });
   assertResult(await finalState(owner, await start(owner)), expected);
   console.log("Verified the server-side metadata-lock timeout and successful recovery.");
+
+  const admitted = await withFixtureLock(adminConfig, async () => {
+    const ids = await Promise.all(Array.from({ length: 8 }, () => start(owner, definition, randomUUID())));
+    assert.equal(new Set(ids).size, 8);
+    const ninth = await owner.start(definition, randomUUID());
+    assert.equal(ninth.status, 503);
+    assert.equal((await ninth.json()).code, "query_busy");
+    const members = await owner.browser.request(memberPath);
+    assert.equal(members.status, 503);
+    assert.equal((await members.json()).code, "query_busy");
+    return ids;
+  });
+  for (const result of await Promise.all(admitted.map((id) => finalState(owner, id)))) assertResult(result, expected);
+  assertResult(await finalState(owner, await start(owner)), expected);
+  console.log("Verified eight concurrent reads, a structured rejection for the ninth, and slot reuse.");
 
   const { previous, next } = await withFixtureLock(adminConfig, async () => {
     const previous = await start(owner);

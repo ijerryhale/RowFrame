@@ -186,9 +186,10 @@ export type PivotOperation = "run" | "refresh";
 export type PivotFailure = {
   status: "error";
   operation: PivotOperation;
-  kind: "invalid" | "access" | "timeout" | "connection" | "query";
+  kind: "invalid" | "access" | "timeout" | "connection" | "budget" | "busy" | "query";
   message: string;
   details?: Schemas["ApiError"]["details"];
+  budget?: Schemas["PivotBudgetFailure"];
   definition?: Schemas["PivotDefinition"];
 };
 

@@ -10,6 +10,9 @@ struct PivotJobStatus: Content {
 }
 
 actor PivotJobs {
+    private static let maxConcurrentReads = 8
+    private static let pivotDeadline = Duration.seconds(6)
+
     private struct Entry {
         let owner: String
         let reportScope: UUID?
@@ -167,9 +170,10 @@ actor PivotJobs {
         guard entries[id]?.response.status == .queued else { return }
         entries[id]?.response = .init(queryId: id, status: .running)
 
+        let expires = ContinuousClock.now.advanced(by: Self.pivotDeadline)
         let deadline = Task {
             do {
-                try await Task.sleep(for: .seconds(6))
+                try await Task.sleep(until: expires, clock: .continuous)
                 terminate(id, status: .failed, error: Self.timeout)
             } catch is CancellationError {
                 return
@@ -187,10 +191,8 @@ actor PivotJobs {
             response = .init(queryId: id, status: .failed, error: .init(
                 code: "dataset_source_changed", message: "The source columns or grants changed. Reopen the dataset and check its fields."
             ))
-        } catch MySQLReadFailure.resultTooLarge {
-            response = .init(queryId: id, status: .failed, error: .init(
-                code: "result_too_large", message: "The pivot exceeds the result limits. Add filters or remove an axis field."
-            ))
+        } catch let failure as PivotBudgetFailure {
+            response = .init(queryId: id, status: .failed, error: failure.errorBody)
         } catch MySQLReadFailure.currencyScopeRequired {
             response = .init(queryId: id, status: .failed, error: .init(
                 code: "currency_scope_required", message: "Filter to a single known currency or choose an approved normalized measure."
@@ -205,6 +207,10 @@ actor PivotJobs {
             ))
         }
         guard entries[id]?.response.status == .running else { return }
+        guard ContinuousClock.now < expires else {
+            terminate(id, status: .failed, error: Self.timeout)
+            return
+        }
         entries[id]?.response = response
         entries[id]?.finishedAt = .now
     }
@@ -217,7 +223,7 @@ actor PivotJobs {
     }
 
     private func admit() throws {
-        guard activeReads < 8 else {
+        guard activeReads < Self.maxConcurrentReads else {
             throw APIProblem(.serviceUnavailable, code: "query_busy", message: "The database is busy. Try again.")
         }
         activeReads += 1

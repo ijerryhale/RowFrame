@@ -742,6 +742,8 @@ export interface components {
             /** @constant */
             calendar: "gregorian";
             sourceColumn: string;
+            /** @description Catalog field ID of the underlying date when it is available as a dimension. */
+            sourceFieldId?: components["schemas"]["Identifier"];
             /** @enum {string} */
             sourceType: "date" | "timestamp";
             /** @enum {string} */
@@ -1143,6 +1145,19 @@ export interface components {
             code: string;
             message: string;
             details?: components["schemas"]["ValidationIssue"][];
+            budget?: components["schemas"]["PivotBudgetFailure"];
+        };
+        /** @description Result budget that stopped Run or Refresh. Preflight errors return 422. Collection errors return a failed query with no result. */
+        PivotBudgetFailure: {
+            /** @enum {string} */
+            resource: "groups" | "rowPaths" | "columnPaths" | "logicalCells";
+            /** @enum {string} */
+            phase: "plan" | "result";
+            limit: number;
+            /** @description Lower bound on the planned or observed count. Group collection stops at one past the limit. */
+            minimum: number;
+            /** @description Field contributing the most paths on the over-budget axis, when known. */
+            fieldId?: components["schemas"]["Identifier"];
         };
         ValidationIssue: {
             /** @description JSON Pointer to the validation issue. */

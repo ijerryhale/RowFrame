@@ -37,8 +37,9 @@ async function session(account, workspace) {
   const browser = new FixtureBrowser();
   await signIn(browser, account, workspace);
   const { csrfToken } = await (await browser.request("/api/v1/session")).json();
-  const write = (method, path, body) => browser.request(path, {
-    method, headers: { Origin: app, "X-CSRF-Token": csrfToken, "Content-Type": "application/json" },
+  const write = (method, path, body, revision) => browser.request(path, {
+    method, headers: { Origin: app, "X-CSRF-Token": csrfToken, "Content-Type": "application/json",
+      ...(revision ? { "If-Match": `"${revision}"` } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { get: (path) => browser.request(path), post: write.bind(null, "POST"), put: write.bind(null, "PUT") };
@@ -128,7 +129,19 @@ async function checkHierarchyBudgets(analyst) {
   const source = `source.${encode("rowframe_metrics")}.${encode("hierarchy_budget")}`;
   const columns = [field("column_parent"), field("column_leaf")];
   const rows = [field("row_parent"), field("row_leaf")];
-  const sample = (value) => [{ fieldId: field("sample_case"), operator: "equals", value: { type: "integer", value } }];
+  const integer = (column, operator, value) => ({ fieldId: field(column), operator, value: { type: "integer", value } });
+  const sample = (value) => [integer("sample_case", "equals", value)];
+  const noExtra = (value) => [...sample(value), integer("row_parent", "equals", "0")];
+  function assertBudget(error, resource, limit, minimum, fieldId, phase = "result") {
+    assert.equal(error?.code, "result_too_large", JSON.stringify(error));
+    assert.deepEqual(error.budget, { resource, phase, limit, minimum, ...(fieldId ? { fieldId } : {}) });
+  }
+  async function over(definition, path, resource, limit, minimum, fieldId) {
+    const failure = await query(analyst, definition, path);
+    assert.equal(failure.status, "failed");
+    assertBudget(failure.error, resource, limit, minimum, fieldId);
+    assert.equal(failure.result, undefined);
+  }
   const sparse = await run(analyst, pivot(source, rows, columns, ["row-count"], sample("1")));
   assert.equal(sparse.cells.length, 36);
   assert.equal(sparse.hierarchy.rowPaths.length, 73);
@@ -144,7 +157,69 @@ async function checkHierarchyBudgets(analyst) {
   const groups = await query(analyst, pivot(source, rows, columns, ["row-count"], sample("2")));
   assert.equal(groups.error?.code, "result_too_large", JSON.stringify(groups));
   assert.equal(groups.result, undefined);
-  console.log("Verified nested groups and logical cells count against their existing result limits.");
+
+  const groupPivot = pivot(source, rows.slice(1), columns.slice(1), ["row-count"], sample("3"));
+  const atGroups = await run(analyst, { ...groupPivot, filters: noExtra("3") });
+  assert.equal(atGroups.cells.length, 455);
+  assert.equal(atGroups.cells.length + atGroups.totals.length, 500);
+  await over(groupPivot, pivots, "groups", 500, 501);
+
+  for (const [axis, resource, id] of [["rows", "rowPaths", rows[1]], ["columns", "columnPaths", columns[1]]]) {
+    const definition = { ...pivot(source, [], [], ["row-count"], sample("4")), [axis]: [id] };
+    const atPaths = await run(analyst, { ...definition, filters: noExtra("4") });
+    assert.equal(atPaths[axis].length, 99);
+    assert.equal(atPaths.totals.at(-1).values[0].value, "99");
+    await over(definition, pivots, resource, 100, 101, id);
+  }
+
+  const atCells = await run(analyst, pivot(source, rows.slice(1), columns.slice(1), ["row-count"], noExtra("4")));
+  assert.equal(atCells.cells.length, 99);
+  assert.equal((atCells.rows.length + 1) * (atCells.columns.length + 1) * atCells.measures.length, 10_000);
+
+  const table = "rowframe_metrics.wide_budget";
+  const measures = Array.from({ length: 44 }, (_, index) => `row_leaf + ${index} AS metric_${index}`);
+  sql(`CREATE OR REPLACE SQL SECURITY DEFINER VIEW ${table} AS
+    SELECT row_leaf, ${measures.join(", ")} FROM rowframe_metrics.hierarchy_budget WHERE sample_case = 4;
+    GRANT SELECT, SHOW VIEW ON ${table} TO 'rowframe_query'@'127.0.0.1'`);
+  const wide = `source.${encode("rowframe_metrics")}.${encode("wide_budget")}`;
+  const catalog = await json(await analyst.get(`${catalogs}/${wide}`), 200);
+  const wideMeasures = catalog.measures.slice(0, 137).map(({ id }) => id);
+  assert.equal(wideMeasures.length, 137);
+  const overCells = pivot(wide, [field("row_leaf")], [], wideMeasures, [integer("row_leaf", "lessThanOrEqual", "72")]);
+  await over(overCells, pivots, "logicalCells", 10_000, 10_001);
+
+  const dimensions = catalog.fields.map(({ id }) => id);
+  const excessLayout = pivot(wide, dimensions.slice(0, 22), dimensions.slice(22, 43), ["row-count"]);
+  const planned = await json(await analyst.post(pivots, excessLayout), 422);
+  assertBudget(planned, "groups", 500, 506, undefined, "plan");
+  const plannedReport = await save(analyst, "Over-budget layout", excessLayout);
+  assert.equal((await json(await analyst.get(`${reports}/${plannedReport.id}`), 200)).repairIssues, undefined);
+  assertBudget(await json(await analyst.post(`${reports}/${plannedReport.id}/refresh`), 422), "groups", 500, 506, undefined, "plan");
+
+  const changing = pivot(source, [], [columns[1]], ["row-count"], sample("4"));
+  sql("DELETE FROM rowframe_metrics.hierarchy_budget WHERE sample_case=4 AND row_parent=1");
+  const saved = await save(analyst, "Growing column groups", changing);
+  const refresh = `${reports}/${saved.id}/refresh`;
+  assert.equal((await run(analyst, undefined, refresh)).columns.length, 99);
+  sql("INSERT INTO rowframe_metrics.hierarchy_budget VALUES (4, 1, 100, 0, 100)");
+  await over(undefined, refresh, "columnPaths", 100, 101, columns[1]);
+  const narrowed = { ...changing, filters: noExtra("4") };
+  const update = await analyst.put(`${reports}/${saved.id}`, { name: saved.name, definition: savedDefinition(narrowed, display) }, saved.updatedAt);
+  assert.equal((await json(update, 200)).id, saved.id);
+  assert.equal((await run(analyst, undefined, refresh)).columns.length, 99);
+  console.log("Verified exact group, row-path, column-path, and cell limits, structured preflight, and recovery of the same saved report.");
+
+  sql(`CREATE OR REPLACE SQL SECURITY DEFINER VIEW rowframe_metrics.slow_budget AS
+    SELECT IF(SLEEP(4) = 0, row_leaf, -1) AS paced_key FROM rowframe_metrics.hierarchy_budget WHERE sample_case=4 AND row_leaf=1;
+    GRANT SELECT, SHOW VIEW ON rowframe_metrics.slow_budget TO 'rowframe_query'@'127.0.0.1'`);
+  const slow = `source.${encode("rowframe_metrics")}.${encode("slow_budget")}`;
+  const began = performance.now();
+  const timeout = await query(analyst, pivot(slow, [field("paced_key")], [], ["row-count"]));
+  assert.equal(timeout.error?.code, "query_timeout", JSON.stringify(timeout));
+  assert.equal(timeout.result, undefined);
+  const elapsed = performance.now() - began;
+  assert.ok(elapsed >= 1_800 && elapsed < 4_000, `MySQL statement timeout took ${Math.round(elapsed)} ms`);
+  console.log("Verified the MySQL statement deadline during execution.");
 }
 
 async function checkWeightedRatios(analyst, operator) {

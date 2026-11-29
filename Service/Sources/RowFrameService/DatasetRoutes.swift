@@ -111,14 +111,16 @@ struct DatasetSummary: Content {
 private struct DatasetMetadata: Content {
     struct DateBucket: Content {
         let sourceColumn: String
+        let sourceFieldId: String?
         let sourceType: MySQLDateBucket.SourceType
         let period: MySQLDateBucket.Period
         let calendar: DateBucketSettings.Calendar
         let timeZone: String?
         let fiscalYearStartMonth: Int?
 
-        init(_ bucket: MySQLDateBucket) {
+        init(_ bucket: MySQLDateBucket, sourceFieldId: String?) {
             sourceColumn = bucket.sourceColumn
+            self.sourceFieldId = sourceFieldId
             sourceType = bucket.sourceType
             period = bucket.period
             calendar = bucket.calendar
@@ -221,10 +223,15 @@ private struct DatasetMetadata: Content {
         let joined = Dictionary(uniqueKeysWithValues: paths.flatMap { path in
             path.fields.map { ($0.id, JoinedField(pathId: path.id, source: path.target, column: $0.column)) }
         })
+        let fieldIDs = Set(definition.fields.map(\.id))
         fields = definition.fields.map { field in
             let bucket: DateBucket?
-            if case .dateBucket(let value) = dataset.published.fields[field.id] { bucket = DateBucket(value) }
-            else { bucket = nil }
+            if case .dateBucket(let value) = dataset.published.fields[field.id] {
+                let sourceID = "field." + DiscoveredDatasetID.encode(value.sourceColumn)
+                bucket = DateBucket(value, sourceFieldId: fieldIDs.contains(FieldID(sourceID)) ? sourceID : nil)
+            } else {
+                bucket = nil
+            }
             return Field(
                 id: field.id.rawValue,
                 label: field.label,

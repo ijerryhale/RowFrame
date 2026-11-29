@@ -46,6 +46,10 @@ struct PivotRoutes: Sendable {
         }
         let dataset = try await datasets.resolve(input.datasetId, for: access, on: request.eventLoop)
         let plan = try plan(input, dataset: dataset)
+        if case .overBudget(let failure) = plan.execution {
+            let error = failure.errorBody
+            throw APIProblem(.unprocessableEntity, code: error.code, message: error.message, budget: failure)
+        }
         let session = try request.auth.require(BrowserSession.self)
         return try await jobs.start(plan, session: session, reportScope: reportScope, access: access,
                                     database: requireDatabase(dataset.source),
@@ -96,9 +100,6 @@ struct PivotRoutes: Sendable {
                                     message: "This account cannot use the selected input value.")
         } catch MySQLReadFailure.invalidPlan {
             throw APIProblem(.serviceUnavailable, code: "dataset_unavailable", message: "The dataset definition could not be used.")
-        } catch MySQLReadFailure.resultTooLarge {
-            throw APIProblem(.unprocessableEntity, code: "result_too_large",
-                             message: "The pivot has too many grouping levels. Remove an axis field.")
         } catch MySQLReadFailure.currencyPolicyRequired {
             throw APIProblem(.unprocessableEntity, code: "currency_policy_required",
                              message: "Choose a measure with a readable currency field or ask an administrator to approve a normalized measure.")

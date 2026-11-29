@@ -366,6 +366,85 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     console.log("RF40 verified publishing, exact percent display, sorting, collapse, Exclude Zeros, and saved refresh in", browser);
   }
 
+  async function checkQueryBudgetRecovery() {
+    const table = "rowframe_calendar.rf41_budget";
+    const booked = field("booked_on"), lane = field("lane");
+    const month = `bucket.month.${encode("booked_on")}`;
+    const name = reportName("RF41 column budget");
+    const reportId = () => sql(`SELECT id FROM rowframe_reports.saved_reports WHERE workspace_id='${workspace}' AND
+      owner_id='fixture-analyst' AND name='${name}'`);
+    const recovery = '[aria-label="Reduce the pivot size"]';
+    const total = async () => await gridValue(rootPath, rootPath, "row-count") ?? await gridValue("[]", "[]", "row-count");
+    const assertOverBudget = async (timestamp) => {
+      await visible("The pivot exceeds a query limit.");
+      await visible("limit of 100 column paths");
+      await waitFor((selector) => !!document.querySelector(selector), recovery);
+      assert.equal(await resultTime(), timestamp);
+    };
+    sql(`CREATE TABLE ${table} (booked_on DATE PRIMARY KEY, lane INT NOT NULL);
+      INSERT INTO ${table} WITH RECURSIVE days (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM days WHERE n < 96)
+      SELECT DATE_ADD('2024-01-01', INTERVAL n DAY), n MOD 2 FROM days;
+      GRANT SELECT ON ${table} TO 'rowframe_query'@'127.0.0.1'`);
+    try {
+      await navigate(app + "/");
+      await keyboardOpen("rf41_budget", table);
+      await addColumn(lane);
+      await addColumn(booked);
+      await addMeasure("row-count");
+      await open("Field estimates");
+      await choose("Choose fields to estimate", booked);
+      await button("Estimate fields");
+      await visible("Sample preview.");
+      await run();
+      let timestamp = await resultTime();
+      assert.equal(await total(), "97");
+      await save(name);
+      const original = reportId();
+      assert.match(original, /^[a-f0-9-]{36}$/);
+
+      sql(`INSERT INTO ${table} VALUES ('2024-04-07', 1)`);
+      await button("Refresh saved report");
+      await assertOverBudget(timestamp);
+      await waitFor(() => !!document.querySelector(".pivot-results table"));
+      assert.equal(await total(), "97");
+
+      await button("Move booked_on to Rows");
+      assert.deepEqual((await draft()).rows, [booked]);
+      await run();
+      timestamp = await resultTime(timestamp);
+      assert.equal(await total(), "98");
+      await arrange("rows", booked, "columns");
+      await run();
+      await assertOverBudget(timestamp);
+
+      await button("Use booked_on (Month)");
+      assert.deepEqual((await draft()).columns, [lane, month]);
+      await run();
+      timestamp = await resultTime(timestamp);
+      assert.equal(await total(), "98");
+      await click(`${chip("columns", month)} button[aria-label^="Remove "]`);
+      await addColumn(booked);
+      await run();
+      await assertOverBudget(timestamp);
+
+      await button("Filter booked_on");
+      await choose("Operator", "lessThanOrEqual");
+      await fill("Value", "2024-04-06");
+      await button("Apply filter");
+      await run();
+      timestamp = await resultTime(timestamp);
+      assert.equal(await total(), "97");
+      await save(name);
+      assert.equal(reportId(), original);
+      await button("Refresh saved report");
+      await resultTime(timestamp);
+      assert.equal(await total(), "97");
+    } finally {
+      sql(`DROP TABLE ${table}`);
+    }
+    console.log("RF41 verified budget recovery, retained results, date coarsening, axis moves, and saved-report refresh in", browser);
+  }
+
   async function chooseByKeyboard(selector, key) {
     await focus(selector);
     await pressKey(key);
@@ -1568,6 +1647,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await compareGrid(calendarSQL + grouped, 1, false);
     console.log("Verified applied and pending typed controls, repeated member labels, validation focus, keyboard and mouse Run, and blank selection.");
     await save(reportName("typed selections"));
+    await checkQueryBudgetRecovery();
     await checkPivotNavigation();
     await checkHierarchyDisplay();
     await button("Switch workspace");

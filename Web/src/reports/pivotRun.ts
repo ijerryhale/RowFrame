@@ -10,11 +10,13 @@ type Outcome = PivotFailure | { status: "cancelled" };
 export class PivotRequestError extends Error {
   readonly details?: ErrorDetails;
   readonly code?: string;
+  readonly budget?: Schemas["PivotBudgetFailure"];
 
-  constructor(message: string, details?: ErrorDetails, code?: string) {
+  constructor(message: string, details?: ErrorDetails, code?: string, budget?: Schemas["PivotBudgetFailure"]) {
     super(message);
     this.details = details;
     this.code = code;
+    this.budget = budget;
   }
 }
 
@@ -64,6 +66,10 @@ function failureKind(code?: string): PivotFailure["kind"] {
     case "query_timeout":
     case "catalog_timeout":
       return "timeout";
+    case "result_too_large":
+      return "budget";
+    case "query_busy":
+      return "busy";
     default:
       return "query";
   }
@@ -77,6 +83,7 @@ function failure(run: Run, error: unknown): PivotFailure {
     message: error instanceof TypeError ? "The connection to RowFrame was interrupted."
       : error instanceof Error ? error.message : "Could not run the pivot.",
     details: error instanceof PivotRequestError ? error.details : undefined,
+    ...(error instanceof PivotRequestError && error.budget ? { budget: error.budget } : {}),
     definition: run.definition,
   };
 }
@@ -192,6 +199,7 @@ export function createPivotRunner(api: PivotTransport, publish: (state: PivotGri
             settle({
               status: "error", operation: run.operation, kind: failureKind(query.error.code),
               message: query.error.message, details: query.error.details, definition,
+              ...(query.error.budget ? { budget: query.error.budget } : {}),
             }, run.reportId);
             return;
         }
@@ -224,8 +232,8 @@ export function createPivotRunner(api: PivotTransport, publish: (state: PivotGri
         return { queryId, definition };
       });
     },
-    refresh(reportId: string, onReport: NonNullable<Run["onReport"]>) {
-      return start({ operation: "refresh", reportId, onReport }, async () => {
+    refresh(reportId: string, onReport: NonNullable<Run["onReport"]>, definition?: PivotDefinition) {
+      return start({ operation: "refresh", reportId, onReport, definition }, async () => {
         const { queryId, report } = await api.refresh(reportId);
         return { queryId, definition: report.definition.pivot, report };
       });

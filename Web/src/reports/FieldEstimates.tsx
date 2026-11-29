@@ -80,13 +80,13 @@ export function FieldEstimates({ dataset, inputs, api, disabled, onProfile }: {
       {error && <p className="report-error" role="alert">{error}</p>}
       {profile?.status === "unavailable" && <p role="status">Estimates unavailable. {unavailableReasons[profile.reason]}</p>}
       {profile?.status === "available" && <div role="status">
-        <p>Sampled {profile.sampleSize.toLocaleString()} of up to {profile.rowBudget.toLocaleString()} rows within the current input scope.</p>
+        <p>Sample preview. Sampled {profile.sampleSize.toLocaleString()} of up to {profile.rowBudget.toLocaleString()} rows within the current input scope.</p>
         <ul>
           {[...profile.fields].sort((left, right) => left.sampledDistinctCount - right.sampledDistinctCount).map((field) => (
             <li key={field.fieldId}>
               {fields.find(({ id }) => id === field.fieldId)?.label ?? field.fieldId} — {field.sampledDistinctCount.toLocaleString()} distinct in the sample
-              {field.estimatedColumns !== undefined && ` · Column estimate of at least ${field.estimatedColumns.toLocaleString()}`}
-              {(field.estimatedColumns ?? 0) > profile.detailColumnLimit && " · Exceeds the column limit in the sample"}
+              {field.estimatedColumns !== undefined && ` · At least ${field.estimatedColumns.toLocaleString()} columns in the preview`}
+              {(field.estimatedColumns ?? 0) > profile.detailColumnLimit && " · Preview exceeds the column limit"}
             </li>
           ))}
         </ul>

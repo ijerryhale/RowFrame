@@ -180,12 +180,15 @@ struct APIProblem: Error {
     let code: String
     let message: String
     let details: [APIErrorBody.Detail]?
+    let budget: PivotBudgetFailure?
 
-    init(_ status: HTTPResponseStatus, code: String, message: String, details: [APIErrorBody.Detail]? = nil) {
+    init(_ status: HTTPResponseStatus, code: String, message: String, details: [APIErrorBody.Detail]? = nil,
+         budget: PivotBudgetFailure? = nil) {
         self.status = status
         self.code = code
         self.message = message
         self.details = details
+        self.budget = budget
     }
 }
 
@@ -198,6 +201,7 @@ struct APIErrorBody: Content {
     let code: String
     let message: String
     var details: [Detail]? = nil
+    var budget: PivotBudgetFailure? = nil
 }
 
 struct PrivateAPIResponses: AsyncMiddleware {
@@ -207,7 +211,8 @@ struct PrivateAPIResponses: AsyncMiddleware {
             response = try await next.respond(to: request)
         } catch let problem as APIProblem {
             response = Response(status: problem.status)
-            try response.content.encode(APIErrorBody(code: problem.code, message: problem.message, details: problem.details))
+            try response.content.encode(APIErrorBody(code: problem.code, message: problem.message, details: problem.details,
+                                                     budget: problem.budget))
         }
         response.headers.replaceOrAdd(name: .cacheControl, value: "no-store")
         return response

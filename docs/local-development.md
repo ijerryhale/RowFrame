@@ -378,7 +378,7 @@ and select **Estimate fields**. Row permissions and the current dataset
 inputs scope the sample. The service samples at most 1,000 rows in database
 read order with a one-second query deadline. Column estimates use the
 distinct values actually observed, including a separate position for NULL.
-They are sample minimums for one field at a time. Run checks the actual
+The sample preview shows lower bounds for individual fields. Run checks the actual
 pivot limits.
 
 Under **Inputs**, set or edit a selection using the control for its type.
@@ -548,13 +548,25 @@ and session. Unscoped requests supersede other unscoped work in the session.
 Lookup and cancellation use the session that started the query and its
 current effective permissions.
 
-The service accepts up to eight concurrent database reads, 500 result groups,
-100 paths per axis, and 10,000 logical measure cells per pivot, including
-subtotals and totals. It returns up to 100 members per page. The database applies a
-two-second statement limit and a two-second metadata-lock wait limit. Result
-cells contain exact strings for amounts and counts. Member search matches
-literal substrings of IDs and labels within the permitted rows. Use the next
-cursor in the same session and search while permissions remain current.
+The service accepts up to eight concurrent pivot, member-search, and field-preview
+reads. Each pivot allows 500 result groups, 100 paths per axis, and 10,000
+logical cells. The logical cell count multiplies all row paths, column paths,
+and selected measures. The limits include subtotals and totals. Even a sparse
+pivot counts empty intersections toward the cell budget.
+
+Run and Refresh check the layout before execution and the actual counts before
+returning a result. An over-budget layout returns HTTP 422. A query that exceeds
+a limit during collection returns a failed query with the exceeded budget and
+its lower bound. A failed refresh keeps the timestamped last successful grid
+after the service reconfirms access. Use the builder's filter, coarser date
+bucket, or move-to-Rows action when available, then run and save the edited
+report to refresh it with the narrower scope.
+
+The database applies a two-second statement limit and a two-second metadata-lock
+wait limit. RowFrame also caps a running pivot at six seconds. Member search
+returns up to 100 members per page and matches literal substrings of IDs and
+labels within the permitted rows. Use the next cursor in the same session and
+search while permissions remain current.
 
 The v1 result keeps the sparse detail `cells` and adds a `totals` array with
 explicit `rowLevel` and `columnLevel` fields. Zero means the corresponding
