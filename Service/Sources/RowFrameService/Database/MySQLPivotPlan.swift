@@ -385,8 +385,21 @@ struct MySQLPivotPlan: Sendable {
         }
     }
 
+    struct Grouping: Sendable {
+        let scope: String
+        let branches: [String]
+        let binds: [MySQLData]
+
+        var union: String {
+            let selects = branches.enumerated().map { index, branch in
+                (index == 0 ? MySQLPivotSQL.select : "SELECT") + branch
+            }
+            return scope + selects.joined(separator: "\nUNION ALL\n") + "\nLIMIT \(MySQLPivotSQL.maxGroups + 1)"
+        }
+    }
+
     enum Execution: Sendable {
-        case statement(String, [MySQLData])
+        case grouped(Grouping)
         case overBudget(PivotBudgetFailure)
     }
 
@@ -531,7 +544,7 @@ struct MySQLPivotPlan: Sendable {
         let levels = (0...rowCount).reversed().flatMap { rowLevel in
             (0...columnCount).reversed().map { columnLevel in (rowLevel, columnLevel) }
         }
-        let branches = levels.enumerated().map { index, level in
+        let branches = levels.map { level in
             let (rowLevel, columnLevel) = level
             let required = MeasureRollup.required(rowLevel: rowLevel, columnLevel: columnLevel,
                                                   rowDepth: rowCount, columnDepth: columnCount)
@@ -547,7 +560,6 @@ struct MySQLPivotPlan: Sendable {
                 }
             }
             let projection = ["\(rowLevel) AS row_level", "\(columnLevel) AS column_level"] + dimensions + values + currency.projection + joinProjection
-            let select = index == 0 ? MySQLPivotSQL.select : "SELECT"
             let groupModifier = needsSortedGrouping && !groupColumns.isEmpty ? " SQL_BIG_RESULT" : ""
             let grouping: String
             if !groupColumns.isEmpty {
@@ -556,14 +568,12 @@ struct MySQLPivotPlan: Sendable {
                 // An unsupported grand total still returns a single aggregate group.
                 grouping = allowed.contains(true) ? "" : " HAVING COUNT(*) >= 0"
             }
-            return "\(select)\(groupModifier) \(projection.joined(separator: ", ")) FROM scoped_rows\(currency.whereClause)\(grouping)"
+            return "\(groupModifier) \(projection.joined(separator: ", ")) FROM scoped_rows\(currency.whereClause)\(grouping)"
         }
         let selectedColumns = readColumns.isEmpty ? "1 AS scope_marker"
             : readColumns.sorted().map(MySQLCatalogView.quote).joined(separator: ", ")
         let scope = "scoped_rows AS (SELECT \(selectedColumns) FROM \(source.from) \(predicates.whereClause))"
-        let sql = source.with([scope + currency.cte]) + branches.joined(separator: "\nUNION ALL\n") +
-            "\nLIMIT \(MySQLPivotSQL.maxGroups + 1)"
-        execution = .statement(sql, predicates.binds)
+        execution = .grouped(.init(scope: source.with([scope + currency.cte]), branches: branches, binds: predicates.binds))
     }
 
     func result(from groups: [MySQLRow]) throws -> (result: PivotResult, counts: PivotDiagnostics.Counts) {

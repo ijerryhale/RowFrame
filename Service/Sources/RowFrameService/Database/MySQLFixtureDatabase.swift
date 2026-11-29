@@ -75,8 +75,8 @@ struct MySQLFixtureDatabase: Sendable {
     func read(_ plan: MySQLPivotPlan, on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl) async throws
         -> (result: PivotResult, counts: PivotDiagnostics.Counts) {
         switch plan.execution {
-        case .statement(let sql, let binds):
-            let rows = try await query(sql, binds: binds, on: eventLoop, logger: logger, control: control)
+        case .grouped(let grouping):
+            let rows = try await query(grouping.union, binds: grouping.binds, on: eventLoop, logger: logger, control: control)
             return try plan.result(from: rows)
         case .overBudget(let failure):
             throw failure
@@ -98,6 +98,16 @@ struct MySQLFixtureDatabase: Sendable {
         _ sql: String, binds: [MySQLData], on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl,
         statementMilliseconds: Int = MySQLPivotSQL.statementTimeMilliseconds
     ) async throws -> [MySQLRow] {
+        try await withReadConnection(on: eventLoop, logger: logger, control: control, statementMilliseconds: statementMilliseconds) { connection in
+            try await connection.query(sql, binds).get()
+        }
+    }
+
+    func withReadConnection<T>(
+        on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl,
+        statementMilliseconds: Int = MySQLPivotSQL.statementTimeMilliseconds,
+        _ read: (MySQLConnection) async throws -> T
+    ) async throws -> T {
         try await control.check()
         let connection = try await mysql.open(on: eventLoop)
         do {
@@ -109,10 +119,10 @@ struct MySQLFixtureDatabase: Sendable {
                 "SET SESSION max_execution_time = \(statementMilliseconds), SESSION lock_wait_timeout = \(lockSeconds), SESSION div_precision_increment = 4"
             ).get()
             try await control.check()
-            let rows = try await connection.query(sql, binds).get()
+            let result = try await read(connection)
             await control.finish()
             try await connection.close().get()
-            return rows
+            return result
         } catch {
             await control.finish()
             _ = try? await connection.close().get()

@@ -201,6 +201,11 @@ node Database/check-joins.mjs
 node Database/check-joined-pivots.mjs
 node Database/check-query-diagnostics.mjs
 
+if [[ ${ROWFRAME_GROUPING_BENCHMARK:-0} == 1 ]]; then
+    "${mysql[@]}" < Database/grouping-benchmark-fixture.sql
+    swift test --package-path Service --filter MySQLGroupingBenchmark
+fi
+
 case "$browser_mode" in
     --browser)
         "${mysql[@]}" < Database/fixture.sql

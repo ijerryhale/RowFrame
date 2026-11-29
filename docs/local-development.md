@@ -581,6 +581,8 @@ aggregate at level zero on the opposite axis provides the value for measure
 sorting. Use `measureRollups` to distinguish unsupported aggregations from
 null aggregate values. Detail, subtotals, and totals use one MySQL statement
 over the same authorized, filtered row set.
+See the [MySQL grouping benchmark](rf43-grouping-benchmark.md) for the
+strategy comparison, selection decision, and reproduction steps.
 
 Cancellation marks the API result cancelled immediately. A second connection
 using the same query account sends `KILL QUERY` for the dedicated work

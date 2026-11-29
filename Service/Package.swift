@@ -27,5 +27,6 @@ let package = Package(
             ],
             resources: [.copy("Resources/openapi.yaml")]
         ),
+        .testTarget(name: "RowFrameServiceTests", dependencies: ["RowFrameService"]),
     ]
 )
