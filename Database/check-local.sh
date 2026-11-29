@@ -37,7 +37,7 @@ mysql_reports=("$mysql_bin" --defaults-file="$work/report.cnf" "${options[@]}")
     FROM rowframe_fixture.approved_order_details
     WHERE customer_number = 124 AND product_line_id = 12
     GROUP BY customer_number, product_line_id;
-    SELECT line_amount FROM rowframe_fixture.approved_order_details WHERE order_number = 10100 AND product_code = 'LEGACY_SAMPLE_ITEM';
+    SELECT line_amount FROM rowframe_fixture.approved_order_details WHERE order_number = 10001 AND product_code = 'CAMP_TENT_2';
 " > "$work/mysql.tsv"
 node --input-type=module - "$work/probe.json" "$work/mysql.tsv" <<'JS'
 import assert from "node:assert/strict";
@@ -47,7 +47,7 @@ const probe = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const [totals, exactLineAmount] = readFileSync(process.argv[3], "utf8").trimEnd().split("\n");
 const [customerNumber, productLineId, sumLineAmount, rowCount] = totals.split("\t");
 assert.equal(customerNumber, "124");
-assert.equal(exactLineAmount, "4080.00");
+assert.equal(exactLineAmount, "909.65");
 assert.deepEqual(
   [probe.customerNumber, probe.productLineId, probe.sumLineAmount, probe.rowCount, probe.exactLineAmount],
   [customerNumber, productLineId, sumLineAmount, rowCount, exactLineAmount],
@@ -83,7 +83,7 @@ expect_denied() {
 }
 
 expect_denied 'UPDATE rowframe_fixture.approved_order_details SET line_amount = line_amount WHERE 1 = 0' "${mysql_query[@]}"
-expect_denied 'SELECT orderNumber FROM rowframe_fixture.orderdetails LIMIT 0' "${mysql_query[@]}"
+expect_denied 'SELECT order_number FROM rowframe_fixture.sales_order_items LIMIT 0' "${mysql_query[@]}"
 expect_denied 'SELECT order_number FROM rowframe_fixture.approved_order_details LIMIT 0' "${mysql_reports[@]}"
 expect_denied 'UPDATE rowframe_reports.saved_reports SET name = name WHERE 1 = 0' "${mysql_query[@]}"
 expect_denied "INSERT INTO rowframe_reports.saved_reports (id) SELECT '00000000-0000-0000-0000-000000000000' WHERE 1 = 0" "${mysql_query[@]}"

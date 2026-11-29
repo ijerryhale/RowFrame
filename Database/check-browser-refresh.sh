@@ -7,18 +7,18 @@ mysql=("${MYSQL_BIN:-mysql}" --defaults-file="$ROWFRAME_MYSQL_TEST_ADMIN_CNF"
 
 customer_number=124
 product_line_id=12
-IFS=$'\t' read -r order_number product_code line_number < <("${mysql[@]}" --execute="
-    SELECT orders.orderNumber, products.productCode,
-           COALESCE((SELECT MAX(orderLineNumber) FROM rowframe_fixture.orderdetails
-                     WHERE orderNumber = orders.orderNumber), 0) + 1
-    FROM rowframe_fixture.orders AS orders
-    JOIN rowframe_fixture.products AS products ON products.productLine = 'Classic Cars'
-    WHERE orders.customerNumber = $customer_number
-      AND NOT EXISTS (SELECT 1 FROM rowframe_fixture.orderdetails
-                      WHERE orderNumber = orders.orderNumber AND productCode = products.productCode)
-    ORDER BY orders.orderNumber, products.productCode
+IFS=$'\t' read -r order_number product_id line_number < <("${mysql[@]}" --execute="
+    SELECT orders.order_number, products.product_id,
+           COALESCE((SELECT MAX(line_number) FROM rowframe_fixture.sales_order_items
+                     WHERE order_number = orders.order_number), 0) + 1
+    FROM rowframe_fixture.sales_orders AS orders
+    JOIN rowframe_fixture.sales_products AS products ON products.product_line_id = $product_line_id
+    WHERE orders.customer_number = $customer_number
+      AND NOT EXISTS (SELECT 1 FROM rowframe_fixture.sales_order_items
+                      WHERE order_number = orders.order_number AND product_id = products.product_id)
+    ORDER BY orders.order_number, products.product_id
     LIMIT 1;")
-[[ "$order_number" =~ ^[0-9]+$ && "$product_code" =~ ^[[:alnum:]_]+$ && "$line_number" =~ ^[0-9]+$ ]]
+[[ "$order_number" =~ ^[0-9]+$ && "$product_id" =~ ^[0-9]+$ && "$line_number" =~ ^[0-9]+$ ]]
 
 totals() {
     "${mysql[@]}" --execute="
@@ -30,9 +30,9 @@ totals() {
 
 cleanup() {
     "${mysql[@]}" --execute="
-        DELETE FROM rowframe_fixture.orderdetails
-        WHERE orderNumber = $order_number AND productCode = '$product_code'
-          AND quantityOrdered = 1 AND priceEach = 0.05 AND orderLineNumber = $line_number;"
+        DELETE FROM rowframe_fixture.sales_order_items
+        WHERE order_number = $order_number AND product_id = $product_id
+          AND quantity_ordered = 1 AND unit_price = 0.05 AND line_number = $line_number;"
     printf '\nSQL after cleanup (customer number, product line, amount, count)\n'
     totals
 }
@@ -44,8 +44,8 @@ totals
 read -rp 'Press Enter after running, saving, and reopening the browser report to add a 0.05 line. '
 
 "${mysql[@]}" --execute="
-    INSERT INTO rowframe_fixture.orderdetails (orderNumber, productCode, quantityOrdered, priceEach, orderLineNumber)
-    VALUES ($order_number, '$product_code', 1, 0.05, $line_number);"
+    INSERT INTO rowframe_fixture.sales_order_items (order_number, product_id, line_number, quantity_ordered, unit_price)
+    VALUES ($order_number, $product_id, $line_number, 1, 0.05);"
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM

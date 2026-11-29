@@ -63,9 +63,11 @@ bash Database/check-workspace-workflow.sh --browser
 If the MySQL binaries are outside your PATH, set `MYSQL_BIN` and `MYSQLD_BIN`
 to their absolute paths. When the workflow says the fixture is running, open
 [RowFrame](https://127.0.0.1:8443), choose **Fixture workspace — Development**,
-and sign in as **Fixture analyst**. Open **Order details**, put **Customer country**
-on Rows and **Product line** on Columns, then add **Row count** to Values and
-select **Run**. Press Enter in the fixture terminal to shut down the stack.
+and sign in as **Fixture analyst**. The fixture contains original synthetic
+wholesale orders for an outdoor equipment supplier. Open **Order details**,
+put **Customer country** on Rows and **Product line** on Columns, then add
+**Sum of line amount** and **Row count** to Values and select **Run**. Press
+Enter in the fixture terminal to shut down the stack.
 
 ### Local MySQL fixture
 

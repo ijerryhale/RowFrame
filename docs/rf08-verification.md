@@ -1,6 +1,6 @@
 # RF08 milestone verification
 
-This record describes the previous fixture. See the [local development guide](local-development.md#local-mysql-fixture) for the current historical sales sample workflow.
+This record describes an earlier fixture. See the [local development guide](local-development.md#local-mysql-fixture) for the current sales fixture.
 
 Run recorded on November 27, 2026, against RF07 commit `06deee2`. The local
 stack used macOS 27.2.1 on Apple silicon, Node.js 24.22.3, MySQL 26.10.0, and

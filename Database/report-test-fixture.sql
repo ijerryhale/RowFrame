@@ -1,4 +1,4 @@
--- Disposable report cases with historical sales sample reporting fields. The controlled
+-- Disposable cases for the same order and item reporting views. The controlled
 -- data covers duplicate labels, exact decimals, permissions and refreshes.
 CREATE SCHEMA rowframe_fixture_cases;
 

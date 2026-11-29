@@ -37,15 +37,15 @@ Open **Order details** in the workspace's dataset browser. Press Ctrl-C in the
 terminal to stop both processes. Add `--no-open` to print the URLs without
 opening a browser. Use the [workspace chooser](https://127.0.0.1:8443) to pick
 **Fixture verification workspace — Test**. **Fixture analyst** can use the
-same historical sales sample datasets there with a separate set of saved reports.
+same sales datasets there with a separate set of saved reports.
 
 For live pivots or saved reports, set up the [local MySQL fixture](#local-mysql-fixture).
 
 In Development, **Fixture analyst** and **Fixture peer analyst** can see
 all published fields and measures. **Fixture restricted analyst** can use
 Customer, Row count, and Distinct count of customer in **Order details**.
-Both datasets scope this role to Sample Customer 124 (124) and
-Sample Customer 141 (141). **Workspace member without dataset access**
+Both datasets scope this role to Cedar & Coast Outfitters (124) and
+Harbor Trail Supply (141). **Workspace member without dataset access**
 can sign in and has an empty catalog.
 
 The fixture provider process listens on loopback at `https://127.0.0.1:8444`
@@ -93,16 +93,19 @@ bash Database/provision-local.sh
 bash Database/make-local-tls.sh .mysql/tls
 ```
 
-The seed imports the eight historical sales sample tables into `rowframe_fixture`.
-Provisioning can be repeated and keeps any existing historical sales sample rows in that
-schema. It creates two reporting views. The service query account can select
-the approved views. A separate account can select, insert, update, and delete
-only `rowframe_reports.saved_reports`. Both accounts are restricted to
-loopback and require TLS. Generated passwords are kept under the ignored
-`.mysql` directory. To switch an existing fixture, stop RowFrame, rerun
-`Database/provision-local.sh`, and then launch the app. RowFrame's provisioning
-uses its own schema, leaving a separately imported `historical_sample` schema and
-any previous fixture tables in place.
+The original synthetic seed represents an outdoor equipment wholesaler. It
+generates 51 retail customers across six countries, 24 products in six lines,
+307 orders, and 921 order items from January 2024 through February 2025.
+Prices and totals are exact USD decimals. The seed uses `sales_*` tables in
+`rowframe_fixture` and publishes the two reporting views there. To switch an
+existing local installation, stop RowFrame, rerun provisioning, then restart
+the app. Saved reports stay in `rowframe_reports`. Reports that refer to old
+sample members may need current selections.
+
+The service query account can select the approved views. A separate account
+can select, insert, update, and delete only `rowframe_reports.saved_reports`.
+Both accounts are restricted to loopback and require TLS. Generated passwords
+are kept under the ignored `.mysql` directory.
 
 Place `ca.pem`, `server-cert.pem`, and `server-key.pem` in a private directory
 readable by the MySQL daemon. Use an absolute path in the MySQL admin session
@@ -126,10 +129,10 @@ bash Database/check-local.sh
 
 The verification command runs independently of the web server. It checks the
 TLS session and emits exact JSON strings for the IDs, amounts, and count. On a
-fresh fixture the Classic Cars group for Sample Customer 124 (124)
-returns a line amount of `262082.29` across `67` details. The checks compare the JSON to direct SQL,
-reject an unrelated CA, and confirm the accounts cannot cross their grant
-boundaries.
+fresh fixture the Camping & Shelter group for Cedar & Coast Outfitters (124)
+returns a line amount of `6257.65` across four items. The checks compare the
+JSON to direct SQL, reject an unrelated CA, and confirm each account's grant
+boundary.
 
 Use `ROWFRAME_MYSQL_HOST` and `ROWFRAME_MYSQL_PORT` to override
 `127.0.0.1:3306`, `ROWFRAME_MYSQL_CA` to select a different CA file, or
@@ -398,7 +401,7 @@ values. Errors point to the selection or control that needs attention.
 
 The automated disposable workflow expands the status dimension for one test
 customer to exercise wide estimates, result limits, and member pagination.
-The manual browser fixture serves the historical sales sample sample.
+The manual browser fixture serves the wholesale sales sample.
 
 The default references resolve to the local MySQL CA and query password file
 configured above. To define other references, point
@@ -516,8 +519,8 @@ the row and column fields and keeps the applied filters and ordered values.
 Start the local identity provider and RowFrame with the MySQL fixture configured.
 In the browser, choose **Order details**, add **Customer** to **Rows** and
 **Product line** to **Columns**, then add **Sum of line amount** and **Row count**
-to **Values**. Filter Customer to **Sample Customer 124** and select
-**Run**. Its **Classic Cars** cell shows `262082.29` and `67`. Select **Cancel**
+to **Values**. Filter Customer to **Cedar & Coast Outfitters** and select
+**Run**. Its **Camping & Shelter** cell shows `USD 6,257.65` and `4`. Select **Cancel**
 while a pivot is running to stop it and clear the result area.
 
 With multiple fields on an axis, use the header buttons to expand or collapse
@@ -655,7 +658,7 @@ settings, concurrent writes, report actions, and isolation across owners and
 workspaces. For a manual refresh check, run the workflow with `--browser` and
 use its printed environment settings with
 `bash Database/check-browser-refresh.sh`. The script temporarily adds a
-`0.05` Classic Cars line for customer 124 and removes it after the refresh.
+`0.05` Camping & Shelter item for customer 124 and removes it after the refresh.
 
 ## Desktop browser targets
 

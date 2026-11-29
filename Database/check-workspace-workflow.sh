@@ -176,7 +176,7 @@ kill -0 "$provider_pid" "$service_pid"
 
 node Identity/check-sign-in.mjs
 bash Database/check-local.sh
-node Database/check-historical-sales-fixture.mjs
+node Database/check-sales-fixture.mjs
 "${mysql[@]}" < Database/report-test-fixture.sql
 node Database/check-pivots.mjs
 node Database/check-reports.mjs

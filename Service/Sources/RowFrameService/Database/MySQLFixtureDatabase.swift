@@ -56,9 +56,9 @@ struct MySQLFixtureDatabase: Sendable {
             FROM \(source.sql)
             WHERE order_number = ? AND product_code = ?
             LIMIT 1
-            """, [.init(int: 10100), .init(string: "LEGACY_SAMPLE_ITEM")]).get()
+            """, [.init(int: 10001), .init(string: "CAMP_TENT_2")]).get()
         guard let total = totals.first, let line = exact.first else {
-            throw StartupError("Expected historical sales sample records are missing from the approved MySQL view.")
+            throw StartupError("Expected sales fixture records are missing from the approved MySQL view.")
         }
 
         return try MySQLFixtureReading(

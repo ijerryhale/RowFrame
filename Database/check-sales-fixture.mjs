@@ -37,35 +37,41 @@ async function values(caller, definition) {
     assert.ok(["queued", "running"].includes(pivot.status), JSON.stringify(pivot));
     await setTimeout(100);
   }
-  assert.fail("The historical sales sample pivot did not finish.");
+  assert.fail("The sales fixture pivot did not finish.");
 }
 
 const broad = await analyst("fixture-analyst");
 const restricted = await analyst("fixture-restricted");
 const totals = sql(`
-  SELECT COUNT(*), SUM(quantityOrdered * priceEach), SUM(quantityOrdered)
-  FROM rowframe_fixture.orderdetails
+  SELECT COUNT(*), SUM(quantity_ordered * unit_price), SUM(quantity_ordered)
+  FROM rowframe_fixture.sales_order_items
 `);
-assert.deepEqual(totals, ["2996", "9604190.61", "105516"]);
+assert.deepEqual(totals, ["921", "359364.51", "5994"]);
 assert.deepEqual(await values(broad, {
   datasetId: "order-details", measures: ["row-count", "sum-line-amount", "sum-quantity-ordered"],
 }), totals);
 
-assert.deepEqual(sql("SELECT COUNT(*) FROM rowframe_fixture.orders"), ["326"]);
-const orders = {
-  datasetId: "orders", measures: ["row-count"],
-  inputs: [{ inputId: "selected-customer", value: { type: "member", value: "124" } }],
-  filters: [{ fieldId: "order-date", operator: "greaterThanOrEqual", value: { type: "date", value: "2004-01-01" } }],
-};
-assert.deepEqual(await values(broad, orders), sql(`
-  SELECT COUNT(*) FROM rowframe_fixture.orders WHERE customerNumber = 124 AND orderDate >= '2004-01-01'
-`));
+assert.deepEqual(sql("SELECT COUNT(*), COUNT(DISTINCT customer_number) FROM rowframe_fixture.sales_orders"), ["307", "51"]);
+for (const customer of ["124", "1047"]) {
+  const orders = {
+    datasetId: "orders", measures: ["row-count"],
+    inputs: [{ inputId: "selected-customer", value: { type: "member", value: customer } }],
+    filters: [{ fieldId: "order-date", operator: "greaterThanOrEqual", value: { type: "date", value: "2024-07-01" } }],
+  };
+  const filtered = sql(`
+    SELECT COUNT(*) FROM rowframe_fixture.sales_orders WHERE customer_number = ${customer} AND order_date >= '2024-07-01'
+  `);
+  assert.ok(Number(filtered[0]) > 0 && Number(filtered[0]) < 6, "The date filter should keep a subset of the basket history.");
+  assert.deepEqual(await values(broad, orders), filtered);
+}
 
 const { members } = await body(await restricted.get("/api/v1/datasets/order-details/fields/customer/members"), 200);
-assert.deepEqual(members.map(({ id }) => id), ["124", "141"]);
+assert.deepEqual(members.map(({ id, label }) => [id, label]), [
+  ["124", "Cedar & Coast Outfitters"], ["141", "Harbor Trail Supply"],
+]);
 assert.deepEqual(await values(restricted, { datasetId: "order-details", measures: ["row-count"] }), sql(`
-  SELECT COUNT(*) FROM rowframe_fixture.orderdetails AS details
-  JOIN rowframe_fixture.orders AS orders USING (orderNumber)
-  WHERE customerNumber IN (124, 141)
+  SELECT COUNT(*) FROM rowframe_fixture.sales_order_items AS items
+  JOIN rowframe_fixture.sales_orders AS orders USING (order_number)
+  WHERE customer_number IN (124, 141)
 `));
-console.log("Verified historical sales sample report grains, exact totals, date filters, and restricted customer scope.");
+console.log("Verified the sales fixture's order and item grains, exact totals, date filters, and restricted customer scope.");
