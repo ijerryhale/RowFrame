@@ -62,7 +62,20 @@ enum RowFrameService {
 
         app.http.server.configuration.hostname = "127.0.0.1"
         app.http.server.configuration.port = 8443
-        app.middleware.use(FileMiddleware(publicDirectory: webRoot.path, defaultFile: "index.html"))
+        // Vapor's HTTP trace logs raw headers and body buffers. Keep it off even
+        // when the dedicated application loggers are running at trace level.
+        app.logger.logLevel = max(app.logger.logLevel, .info)
+        var middleware = Middlewares()
+        middleware.use(RequestCorrelation())
+        middleware.use(ErrorMiddleware { _, error in
+            let abort = error as? any AbortError
+            let response = Response(status: abort?.status ?? .internalServerError, headers: abort?.headers ?? [:])
+            response.headers.replaceOrAdd(name: .cacheControl, value: "no-store")
+            try? response.content.encode(APIErrorBody(code: "request_failed", message: "RowFrame could not complete the request."))
+            return response
+        })
+        middleware.use(FileMiddleware(publicDirectory: webRoot.path, defaultFile: "index.html"))
+        app.middleware = middleware
 
         let v1 = app.grouped("api", "v1")
         let providers = try DevelopmentOIDC.configure(app, certificatePath: certificatePath)

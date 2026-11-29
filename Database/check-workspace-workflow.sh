@@ -164,7 +164,8 @@ JS
 
 node Identity/provider.mjs > "$work/provider.log" 2>&1 &
 provider_pid=$!
-"$verifier" serve --log trace > "$work/service.log" 2>&1 &
+export ROWFRAME_TEST_SERVICE_LOG="$work/service.log"
+"$verifier" serve --log trace > "$ROWFRAME_TEST_SERVICE_LOG" 2>&1 &
 service_pid=$!
 curl_tls=(curl -fsS --cacert "$NODE_EXTRA_CA_CERTS" --retry 8 --retry-connrefused --retry-delay 1 --connect-timeout 2 --max-time 5)
 for port in 8444 8445; do
@@ -198,6 +199,7 @@ node Database/check-date-buckets.mjs
 node Database/check-joins.mjs
 "${mysql[@]}" < Database/joined-pivot-fixture.sql
 node Database/check-joined-pivots.mjs
+node Database/check-query-diagnostics.mjs
 
 case "$browser_mode" in
     --browser)

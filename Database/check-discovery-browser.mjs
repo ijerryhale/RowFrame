@@ -936,6 +936,22 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
       await visible("Report duplicated.");
       await openTab(name);
     };
+    const idFor = (name) => sql(`SELECT id FROM rowframe_reports.saved_reports WHERE workspace_id='${workspace}'
+      AND owner_id='fixture-analyst' AND name='${name}'`);
+    const watchedRefreshes = () => evaluate(() => JSON.parse(sessionStorage.getItem("rf42-refresh-starts") ?? "[]"));
+    const watchRefreshes = () => evaluate(() => {
+      sessionStorage.setItem("rf42-refresh-starts", "[]");
+      const original = window.fetch;
+      window.fetch = (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input, location.href);
+        const match = /^\/api\/v1\/reports\/([^/]+)\/refresh$/.exec(url.pathname);
+        if (match && (init?.method ?? (input instanceof Request ? input.method : "GET")) === "POST") {
+          const ids = JSON.parse(sessionStorage.getItem("rf42-refresh-starts") ?? "[]");
+          sessionStorage.setItem("rf42-refresh-starts", JSON.stringify([...ids, match[1]]));
+        }
+        return original(input, init);
+      };
+    });
 
     await navigate(app + "/");
     await keyboardOpen("order details", "Order details");
@@ -1026,19 +1042,45 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
       assert.deepEqual(await draft(), dirtyDraft);
       assert.equal(await evaluate(() => !!document.querySelector(".pivot-results time")), false);
 
+      const activeIds = [idFor(lines), idFor(orders)].sort();
+      const assertOnlyRunningReportsSent = async () => assert.deepEqual((await watchedRefreshes()).sort(), activeIds);
+      await watchRefreshes();
+      await withLockedOrderDetails(async () => {
+        await button("Refresh All");
+        await status(lines, "Refreshing");
+        await status(orders, "Refreshing");
+        await status(copy, "Queued");
+        await assertOnlyRunningReportsSent();
+        await button("Sign out");
+        await waitFor(() => !!document.querySelector(".sign-in-form") && !document.querySelector(".open-reports"));
+      }, true);
+      await assertOnlyRunningReportsSent();
+
+      await signIn("fixture-analyst", workspace);
+      for (const [index, name] of [lines, orders, copy].entries()) {
+        if (index > 0) await button("Browse datasets");
+        await select(".report-pickers label select", idFor(name));
+        await openTab(name);
+      }
+      await watchRefreshes();
       await button("Switch workspace");
       await select("#sign-in-workspace", otherWorkspace);
       await withLockedOrderDetails(async () => {
         await button("Refresh All");
         await status(copy, "Queued");
+        await status(lines, "Refreshing");
+        await status(orders, "Refreshing");
+        await assertOnlyRunningReportsSent();
         await click(".sign-in-form button");
         await waitFor(() => !!document.querySelector('button[name="account"]'));
       }, true);
+      await finishSignIn("fixture-analyst");
+      await assertOnlyRunningReportsSent();
     } finally {
       sql("DELETE FROM rowframe_fixture_cases.orderdetails WHERE order_number=18446744073709551036;" +
         "DELETE FROM rowframe_fixture_cases.orders WHERE order_number=18446744073709551036");
     }
-    console.log("Verified bounded Refresh All, independently cancelled and timed-out reports, fresh SQL results, and preserved unsaved changes.");
+    console.log("Verified independent refreshes and discarded queued work on sign-out and workspace switch.");
   }
 
   let pagingCreated = false;
@@ -1325,7 +1367,6 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
 
     await signIn("fixture-analyst", workspace);
     await checkRefreshAll();
-    await finishSignIn("fixture-analyst");
     assert.equal(await evaluate(() => !!document.querySelector(".open-reports, .report-editor")), false);
     await button("Sign out");
 

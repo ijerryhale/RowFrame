@@ -18,7 +18,9 @@ actor PivotJobs {
         let reportScope: UUID?
         let permissions: PivotPermissions
         let work: MySQLReadControl
+        let diagnostics: PivotDiagnostics
         var response: PivotJobStatus
+        var executionStarted: ContinuousClock.Instant?
         var finishedAt: ContinuousClock.Instant?
     }
 
@@ -33,7 +35,7 @@ actor PivotJobs {
 
     func start(
         _ plan: MySQLPivotPlan, session: BrowserSession, reportScope: UUID?, access: WorkspaceAccess, database: MySQLFixtureDatabase,
-        on loop: any EventLoop, logger: Logger
+        on loop: any EventLoop, diagnostics: PivotDiagnostics
     ) async throws -> PivotJobStatus {
         try session.requireActive()
         guard try await isCurrent(plan.permissions, access: access, on: loop) else {
@@ -53,8 +55,10 @@ actor PivotJobs {
         let id = UUID().uuidString.lowercased()
         let work = MySQLReadControl()
         let response = PivotJobStatus(queryId: id, status: .queued)
-        entries[id] = Entry(owner: owner, reportScope: reportScope, permissions: plan.permissions, work: work, response: response)
-        Task { await run(id, work: work, plan: plan, database: database, on: loop, logger: logger) }
+        entries[id] = Entry(owner: owner, reportScope: reportScope, permissions: plan.permissions, work: work,
+                            diagnostics: diagnostics, response: response)
+        diagnostics.accepted(queryID: id)
+        Task { await run(id, work: work, plan: plan, database: database, on: loop) }
         return response
     }
 
@@ -133,14 +137,15 @@ actor PivotJobs {
         return try await entry(id, session: session, access: access, on: loop).response
     }
 
-    func cancel(_ id: String, session: BrowserSession, access: WorkspaceAccess, on loop: any EventLoop) async throws {
+    func cancel(_ id: String, session: BrowserSession, access: WorkspaceAccess, on loop: any EventLoop, requestID: UUID) async throws {
         try session.requireActive()
         prune()
         switch try await entry(id, session: session, access: access, on: loop).response.status {
         case .queued, .running:
-            terminate(id, status: .cancelled)
+            PivotDiagnostics.cancel(requestID: requestID, queryID: id)
+            terminate(id, status: .cancelled, reason: .requested)
         case .cancelled:
-            break
+            PivotDiagnostics.cancel(requestID: requestID, queryID: id)
         case .completed, .failed:
             throw APIProblem(.conflict, code: "query_finished", message: "The query already finished.")
         }
@@ -148,7 +153,7 @@ actor PivotJobs {
 
     func endSession(owner: String) {
         for (id, entry) in entries where entry.owner == owner {
-            terminate(id, status: .cancelled)
+            terminate(id, status: .cancelled, reason: .sessionEnded)
             entries.removeValue(forKey: id)
         }
         for read in directReads.values where read.owner == owner {
@@ -158,23 +163,25 @@ actor PivotJobs {
 
     private func supersede(owner: String, reportScope: UUID?) {
         for (id, entry) in entries where entry.owner == owner && entry.reportScope == reportScope && entry.finishedAt == nil {
-            terminate(id, status: .cancelled)
+            terminate(id, status: .cancelled, reason: .superseded)
         }
     }
 
     private func run(
         _ id: String, work: MySQLReadControl, plan: MySQLPivotPlan,
-        database: MySQLFixtureDatabase, on loop: any EventLoop, logger: Logger
+        database: MySQLFixtureDatabase, on loop: any EventLoop
     ) async {
         defer { activeReads -= 1 }
         guard entries[id]?.response.status == .queued else { return }
         entries[id]?.response = .init(queryId: id, status: .running)
+        let started = ContinuousClock.now
+        entries[id]?.executionStarted = started
 
-        let expires = ContinuousClock.now.advanced(by: Self.pivotDeadline)
+        let expires = started.advanced(by: Self.pivotDeadline)
         let deadline = Task {
             do {
                 try await Task.sleep(until: expires, clock: .continuous)
-                terminate(id, status: .failed, error: Self.timeout)
+                terminate(id, status: .failed, reason: .serviceDeadline, error: Self.timeout)
             } catch is CancellationError {
                 return
             }
@@ -182,43 +189,59 @@ actor PivotJobs {
         defer { deadline.cancel() }
 
         let response: PivotJobStatus
+        var reason: PivotDiagnostics.Reason?
+        var counts: PivotDiagnostics.Counts?
         do {
-            let result = try await database.read(plan, on: loop, logger: logger, control: work)
-            response = .init(queryId: id, status: .completed, result: result)
+            let reading = try await database.read(plan, on: loop, logger: PivotDiagnostics.logger, control: work)
+            counts = reading.counts
+            response = .init(queryId: id, status: .completed, result: reading.result)
         } catch MySQLReadFailure.timedOut {
+            reason = .databaseTimeout
             response = .init(queryId: id, status: .failed, error: Self.timeout)
         } catch MySQLReadFailure.sourceChanged {
+            reason = .sourceChanged
             response = .init(queryId: id, status: .failed, error: .init(
                 code: "dataset_source_changed", message: "The source columns or grants changed. Reopen the dataset and check its fields."
             ))
         } catch let failure as PivotBudgetFailure {
+            reason = .resultBudget
             response = .init(queryId: id, status: .failed, error: failure.errorBody)
         } catch MySQLReadFailure.currencyScopeRequired {
+            reason = .currencyScope
             response = .init(queryId: id, status: .failed, error: .init(
                 code: "currency_scope_required", message: "Filter to a single known currency or choose an approved normalized measure."
             ))
         } catch MySQLReadFailure.joinFanOut {
+            reason = .joinFanOut
             response = .init(queryId: id, status: .failed, error: .init(
                 code: "join_fanout", message: "An attached join target contains repeated keys. Review the join before running the report."
             ))
         } catch {
+            reason = .queryFailed
             response = .init(queryId: id, status: .failed, error: .init(
                 code: "query_failed", message: "The database could not complete the pivot."
             ))
         }
         guard entries[id]?.response.status == .running else { return }
         guard ContinuousClock.now < expires else {
-            terminate(id, status: .failed, error: Self.timeout)
+            terminate(id, status: .failed, reason: .serviceDeadline, error: Self.timeout)
             return
         }
-        entries[id]?.response = response
-        entries[id]?.finishedAt = .now
+        finish(response, reason: reason, counts: counts)
     }
 
-    private func terminate(_ id: String, status: PivotJobStatus.State, error: APIErrorBody? = nil) {
+    private func finish(_ response: PivotJobStatus, reason: PivotDiagnostics.Reason?, counts: PivotDiagnostics.Counts? = nil) {
+        let id = response.queryId
         guard let entry = entries[id], entry.finishedAt == nil else { return }
-        entries[id]?.response = .init(queryId: id, status: status, error: error)
+        entries[id]?.response = response
         entries[id]?.finishedAt = .now
+        entry.diagnostics.terminal(queryID: id, status: response.status, executionStarted: entry.executionStarted,
+                                   reason: reason, counts: counts)
+    }
+
+    private func terminate(_ id: String, status: PivotJobStatus.State, reason: PivotDiagnostics.Reason, error: APIErrorBody? = nil) {
+        guard let entry = entries[id], entry.finishedAt == nil else { return }
+        finish(.init(queryId: id, status: status, error: error), reason: reason)
         Task { await entry.work.cancel() }
     }
 
@@ -246,7 +269,7 @@ actor PivotJobs {
     private func entry(_ id: String, session: BrowserSession, access: WorkspaceAccess, on loop: any EventLoop) async throws -> Entry {
         guard let entry = entries[id], entry.owner == session.id else { throw Self.notFound }
         guard try await isCurrent(entry.permissions, access: access, on: loop) else {
-            terminate(id, status: .cancelled)
+            terminate(id, status: .cancelled, reason: .accessChanged)
             entries.removeValue(forKey: id)
             throw Self.notFound
         }

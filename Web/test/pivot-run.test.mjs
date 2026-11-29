@@ -76,6 +76,19 @@ test("Cancel aborts polling and drops a completion already in flight", async () 
   assert.deepEqual(states.map(({ status }) => status), ["loading", "cancelled"]);
 });
 
+test("Cancel before dispatch skips the pivot request", async () => {
+  const submitted = [];
+  const { runner, states, cancellations } = setup({
+    start: async () => { submitted.push("first"); return accepted("first"); },
+  });
+  runner.run(definition);
+  runner.cancel();
+  await setImmediate();
+  assert.deepEqual(submitted, []);
+  assert.deepEqual(cancellations, []);
+  assert.deepEqual(states.map(({ status }) => status), ["loading", "cancelled"]);
+});
+
 test("Cancel before the POST receipt deletes the accepted job without polling", async () => {
   const receipt = Promise.withResolvers();
   const reads = [];

@@ -566,7 +566,7 @@ struct MySQLPivotPlan: Sendable {
         execution = .statement(sql, predicates.binds)
     }
 
-    func result(from groups: [MySQLRow]) throws -> PivotResult {
+    func result(from groups: [MySQLRow]) throws -> (result: PivotResult, counts: PivotDiagnostics.Counts) {
         try joined.validate(groups.first)
         let codes = try currencyScope.codes(from: groups.first)
         guard groups.count <= MySQLPivotSQL.maxGroups else {
@@ -693,7 +693,7 @@ struct MySQLPivotPlan: Sendable {
                 (-$0.rowLevel, -$0.columnLevel, $0.rowKey, $0.columnKey) < (-$1.rowLevel, -$1.columnLevel, $1.rowKey, $1.columnKey)
             }, measureRollups: measureDefinitions.map { measure in MeasureRollup.allCases.filter(measure.validRollups.contains) })
             : nil
-        return PivotResult(
+        let result = PivotResult(
             rows: rowPaths.detail.map { .init(members: $0.members) },
             columns: columnPaths.detail.map { .init(members: $0.members) },
             measures: resultMetrics,
@@ -701,6 +701,9 @@ struct MySQLPivotPlan: Sendable {
             totals: totals.sorted { order($0) < order($1) },
             hierarchy: hierarchy
         )
+        let counts = PivotDiagnostics.Counts(groups: groups.count, rowPaths: rowPaths.all.count,
+                                           columnPaths: columnPaths.all.count, logicalCells: cellCount)
+        return (result, counts)
     }
 
     private static func axisLess(_ lhs: [PivotResult.Member], _ rhs: [PivotResult.Member]) -> Bool {

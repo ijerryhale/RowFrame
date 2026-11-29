@@ -247,9 +247,10 @@ struct ReportRoutes: Sendable {
     }
 
     private func refresh(_ request: Request) async throws -> Response {
+        let planningStarted = ContinuousClock.now
         let (report, problem) = try await assess(request)
         if let problem { throw problem }
-        let job = try await pivots.start(report.definition.pivot, for: request)
+        let job = try await pivots.start(report.definition.pivot, for: request, operation: .refresh, planningStarted: planningStarted)
         let response = Response(status: .accepted)
         try response.content.encode(RefreshReceipt(queryId: job.queryId, status: job.status, report: report))
         return response

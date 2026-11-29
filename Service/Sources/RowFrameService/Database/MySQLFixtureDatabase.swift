@@ -72,7 +72,8 @@ struct MySQLFixtureDatabase: Sendable {
         )
     }
 
-    func read(_ plan: MySQLPivotPlan, on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl) async throws -> PivotResult {
+    func read(_ plan: MySQLPivotPlan, on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl) async throws
+        -> (result: PivotResult, counts: PivotDiagnostics.Counts) {
         switch plan.execution {
         case .statement(let sql, let binds):
             let rows = try await query(sql, binds: binds, on: eventLoop, logger: logger, control: control)

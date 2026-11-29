@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as pause } from "node:timers/promises";
 import { app, FixtureBrowser, signIn } from "../Identity/fixture-browser.mjs";
+import { assertTerminal, diagnosticLog, pivotDiagnostics, serverID } from "./pivot-diagnostic-fixture.mjs";
 
 const queryPath = "/api/v1/pivots";
 const memberPath = "/api/v1/datasets/order-details/fields/customer/members";
@@ -58,6 +59,7 @@ async function client(account) {
     }),
     state: (id) => browser.request(`${queryPath}/${id}`),
     cancel: (id) => browser.request(`${queryPath}/${id}`, { method: "DELETE", headers }),
+    signOut: () => browser.request("/api/v1/session/sign-out", { method: "POST", headers }),
   };
 }
 
@@ -136,13 +138,23 @@ async function verifyInterruption(owner, adminConfig, expected) {
     const id = await start(owner);
     const [thread] = await until(runningMySQL, 1_000, "Pivot work did not appear in the MySQL process list");
     assert.equal((await state(owner, id)).status, "running");
-    assert.equal((await owner.cancel(id)).status, 204);
+    const cancel = await owner.cancel(id);
+    assert.equal(cancel.status, 204);
+    const requestId = cancel.headers.get("X-Request-ID") ?? "";
     await until(() => !sql("SHOW FULL PROCESSLIST").some(([id]) => id === thread), 1_200,
       "Cancelled work remained active in MySQL");
     const elapsed = Math.round(performance.now() - began);
     assert.ok(elapsed < 1_800, "MySQL work stopped too late to distinguish cancellation from the two-second timeout");
     assert.deepEqual(await state(owner, id), { queryId: id, status: "cancelled" });
     assert.equal((await owner.cancel(id)).status, 204);
+    if (diagnosticLog) {
+      assert.match(requestId, serverID);
+      const { scoped, outcome } = assertTerminal(pivotDiagnostics(), id, "cancelled", "requested");
+      assert.deepEqual(scoped.find((event) => event.request_id === requestId), {
+        event: "cancel", operation: "cancel", query_id: id, request_id: requestId,
+      });
+      assert.equal(outcome.counts, undefined);
+    }
     return { cancelled: id, elapsed };
   });
   assertResult(await finalState(owner, await start(owner)), expected);
@@ -159,12 +171,18 @@ async function verifyInterruption(owner, adminConfig, expected) {
     assert.ok(!Object.hasOwn(expired, "result"));
     const elapsed = performance.now() - started;
     assert.ok(elapsed >= 1_800 && elapsed < 6_000, `MySQL timeout took ${Math.round(elapsed)} ms`);
+    if (diagnosticLog) {
+      const { outcome } = assertTerminal(pivotDiagnostics(), id, "failed", "databaseTimeout");
+      assert.equal(outcome.counts, undefined);
+      assert.ok(outcome.execution_ms >= 1_800 && outcome.execution_ms < 6_000);
+    }
   });
   assertResult(await finalState(owner, await start(owner)), expected);
   console.log("Verified the server-side metadata-lock timeout and successful recovery.");
 
-  const admitted = await withFixtureLock(adminConfig, async () => {
-    const ids = await Promise.all(Array.from({ length: 8 }, () => start(owner, definition, randomUUID())));
+  const fillSlots = () => Promise.all(Array.from({ length: 8 }, () => start(owner, definition, randomUUID())));
+  await withFixtureLock(adminConfig, async () => {
+    const ids = await fillSlots();
     assert.equal(new Set(ids).size, 8);
     const ninth = await owner.start(definition, randomUUID());
     assert.equal(ninth.status, 503);
@@ -172,11 +190,15 @@ async function verifyInterruption(owner, adminConfig, expected) {
     const members = await owner.browser.request(memberPath);
     assert.equal(members.status, 503);
     assert.equal((await members.json()).code, "query_busy");
-    return ids;
+    for (const query of await Promise.all(ids.map((id) => finalState(owner, id)))) {
+      assert.equal(query.status, "failed");
+      assert.equal(query.error.code, "query_timeout");
+      assert.equal(query.result, undefined);
+    }
   });
-  for (const result of await Promise.all(admitted.map((id) => finalState(owner, id)))) assertResult(result, expected);
-  assertResult(await finalState(owner, await start(owner)), expected);
-  console.log("Verified eight concurrent reads, a structured rejection for the ninth, and slot reuse.");
+  const recovered = await withFixtureLock(adminConfig, fillSlots);
+  for (const result of await Promise.all(recovered.map((id) => finalState(owner, id)))) assertResult(result, expected);
+  console.log("Verified all eight timed-out reads release their slots and a new batch completes.");
 
   const { previous, next } = await withFixtureLock(adminConfig, async () => {
     const previous = await start(owner);
@@ -187,6 +209,7 @@ async function verifyInterruption(owner, adminConfig, expected) {
   });
   assertResult(await finalState(owner, next), expected);
   assert.deepEqual(await state(owner, previous), { queryId: previous, status: "cancelled" });
+  if (diagnosticLog) assertTerminal(pivotDiagnostics(), previous, "cancelled", "superseded");
   console.log("Verified a superseded pivot never publishes a result and its replacement completes.");
 
   const scopeA = "1c8c98fe-ce82-44f8-9b16-718d7a664f28";
@@ -212,6 +235,18 @@ async function verifyInterruption(owner, adminConfig, expected) {
   assertResult(await finalState(owner, replacement), expected);
   assertResult(await finalState(owner, latestUnscoped), expected);
   console.log("Verified report-scoped supersession and cancellation alongside legacy unscoped pivots.");
+
+  const leaving = await client("fixture-analyst");
+  await withFixtureLock(adminConfig, async () => {
+    const id = await start(leaving);
+    const [thread] = await until(runningMySQL, 1_000, "Session-end probe did not start in MySQL");
+    assert.equal((await leaving.signOut()).status, 204);
+    await until(() => !sql("SHOW FULL PROCESSLIST").some(([id]) => id === thread), 1_200,
+      "Signed-out work remained active in MySQL");
+    assert.equal((await leaving.state(id)).status, 401);
+    if (diagnosticLog) assertTerminal(pivotDiagnostics(), id, "cancelled", "sessionEnded");
+  });
+  console.log("Verified sign-out stops the session's blocked read.");
 }
 
 try {

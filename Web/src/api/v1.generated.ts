@@ -1607,7 +1607,10 @@ export interface components {
             };
         };
     };
-    headers: never;
+    headers: {
+        /** @description Server-generated request ID for correlating this operation with pivot diagnostics. */
+        ServerRequestId: string;
+    };
     pathItems: never;
 }
 export type $defs = Record<string, never>;
@@ -2687,6 +2690,7 @@ export interface operations {
             /** @description Query accepted. Poll the query ID to obtain its state or result. */
             202: {
                 headers: {
+                    "X-Request-ID": components["headers"]["ServerRequestId"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -2751,6 +2755,7 @@ export interface operations {
             /** @description Cancellation accepted or the query was already cancelled. No result will be published. */
             204: {
                 headers: {
+                    "X-Request-ID": components["headers"]["ServerRequestId"];
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -2992,6 +2997,7 @@ export interface operations {
             /** @description The queued query and the saved report snapshot it will run. */
             202: {
                 headers: {
+                    "X-Request-ID": components["headers"]["ServerRequestId"];
                     [name: string]: unknown;
                 };
                 content: {

@@ -590,6 +590,22 @@ remain active if interruption fails or arrives before the statement starts.
 The service also applies a six-second pivot deadline and discards any later
 completion.
 
+### Pivot diagnostics
+
+Each accepted Run or Refresh writes a `Pivot diagnostics` JSON record with
+the server-generated `request_id`, `query_id`, operation, and `planning_ms`.
+Use the `X-Request-ID` response header or the query ID from the response to
+find the record. A successful Cancel request logs its own request ID and the
+same query ID. The terminal record uses the original Run or Refresh request ID
+and includes `execution_ms`, status, and a fixed reason code when applicable.
+Execution time runs from the start of work until the result becomes terminal.
+A query cancelled while queued has zero execution time.
+
+Successful queries record group count, row and column path counts, and logical
+cells, including subtotals and totals. The records carry only these IDs, counts,
+timings, and outcomes. Raw HTTP and MySQL packet traces are disabled to keep
+credentials, cookies, input and filter values, and result rows out of logs.
+
 Run `bash Database/check-workspace-workflow.sh` to verify pivots, customer
 permissions, cancellation, and timeouts against disposable MySQL data. The
 workflow compares API results with direct MySQL queries and releases its

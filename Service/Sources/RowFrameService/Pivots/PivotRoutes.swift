@@ -21,19 +21,21 @@ struct PivotRoutes: Sendable {
     }
 
     private func start(_ request: Request) async throws -> Response {
+        let planningStarted = ContinuousClock.now
         let input: PivotRequest
         do {
             input = try request.content.decode(PivotRequest.self)
         } catch {
             throw APIProblem(.unprocessableEntity, code: "invalid_pivot", message: "Check the pivot definition and value types.")
         }
-        let receipt = try await start(input, for: request)
+        let receipt = try await start(input, for: request, operation: .run, planningStarted: planningStarted)
         let response = Response(status: .accepted)
         try response.content.encode(receipt)
         return response
     }
 
-    func start(_ input: PivotRequest, for request: Request) async throws -> PivotJobStatus {
+    func start(_ input: PivotRequest, for request: Request, operation: PivotDiagnostics.Operation,
+               planningStarted: ContinuousClock.Instant) async throws -> PivotJobStatus {
         let access = try request.auth.require(WorkspaceAccess.self)
         let scopeHeaders = request.headers["X-RowFrame-Report-Scope"]
         let reportScope: UUID?
@@ -53,7 +55,8 @@ struct PivotRoutes: Sendable {
         let session = try request.auth.require(BrowserSession.self)
         return try await jobs.start(plan, session: session, reportScope: reportScope, access: access,
                                     database: requireDatabase(dataset.source),
-                                    on: request.eventLoop, logger: request.logger)
+                                    on: request.eventLoop, diagnostics: .init(requestID: RequestCorrelation.id(for: request),
+                                                                              operation: operation, planningStarted: planningStarted))
     }
 
     func validateReportPivot(_ input: PivotRequest, access: WorkspaceAccess, on loop: any EventLoop) async throws {
@@ -124,7 +127,8 @@ struct PivotRoutes: Sendable {
 
     private func cancel(_ request: Request) async throws -> HTTPStatus {
         let (id, session, access) = try queryIdentity(request)
-        try await jobs.cancel(id, session: session, access: access, on: request.eventLoop)
+        try await jobs.cancel(id, session: session, access: access, on: request.eventLoop,
+                              requestID: RequestCorrelation.id(for: request))
         return .noContent
     }
 
