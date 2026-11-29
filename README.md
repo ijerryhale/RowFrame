@@ -83,9 +83,9 @@ bash Database/check-workspace-workflow.sh
 
 The disposable workflow compares API results with MySQL and exercises sign-in,
 authorization, query cancellation, and saved-report refresh. On macOS, add
-`--browsers` to run Safari and Edge. The
-[browser verification record](docs/rf37-verification.md) documents the
-accessibility checks and grid benchmark.
+`--browsers` to run Safari and Edge. See the
+[query and calculation verification](docs/rf44-query-verification.md) and the
+[accessibility and grid benchmark](docs/rf37-verification.md).
 
 ## Repository guide
 

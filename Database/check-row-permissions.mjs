@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { app, FixtureBrowser, signIn } from "../Identity/fixture-browser.mjs";
 import { compareHierarchy } from "./check-pivot-hierarchy.mjs";
+import { restrictedOrders, restrictedOrdersReference } from "./query-calculation-fixture.mjs";
 
 const admin = process.env.ROWFRAME_MYSQL_TEST_ADMIN_CNF;
 assert.ok(admin, "Set ROWFRAME_MYSQL_TEST_ADMIN_CNF to a private fixture administrator option file.");
@@ -166,7 +167,7 @@ try {
     const { profile } = await json(await operator.get(path), 200);
     const proposal = {
       ...profile, name: "RF15 SQL verification", database: schema,
-      allowedSchemas: [], allowedViews: [{ schema, view: "approved_order_details" }],
+      allowedSchemas: [], allowedViews: ["approved_order_details", "approved_orders"].map((view) => ({ schema, view })),
     };
     // The alternate view drops the 0.10 Twin Models / Classic Cars line and retains every grouping and region ID.
     const customerProductLine = `customer_number = ${allowedCustomers[0]} AND product_line_id = 12`;
@@ -196,6 +197,13 @@ try {
   const broadReport = await checkRefresh(broad, broadPivot, amountFilter);
   await checkRun(restricted, restrictedPivot, assigned);
   const restrictedReport = await checkRefresh(restricted, restrictedPivot, assigned);
+  const nestedOrdersReport = await saveReport(restricted, restrictedOrders);
+  const nestedOrdersRefresh = `${reports}/${nestedOrdersReport.id}/refresh`;
+  const nestedOrdersReference = restrictedOrdersReference((statement) => sql(statement).map(([line]) => line), schema);
+  const restrictedNestedRun = await json(await restricted.post(queries, restrictedOrders), 202);
+  compareHierarchy(await result(restricted, restrictedNestedRun.queryId), nestedOrdersReference);
+  const restrictedNestedRefresh = await json(await restricted.post(nestedOrdersRefresh), 202);
+  compareHierarchy(await result(restricted, restrictedNestedRefresh.queryId), nestedOrdersReference);
   const member = (value) => ({ type: "member", value });
   for (const condition of [{ operator: "equals", value: member(otherCustomer) }, { operator: "oneOf", values: [member(allowedCustomers[0]), member(otherCustomer)] }]) {
     const denied = { ...restrictedPivot, filters: [{ fieldId: "customer", ...condition }] };
@@ -264,6 +272,8 @@ try {
     const previousQuery = `${queries}/${restrictedReport.queryId}`;
     assert.equal((await json(await restricted.get(previousQuery), 404)).code, "query_not_found");
     assert.equal((await restricted.get(cursorURL)).status, 400);
+    assert.equal((await json(await restricted.get(`${queries}/${restrictedNestedRefresh.queryId}`), 404)).code, "query_not_found");
+    assert.equal((await json(await restricted.post(nestedOrdersRefresh), 403)).code, "report_forbidden");
     const narrowed = `customer_number = ${allowedCustomers[0]}`;
     assert.equal((await json(await restricted.get(`${queries}/${sharedRun.queryId}`), 404)).code, "query_not_found");
     const narrowedShare = await json(await restricted.post(`${reports}/${restrictedShare.id}/refresh`), 202);
@@ -283,6 +293,7 @@ try {
     assert.equal((await restricted.get(cursorURL)).status, 400);
     console.log("Verified live scope changes invalidate completed results and signed cursors, and matched all nested groups after a row grant was narrowed.");
   }
+  console.log("Matched all nine restricted Orders grouping levels on Run and Refresh with a typed filter and required input.");
   console.log(`Matched row-scoped member pages, detail, axis totals, and grand totals on Run and refresh through ${source}.`);
 } finally {
   if (policyChanged) replacePolicy(originalPolicy);

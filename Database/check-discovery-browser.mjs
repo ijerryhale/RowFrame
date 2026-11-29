@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { app } from "../Identity/fixture-browser.mjs";
 import { until, withDesktop } from "./fixture-desktop.mjs";
 import { benchmarkGrid } from "./grid-benchmark.mjs";
+import { compareHierarchy } from "./check-pivot-hierarchy.mjs";
+import { calculationTSV, orderLines, orderLinesReference, restrictedOrders, restrictedOrdersReference } from "./query-calculation-fixture.mjs";
 
 const browser = process.argv[2];
 const workspace = browser === "safari" ? "fixture-test" : "fixture";
@@ -279,6 +282,141 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
   const pathKey = (...members) => Buffer.from(JSON.stringify(members)).toString("base64url");
   const rootPath = pathKey();
 
+  const clipboard = () => evaluate(() => {
+    const data = new DataTransfer();
+    document.activeElement.dispatchEvent(new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: data }));
+    return data.getData("text/plain");
+  });
+
+  async function checkCalculationGrid(result) {
+    const selector = `${gridSelector} [data-cell-row]`;
+    const cells = await waitFor((selector) => {
+      const cells = [...document.querySelectorAll(selector)];
+      return cells.length && cells.map((cell) => ({
+        row: Number(cell.dataset.cellRow), column: Number(cell.dataset.cellColumn), rowKey: cell.closest("tbody").dataset.rowKey,
+        columnKey: cell.dataset.columnKey, measureId: cell.dataset.measureId, display: cell.textContent, exact: cell.getAttribute("title"),
+        missing: cell.classList.contains("missing-cell"),
+      }));
+    }, selector);
+    const expected = calculationTSV(result, cells);
+    const first = `${selector}[data-cell-row="0"][data-cell-column="0"]`;
+    const { row, column } = cells.at(-1);
+    await focus(first);
+    await pressKey("Home", { control: true });
+    await pressKey("End", { control: true, shift: true });
+    await focusIs(`${selector}[data-cell-row="${row}"][data-cell-column="${column}"]`);
+    assert.equal(await clipboard(), expected);
+  }
+
+  async function captureCalculation(trigger, refresh = false) {
+    await evaluate((refresh) => {
+      const original = window.fetch;
+      const runPath = "/api/v1/pivots";
+      let receipt;
+      window.rf44Calculation = null;
+      window.endRF44Capture = () => { window.fetch = original; };
+      window.fetch = async (request, options) => {
+        const response = await original(request, options);
+        if (!response.ok || !(request instanceof Request)) return response;
+        const path = new URL(request.url).pathname;
+        if (request.method === "POST" && (refresh ? /^\/api\/v1\/reports\/[^/]+\/refresh$/.test(path) : path === runPath)) {
+          receipt = await response.clone().json();
+        } else if (request.method === "GET" && receipt && path === `${runPath}/${receipt.queryId}`) {
+          const terminal = await response.clone().json();
+          if (terminal.result) window.rf44Calculation = { receipt, terminal };
+        }
+        return response;
+      };
+    }, refresh);
+    try {
+      await trigger();
+      const captured = await waitFor(() => window.rf44Calculation);
+      assert.equal(captured.terminal.status, "completed");
+      assert.equal(captured.terminal.queryId, captured.receipt.queryId);
+      return captured;
+    } finally {
+      await evaluate(() => window.endRF44Capture());
+    }
+  }
+
+  async function checkCalculationWorkflow(restricted) {
+    const definition = restricted ? restrictedOrders : orderLines;
+    const name = `RF44 ${browser} ${restricted ? "restricted orders" : "order lines"}`;
+    const reference = restricted ? restrictedOrdersReference((statement) => sql(statement).split("\n"), "rowframe_fixture") : orderLinesReference(sql);
+    const label = restricted ? "Orders" : "Order details";
+    await keyboardOpen(label.toLowerCase(), label);
+    if (restricted) {
+      await activate("#report-input-selected-customer");
+      await chooseMember("Twin Models (124)", true);
+      await chooseMember("Twin Models (141)");
+      await button("Apply input");
+    }
+    for (const id of definition.rows) await addRow(id);
+    for (const id of definition.columns) await addColumn(id);
+    for (const id of definition.measures) await addMeasure(id);
+    const [{ fieldId, operator, value }] = definition.filters;
+    await select("[aria-label='Add filter field']", fieldId);
+    await choose("Operator", operator);
+    await fill("Value", value.value);
+    await button("Apply filter");
+
+    const initial = (await captureCalculation(run)).terminal.result;
+    const timestamp = await resultTime();
+    compareHierarchy(initial, reference);
+    await checkCalculationGrid(initial);
+    if (!restricted) {
+      for (const threshold of ["1.25", value.value]) {
+        await arrange("filters", fieldId, "edit");
+        await fill("Value", threshold);
+        await button("Apply filter");
+        if (threshold !== value.value) {
+          await visible("Results are out of date.");
+          assert.equal(await resultTime(), timestamp);
+          await checkCalculationGrid(initial);
+        }
+      }
+    }
+    await save(name);
+    await reopen(name);
+    const rowId = "18446744073709551065";
+    const table = restricted ? "orders" : "orderdetails";
+    try {
+      sql(`INSERT INTO rowframe_fixture_cases.${table} VALUES (${rowId}, ${restricted ? "141, 3" : "124, 12, 0.35"})`);
+      const { receipt, terminal } = await captureCalculation(() => button("Refresh saved report"), true);
+      await resultTime(timestamp);
+      assert.deepEqual(receipt.report.definition.pivot, definition);
+      compareHierarchy(terminal.result, reference);
+      assert.notDeepEqual(terminal.result.totals, initial.totals);
+      await checkCalculationGrid(terminal.result);
+
+      if (restricted) {
+        const policy = process.env.ROWFRAME_RF12_TEST_POLICY_FILE;
+        assert.ok(policy, "Use the disposable row policy file.");
+        const original = readFileSync(policy);
+        const replacePolicy = (content) => {
+          writeFileSync(policy + ".rf44", content, { mode: 0o600 });
+          renameSync(policy + ".rf44", policy);
+        };
+        try {
+          replacePolicy(JSON.stringify({ fixture: { "fixture-restricted": ["124"] } }));
+          await button("Refresh saved report");
+          await visible("Report or result access is unavailable.");
+          assert.equal(await evaluate(() => !!document.querySelector(".pivot-results time, .pivot-results table")), false);
+          await evaluate((id) => {
+            window.rf44PriorQueryStatus = null;
+            void fetch(`/api/v1/pivots/${id}`, { cache: "no-store" }).then((response) => { window.rf44PriorQueryStatus = response.status; });
+          }, terminal.queryId);
+          assert.equal(await waitFor(() => window.rf44PriorQueryStatus), 404);
+        } finally {
+          replacePolicy(original);
+        }
+      }
+    } finally {
+      sql(`DELETE FROM rowframe_fixture_cases.${table} WHERE order_number = ${rowId}`);
+    }
+    console.log(`RF44 matched every ${restricted ? "restricted Orders" : "broad Order details"} API group, displayed value, and copied TSV to SQL on Run and saved refresh in ${browser}.`);
+  }
+
   function setChecked(label, checked) {
     return waitFor((label, checked) => {
       const control = [...document.querySelectorAll("label.checkbox-label")]
@@ -450,14 +588,22 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await pressKey(key);
   }
 
-  async function pointerClick(selector) {
+  async function clickRunButton() {
+    // SafariDriver did not deliver native clicks on the scrolled form. Verify button activation in the DOM.
+    if (browser === "safari") return click(runSelector);
+    await waitFor((selector) => {
+      const element = document.querySelector(selector);
+      if (!element || element.disabled) return false;
+      element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+      return true;
+    }, runSelector);
     const point = await waitFor((selector) => {
       const element = document.querySelector(selector);
       if (!element || element.disabled) return false;
-      element.scrollIntoView({ block: "center", inline: "nearest" });
       const box = element.getBoundingClientRect();
-      return { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
-    }, selector);
+      const x = Math.round(box.x + box.width / 2), y = Math.round(box.y + box.height / 2);
+      return element.contains(document.elementFromPoint(x, y)) && { x, y };
+    }, runSelector);
     await clickAt(point);
   }
 
@@ -577,12 +723,6 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
         return waitFor(() => window.rf32Paint);
       }
 
-      const clipboard = () => evaluate(() => {
-        const data = new DataTransfer();
-        document.activeElement.dispatchEvent(new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: data }));
-        return data.getData("text/plain");
-      });
-
       async function cellFocus(row, column) {
         const selector = position(row, column);
         try {
@@ -701,7 +841,20 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
         const y = Math.round(box.top + box.height / 2);
         return button.contains(document.elementFromPoint(x, y)) && { x, y };
       }, renderer, rowToggle);
-      await clickAt(collapsePoint);
+      if (browser === "safari") {
+        const keptFocus = await evaluate((selector) => {
+          const button = document.querySelector(selector);
+          const pointerDown = new PointerEvent("pointerdown", {
+            button: 0, buttons: 1, pointerType: "mouse", isPrimary: true, bubbles: true, cancelable: true,
+          });
+          const keptFocus = !button.dispatchEvent(pointerDown);
+          button.click();
+          return keptFocus;
+        }, rowToggle);
+        assert.equal(keptFocus, true);
+      } else {
+        await clickAt(collapsePoint);
+      }
       await waitFor((selector) => document.querySelector(selector)?.getAttribute("aria-expanded") === "false", rowToggle);
       await cellFocus(0, 0);
       assert.equal(await activeRow(), rowParent);
@@ -1088,6 +1241,9 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
   try {
     await navigate(app + "/");
     await signIn("fixture-restricted", "fixture");
+    await checkCalculationWorkflow(true);
+    await button("Sign out");
+    await signIn("fixture-restricted", "fixture");
     await keyboardOpen("order details", "Order details");
     await addRow("customer");
     const values = await waitFor(() => [...(document.querySelector("[aria-label='Add measure']")?.options ?? [])]
@@ -1103,6 +1259,8 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await button("Sign out");
 
     await signIn("fixture-analyst", workspace);
+    await checkCalculationWorkflow(false);
+    await button("Close report");
     await button("Order details");
     const searchFields = "[aria-labelledby='field-library-heading'] input";
     await focus(searchFields);
@@ -1635,10 +1793,14 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
         document.querySelector(".report-builder").dataset.submitted = String(Number(document.querySelector(".report-builder").dataset.submitted ?? 0) + 1);
       });
     });
+    const beforeKeyboardRun = await resultTime();
     await activate(runSelector);
+    await waitFor(() => document.querySelector(".report-builder").dataset.submitted === "1");
+    const keyboardRun = await resultTime(beforeKeyboardRun);
     await compareGrid(combinedSQL, 1, false);
-    await pointerClick(runSelector);
+    await clickRunButton();
     await waitFor(() => document.querySelector(".report-builder").dataset.submitted === "2");
+    await resultTime(keyboardRun);
     await compareGrid(combinedSQL, 1, false);
     assert.deepEqual(await draft(), combined);
     await arrange("filters", eventId, "edit");
@@ -1686,7 +1848,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     assert.deepEqual((await draft()).inputs, []);
     await run();
     await compareGrid(calendarSQL + grouped, 1, false);
-    console.log("Verified applied and pending typed controls, repeated member labels, validation focus, keyboard and mouse Run, and blank selection.");
+    console.log(`Verified applied and pending typed controls, repeated member labels, validation focus, keyboard and ${browser === "safari" ? "DOM click" : "native pointer"} Run, and blank selection.`);
     await save(reportName("typed selections"));
     await checkQueryBudgetRecovery();
     await checkPivotNavigation();
