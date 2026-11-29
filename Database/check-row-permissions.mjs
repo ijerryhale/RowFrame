@@ -6,6 +6,7 @@ import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { app, FixtureBrowser, signIn } from "../Identity/fixture-browser.mjs";
+import { compareHierarchy } from "./check-pivot-hierarchy.mjs";
 
 const admin = process.env.ROWFRAME_MYSQL_TEST_ADMIN_CNF;
 assert.ok(admin, "Set ROWFRAME_MYSQL_TEST_ADMIN_CNF to a private fixture administrator option file.");
@@ -109,11 +110,16 @@ async function checkRun(caller, pivot, predicate) {
   return queryId;
 }
 
-async function checkRefresh(caller, pivot, predicate) {
+async function saveReport(caller, pivot) {
   const saved = await json(await caller.post(reports, { name: "Row scope verification", definition: savedDefinition(pivot) }), 201);
   assert.match(saved.id, /^[a-f0-9-]{36}$/);
   temporaryReports.push(saved.id);
   assert.deepEqual(await json(await caller.get(`${reports}/${saved.id}`), 200), saved);
+  return saved;
+}
+
+async function checkRefresh(caller, pivot, predicate) {
+  const saved = await saveReport(caller, pivot);
   return { saved, queryId: await refresh(caller, saved, predicate) };
 }
 
@@ -232,6 +238,16 @@ try {
   }
 
   if (policyFile) {
+    const nestedPivot = { ...broadPivot, rows: ["customer-country", "customer"], columns: ["product-line", "order-date"] };
+    const checkNested = async (queryId, predicate) => compareHierarchy(await result(broad, queryId), {
+      rows: ["BINARY customer_country", "customer_number"], columns: ["product_line_id", "order_date"],
+      measures: ["SUM(line_amount)", "COUNT(*)"], source: `${source} WHERE ${predicate}`,
+      sql: (statement) => sql(statement).map(([line]) => line),
+    });
+    const nestedSaved = await saveReport(broad, nestedPivot);
+    const initialNested = await json(await broad.post(queries, nestedPivot), 202);
+    await checkNested(initialNested.queryId, amountFilter);
+
     replacePolicy(JSON.stringify({ fixture: { "fixture-restricted": [allowedCustomers[0], otherCustomer], "fixture-analyst": allowedCustomers } }));
     policyChanged = true;
     const previousQuery = `${queries}/${restrictedReport.queryId}`;
@@ -244,11 +260,14 @@ try {
     await checkMemberPages(broad, assigned);
     await checkRun(broad, broadPivot, `${assigned} AND ${amountFilter}`);
     await refresh(broad, broadReport.saved, `${assigned} AND ${amountFilter}`);
+    assert.equal((await json(await broad.get(`${queries}/${initialNested.queryId}`), 404)).code, "query_not_found");
+    const refreshedNested = await json(await broad.post(`${reports}/${nestedSaved.id}/refresh`), 202);
+    await checkNested(refreshedNested.queryId, `${assigned} AND ${amountFilter}`);
     replacePolicy(originalPolicy);
     policyChanged = false;
     assert.equal((await restricted.get(previousQuery)).status, 404);
     assert.equal((await restricted.get(cursorURL)).status, 400);
-    console.log("Verified live scope changes invalidate completed results and signed cursors, and two-axis totals use the narrowed scope.");
+    console.log("Verified live scope changes invalidate completed results and signed cursors, and matched all nested groups after a row grant was narrowed.");
   }
   console.log(`Matched row-scoped member pages, detail, axis totals, and grand totals on Run and refresh through ${source}.`);
 } finally {

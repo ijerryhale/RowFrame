@@ -117,24 +117,62 @@ try {
   const scopedStatuses = orders + "/fields/status/members";
   const pathKeys = (paths) => paths.filter((path) => path.members.some(({ memberId }) => memberId === firstCustomer || memberId === secondCustomer))
     .map(({ key }) => key).sort();
+  const dimensions = {
+    "customer-name": "BINARY customer_name", customer: "customer_number", status: "status_id", "order-date": "order_date",
+  };
+  const nestedReports = [];
   let broadKeys;
   for (const [caller, customers] of [[broad, [firstCustomer, secondCustomer, otherCustomer]], [restricted, [firstCustomer, secondCustomer]]]) {
-    const definition = { ...pivot(), rows: ["customer-name", "customer"], columns: ["status", "order-number"], inputs: multiple(customers),
-      filters: [{ fieldId: "status", operator: "oneOf", values: ["1", "2"].map((value) => ({ type: "member", value })) }] };
+    const definition = { ...pivot(), rows: ["customer-name", "customer"], columns: ["status", "order-date"], inputs: multiple(customers),
+      filters: [
+        { fieldId: "status", operator: "oneOf", values: ["1", "2"].map((value) => ({ type: "member", value })) },
+        { fieldId: "order-number", operator: "between", lower: { type: "integer", value: "2" }, upper: { type: "integer", value: "8" } },
+      ] };
+    const scope = caller === broad ? "TRUE" : `customer_number IN (${firstCustomer}, ${secondCustomer})`;
+    const reference = {
+      measures: ["COUNT(*)"],
+      source: `rowframe_fixture.approved_orders WHERE ${scope} AND customer_number IN (${customers.join(", ")})
+        AND status_id IN (1, 2) AND order_number BETWEEN 2 AND 8`,
+      sql: (statement) => sql(statement).map(([line]) => line),
+    };
+    const compare = (grid, rows, columns) => compareHierarchy(grid, {
+      ...reference, rows: rows.map((id) => dimensions[id]), columns: columns.map((id) => dimensions[id]),
+    });
     const { queryId } = await json(await caller.post(queries, definition), 202);
     const nested = await result(caller, queryId);
-    compareHierarchy(nested, {
-      rows: ["BINARY customer_name", "customer_number"], columns: ["status_id", "order_number"], measures: ["COUNT(*)"],
-      source: `rowframe_fixture.approved_orders WHERE customer_number IN (${customers.join(", ")}) AND status_id IN (1, 2)`,
-      sql: (statement) => sql(statement).map(([line]) => line),
-    });
+    compare(nested, definition.rows, definition.columns);
     const repeated = nested.hierarchy.rowPaths.filter(({ level, members }) => level === 2 && members[1].label === "Twin Models");
     assert.equal(repeated.length, 2);
+    assert.notEqual(repeated[0].key, repeated[1].key);
     if (caller === broad) broadKeys = pathKeys(nested.hierarchy.rowPaths);
     else {
       assert.deepEqual(pathKeys(nested.hierarchy.rowPaths), broadKeys);
       assert.ok(!nested.hierarchy.rowPaths.some(({ members }) => members.some(({ memberId }) => memberId === otherCustomer)));
     }
+    for (const [rows, columns] of [[["customer"], []], [[], ["status"]], [[], []]]) {
+      const flat = await json(await caller.post(queries, { ...definition, rows, columns }), 202);
+      compare(await result(caller, flat.queryId), rows, columns);
+    }
+    const saved = await json(await caller.post(reports, report(definition)), 201);
+    savedIds.push(saved.id);
+    const path = `${reports}/${saved.id}`;
+    assert.deepEqual((await json(await caller.get(path), 200)).definition.pivot, definition);
+    nestedReports.push({ caller, definition, nested, queryId, path, compare });
+  }
+  const restrictedNested = nestedReports.find(({ caller }) => caller === restricted);
+  sql("UPDATE rowframe_fixture_cases.orders SET status_id = 2 WHERE order_number = 6");
+  try {
+    for (const check of nestedReports) {
+      const { queryId } = await json(await check.caller.post(`${check.path}/refresh`), 202);
+      check.refreshId = queryId;
+      const grid = await result(check.caller, queryId);
+      check.compare(grid, check.definition.rows, check.definition.columns);
+      assert.deepEqual(grid.hierarchy.rowPaths, check.nested.hierarchy.rowPaths);
+      assert.deepEqual(grid.hierarchy.columnPaths, check.nested.hierarchy.columnPaths);
+      assert.notDeepEqual(grid.cells, check.nested.cells);
+    }
+  } finally {
+    sql("UPDATE rowframe_fixture_cases.orders SET status_id = 3 WHERE order_number = 6");
   }
   for (const [caller, customers] of [[broad, [firstCustomer, otherCustomer]], [restricted, [firstCustomer, secondCustomer]]]) {
     const inputs = multiple(customers);
@@ -180,10 +218,19 @@ try {
     }
   }
 
-  const bare = { ...pivot(firstCustomer), rows: [], columns: [] };
-  const bareRun = await json(await broad.post(queries, bare), 202);
-  const bareGrid = await result(broad, bareRun.queryId);
-  assert.deepEqual(bareGrid.cells, [{ row: 0, column: 0, values: [{ type: "integer", value: "3" }] }]);
+  const allowedPivot = pivot(firstCustomer);
+  for (const change of [
+    { rows: ["customer_number"] },
+    { columns: ["status_id"] },
+    { measures: ["COUNT(*)"] },
+    { filters: [{ fieldId: "order_number", operator: "isNull" }] },
+    { filters: [{ fieldId: "order-number", operator: "equals", value: { type: "integer", value: "18446744073709551616" } }] },
+    { filters: [{ fieldId: "status", operator: "greaterThan", value: { type: "member", value: "1" } }] },
+  ]) {
+    const invalid = { ...allowedPivot, ...change };
+    assert.equal((await json(await broad.post(queries, invalid), 422)).code, "invalid_pivot");
+    assert.equal((await json(await broad.post(reports, report(invalid)), 422)).code, "invalid_pivot");
+  }
 
   let lastQuery;
   let savedPath;
@@ -206,6 +253,11 @@ try {
   assert.equal((await restricted.get(lastQuery)).status, 404);
   assert.equal((await restricted.get(savedPath)).status, 403);
   assert.equal((await restricted.post(savedPath + "/refresh")).status, 403);
+  for (const id of [restrictedNested.queryId, restrictedNested.refreshId]) {
+    assert.equal((await json(await restricted.get(`${queries}/${id}`), 404)).code, "query_not_found");
+  }
+  assert.equal((await json(await restricted.post(queries, restrictedNested.definition), 403)).code, "input_forbidden");
+  assert.equal((await json(await restricted.post(`${restrictedNested.path}/refresh`), 403)).code, "report_forbidden");
   assert.deepEqual((await json(await restricted.get(members), 200)).members.map(({ id }) => id), [firstCustomer]);
 
   replacePolicy("{");
@@ -215,7 +267,7 @@ try {
   ]) {
     assert.equal((await json(response, 503)).code, "row_policy_unavailable");
   }
-  console.log("Verified scalar and multi-member inputs, scoped member pages, denied selections, SQL detail and totals, and saved-report refresh.");
+  console.log("Matched all nine nested grouping levels on Run and refresh for both analyst roles, plus single-axis and axis-free results. Verified typed input and filter validation, stable paths, and revocation.");
 } finally {
   replacePolicy(originalPolicy);
   if (savedIds.length) sql(`DELETE FROM rowframe_reports.saved_reports WHERE id IN (${savedIds.map((id) => `'${id}'`).join(", ")})`);

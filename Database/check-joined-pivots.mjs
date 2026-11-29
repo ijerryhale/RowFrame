@@ -89,6 +89,52 @@ function assertMySQL(result, kind, predicate = "") {
   assert.deepEqual(observed.sort(), expected.sort());
 }
 
+async function checkNested(analyst, definition, customer) {
+  const pivot = { ...definition, rows: [customer, field("site_id")], columns: [field("channel"), field("order_id")],
+    filters: [
+      { fieldId: field("line_id"), operator: "greaterThanOrEqual", value: { type: "integer", value: "2" } },
+      { fieldId: field("order`group"), operator: "equals", value: { type: "text", value: "Owner's group" } },
+    ] };
+  const reference = {
+    rows: ["CASE WHEN o.site_id IS NULL THEN 'unmatched' ELSE CONCAT('value.', o.customer_label) END", "l.site_id"],
+    columns: ["BINARY l.channel", "l.order_id"], measures: ["SUM(l.line_amount)", "COUNT(*)"],
+    source: "rowframe_join_base.order_lines l LEFT JOIN rowframe_join_target.orders o " +
+      "ON l.site_id=o.site_id AND l.order_id=o.order_id WHERE l.batch='A' AND l.line_id >= 2 " +
+      "AND BINARY l.`order``group` = BINARY 'Owner''s group'",
+    sql: (statement) => sql(statement).split("\n").filter(Boolean),
+  };
+  sql("UPDATE rowframe_join_target.orders SET customer_label = 'NULL' WHERE site_id=2 AND order_id=42; " +
+    "UPDATE rowframe_join_target.orders SET customer_label = 'Unmatched' WHERE site_id=2 AND order_id=45");
+  try {
+    const initial = await run(analyst, pivot);
+    compareHierarchy(initial.result, reference);
+    const paths = initial.result.hierarchy.rowPaths;
+    const prefixes = (label) => paths.filter(({ level, members }) => level === 1 && members[0].label === label);
+    const nullPaths = prefixes("NULL");
+    const unmatchedPaths = prefixes("Unmatched");
+    assert.deepEqual(nullPaths.map(({ members }) => members[0].memberId), [null, "value.NULL"]);
+    assert.deepEqual(unmatchedPaths.map(({ members }) => members[0].memberId), ["unmatched", "value.Unmatched"]);
+    const root = paths.find(({ level }) => level === 0);
+    assert.equal(new Set([root, ...nullPaths, ...unmatchedPaths].map(({ key }) => key)).size, 5);
+    assert.ok(paths.some(({ level, members }) => level === 2 && members[0].memberId === "unmatched" && members[1].memberId === null));
+
+    const saved = await json(await analyst.write("POST", reports, { name: "Nested joined order lines", definition: savedDefinition(pivot) }), 201);
+    savedIds.push(saved.id);
+    const refresh = `${reports}/${saved.id}/refresh`;
+    sql("UPDATE rowframe_join_base.order_lines SET line_amount = 11.05 WHERE line_id = 3");
+    const updated = await run(analyst, undefined, refresh);
+    compareHierarchy(updated.result, reference);
+    assert.deepEqual(updated.result.hierarchy.rowPaths, paths);
+    assert.deepEqual(updated.result.hierarchy.columnPaths, initial.result.hierarchy.columnPaths);
+    assert.notDeepEqual(updated.result.cells, initial.result.cells);
+    return { refresh, queryIds: [initial.id, updated.id] };
+  } finally {
+    sql("UPDATE rowframe_join_base.order_lines SET line_amount = 10.05 WHERE line_id = 3; " +
+      "UPDATE rowframe_join_target.orders SET customer_label = 'Business' WHERE site_id=2 AND order_id=42; " +
+      "UPDATE rowframe_join_target.orders SET customer_label = 'Retail' WHERE site_id=2 AND order_id=45");
+  }
+}
+
 try {
   const admin = await client("fixture-test-admin");
   const analyst = await client("fixture-analyst");
@@ -145,21 +191,7 @@ try {
   const unmatchedRow = scored.result.rows.findIndex(({ members }) => members[0].memberId === "unmatched");
   assert.ok(unmatchedRow >= 0);
   assert.equal(scored.result.totals.find(({ row, columnLevel }) => row === unmatchedRow && columnLevel === 0).values[1].value, "2");
-  const nested = await run(analyst, { ...definition, rows: [customer, field("site_id")], columns: [field("channel"), field("order_id")],
-    filters: [{ fieldId: field("line_id"), operator: "greaterThanOrEqual", value: { type: "integer", value: "2" } }] });
-  compareHierarchy(nested.result, {
-    rows: ["CASE WHEN o.site_id IS NULL THEN 'unmatched' ELSE CONCAT('value.', o.customer_label) END", "l.site_id"],
-    columns: ["BINARY l.channel", "l.order_id"], measures: ["SUM(l.line_amount)", "COUNT(*)"],
-    source: "rowframe_join_base.order_lines l LEFT JOIN rowframe_join_target.orders o " +
-      "ON l.site_id=o.site_id AND l.order_id=o.order_id WHERE l.batch='A' AND l.line_id >= 2",
-    sql: (statement) => sql(statement).split("\n").filter(Boolean),
-  });
-  const nestedPaths = nested.result.hierarchy.rowPaths;
-  const nulledPrefix = nestedPaths.find(({ level, members }) => level === 1 && members[0].memberId === null);
-  const unmatchedPrefix = nestedPaths.find(({ level, members }) => level === 1 && members[0].memberId === "unmatched");
-  const root = nestedPaths.find(({ level }) => level === 0);
-  assert.ok(nulledPrefix && unmatchedPrefix && root);
-  assert.equal(new Set([nulledPrefix.key, unmatchedPrefix.key, root.key]).size, 3);
+  const nested = await checkNested(analyst, definition, customer);
   const sample = await json(await analyst.write("POST", datasets + "/" + curated + "/field-profile", { fieldIds: [customer], inputs: [batch] }), 200);
   assert.equal(sample.sampleSize, 7);
   assert.equal(sample.fields[0].sampledDistinctCount, 4);
@@ -228,6 +260,8 @@ try {
   sql("ALTER TABLE rowframe_join_target.orders DROP PRIMARY KEY, ADD UNIQUE KEY reviewed_key (site_id, order_id)");
   await json(await analyst.write("POST", pivots, definition), 422, "join_approval_required");
   await json(await analyst.write("POST", refresh), 422, "join_approval_required");
+  await json(await analyst.write("POST", nested.refresh), 422, "join_approval_required");
+  for (const id of nested.queryIds) await json(await analyst.get(`${pivots}/${id}`), 404, "query_not_found");
   await json(await analyst.get(pivots + "/" + scored.id), 404, "query_not_found");
   const needsReview = await json(await admin.get(review), 200);
   assert.equal(needsReview.approvals[0].status, "needsReview");
@@ -272,7 +306,7 @@ try {
   } finally {
     sql("SET GLOBAL div_precision_increment=4");
   }
-  console.log("Matched joined detail, both totals, and grand totals to MySQL. Verified scope, base measures, grants, and approval rechecks.");
+  console.log("Matched joined Run and refresh at all grouping levels to MySQL. Verified quoted bindings, NULL and unmatched identities, base measures, grants, and approval rechecks.");
 } finally {
   if (savedIds.length) sql("DELETE FROM rowframe_reports.saved_reports WHERE id IN (" + savedIds.map((id) => "'" + id + "'").join(", ") + ")");
   for (const file of files) rmSync(file, { recursive: true, force: true });

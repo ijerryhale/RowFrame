@@ -27,10 +27,10 @@ function checkPaths(paths, detail, depth) {
 
 export function compareHierarchy(result, { rows, columns, measures, source, sql }) {
   const hierarchy = result.hierarchy;
-  assert.ok(hierarchy, "A nested pivot must include its hierarchy.");
-  const rowPaths = checkPaths(hierarchy.rowPaths, result.rows, rows.length);
-  const columnPaths = checkPaths(hierarchy.columnPaths, result.columns, columns.length);
-  assert.equal(hierarchy.measureRollups.length, measures.length);
+  assert.equal(Boolean(hierarchy), rows.length > 1 || columns.length > 1);
+  const rowPaths = hierarchy && checkPaths(hierarchy.rowPaths, result.rows, rows.length);
+  const columnPaths = hierarchy && checkPaths(hierarchy.columnPaths, result.columns, columns.length);
+  if (hierarchy) assert.equal(hierarchy.measureRollups.length, measures.length);
 
   const expected = [];
   for (let rowLevel = 0; rowLevel <= rows.length; rowLevel++) {
@@ -50,6 +50,8 @@ export function compareHierarchy(result, { rows, columns, measures, source, sql 
   }
   const observed = [];
   const add = (rowLevel, columnLevel, row, column, values) => {
+    assert.equal(row.length, rowLevel);
+    assert.equal(column.length, columnLevel);
     observed.push(JSON.stringify([rowLevel, columnLevel, pathMembers(row), pathMembers(column), values.map((value) => value?.value ?? null)]));
   };
   for (const { row, column, values } of result.cells) {
@@ -61,7 +63,7 @@ export function compareHierarchy(result, { rows, columns, measures, source, sql 
     add(rowLevel, columnLevel, row === undefined ? [] : result.rows[row].members,
       column === undefined ? [] : result.columns[column].members, values);
   }
-  for (const cell of hierarchy.subtotals) {
+  for (const cell of hierarchy?.subtotals ?? []) {
     const { rowLevel, columnLevel, rowKey, columnKey, values } = cell;
     const row = rowPaths.get(rowKey);
     const column = columnPaths.get(columnKey);

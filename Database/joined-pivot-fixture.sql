@@ -24,7 +24,8 @@ CREATE TABLE rowframe_join_base.order_lines (
     batch CHAR(1) NOT NULL,
     line_amount DECIMAL(24, 2),
     currency_code CHAR(3) NOT NULL DEFAULT 'USD',
-    rf_join_column_0 VARCHAR(16) NOT NULL DEFAULT 'base field'
+    rf_join_column_0 VARCHAR(16) NOT NULL DEFAULT 'base field',
+    `order``group` VARCHAR(32) NOT NULL DEFAULT 'Owner''s group'
 ) ENGINE = InnoDB;
 
 INSERT INTO rowframe_join_base.order_lines (line_id, site_id, order_id, channel, batch, line_amount) VALUES
@@ -32,6 +33,8 @@ INSERT INTO rowframe_join_base.order_lines (line_id, site_id, order_id, channel,
     (4, 1, 99, 'Web', 'A', 5.05), (5, NULL, 42, 'Store', 'A', 7.00), (6, 1, 43, 'Web', 'A', NULL),
     (7, 2, 45, 'Store', 'A', 12345678901234567890.25), (8, 3, 99, 'Web', 'B', 20.00),
     (9, 1, 42, 'Web', 'B', 2.00);
+
+UPDATE rowframe_join_base.order_lines SET `order``group` = 'Other group' WHERE line_id = 2;
 
 CREATE SQL SECURITY DEFINER VIEW rowframe_join_target.order_directory AS
 SELECT site_id, order_id, customer_label FROM rowframe_join_target.orders;
