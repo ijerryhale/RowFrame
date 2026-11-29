@@ -17,13 +17,13 @@ const testProfile = join(directory, "fixture-test.json");
 assert.ok(!existsSync(testProfile));
 const shared = "Shared hidden label";
 const hiddenIds = ["18446744073709550001", "18446744073709550002"];
-const west = "9007199254740993";
-const east = "9007199254740995";
-const events = "/api/v1/datasets/order-events";
-const memberPath = events + "/fields/event-type/members";
+const scopedCustomer = "124";
+const otherCustomer = "145";
+const events = "/api/v1/datasets/orders";
+const memberPath = events + "/fields/status/members";
 const profilePath = events + "/field-profile";
 const pivots = "/api/v1/pivots";
-const input = (value) => [{ inputId: "selected-region", value: { type: "member", value } }];
+const input = (value) => [{ inputId: "selected-customer", value: { type: "member", value } }];
 
 async function client(account, workspace) {
   const browser = new FixtureBrowser();
@@ -54,7 +54,7 @@ function replacePolicy(data) {
   renameSync(policyFile + ".rf19", policyFile);
 }
 
-async function withEventLock(run) {
+async function withOrderLock(run) {
   const locking = spawn(mysql, [`--defaults-file=${adminConfig}`, "--batch", "--skip-column-names", "--unbuffered"],
     { stdio: ["pipe", "pipe", "inherit"] });
   const closed = once(locking, "close");
@@ -65,7 +65,7 @@ async function withEventLock(run) {
       closed.then(() => { throw new Error("MySQL closed before locking the fixture."); }),
       pause(5_000, "lock timeout", { ref: false }),
     ]);
-    locking.stdin.write("SET SESSION lock_wait_timeout = 3; LOCK TABLES rowframe_fixture.order_events WRITE; SELECT 'locked';\n");
+    locking.stdin.write("SET SESSION lock_wait_timeout = 3; LOCK TABLES rowframe_fixture_cases.orders WRITE; SELECT 'locked';\n");
     assert.equal(await marker, "locked");
     return await run();
   } finally {
@@ -85,47 +85,47 @@ async function result(caller, pivot) {
   assert.fail("The pivot did not finish.");
 }
 
-const scopedProfile = (inputs) => ({ inputs, fieldIds: ["event-type", "region"] });
+const scopedProfile = (inputs) => ({ inputs, fieldIds: ["status", "customer"] });
 
 try {
   const broad = await client("fixture-analyst");
   const restricted = await client("fixture-restricted");
   const viewer = await client("fixture-viewer");
 
-  await json(await broad.post(profilePath, scopedProfile(input(east)), ""), 403, "csrf_invalid");
-  await json(await broad.post(memberPath, { inputs: input(east) }, ""), 403, "csrf_invalid");
-  await json(await viewer.post(profilePath, scopedProfile(input(east))), 403, "dataset_forbidden");
+  await json(await broad.post(profilePath, scopedProfile(input(otherCustomer)), ""), 403, "csrf_invalid");
+  await json(await broad.post(memberPath, { inputs: input(otherCustomer) }, ""), 403, "csrf_invalid");
+  await json(await viewer.post(profilePath, scopedProfile(input(otherCustomer))), 403, "dataset_forbidden");
   await json(await broad.post(profilePath, scopedProfile([])), 422, "invalid_pivot");
   await json(await broad.post(memberPath, { inputs: [] }), 422, "invalid_pivot");
-  await json(await restricted.post(profilePath, scopedProfile(input(east))), 403, "input_forbidden");
-  await json(await restricted.post(memberPath, { inputs: input(east), q: shared }), 403, "input_forbidden");
-  for (const fieldIds of [[], ["region", "region"], Array.from({ length: 9 }, (_, i) => `field-${i}`)]) {
-    await json(await broad.post(profilePath, { fieldIds, inputs: input(east) }), 422, "invalid_profile_fields");
+  await json(await restricted.post(profilePath, scopedProfile(input(otherCustomer))), 403, "input_forbidden");
+  await json(await restricted.post(memberPath, { inputs: input(otherCustomer), q: shared }), 403, "input_forbidden");
+  for (const fieldIds of [[], ["customer", "customer"], Array.from({ length: 9 }, (_, i) => `field-${i}`)]) {
+    await json(await broad.post(profilePath, { fieldIds, inputs: input(otherCustomer) }), 422, "invalid_profile_fields");
   }
-  await json(await restricted.post("/api/v1/datasets/order-lines/field-profile", { fieldIds: ["channel"], inputs: [] }),
+  await json(await restricted.post("/api/v1/datasets/order-details/field-profile", { fieldIds: ["product-line"], inputs: [] }),
     422, "invalid_profile_fields");
 
-  assert.equal(sql(`SELECT COUNT(DISTINCT event_type_id) FROM rowframe_fixture.order_events WHERE territory_id = ${east}`), "1251");
-  const wide = await json(await broad.post(profilePath, scopedProfile(input(east))), 200);
+  assert.equal(sql(`SELECT COUNT(DISTINCT status_id) FROM rowframe_fixture_cases.orders WHERE customer_number = ${otherCustomer}`), "1251");
+  const wide = await json(await broad.post(profilePath, scopedProfile(input(otherCustomer))), 200);
   assert.equal(wide.status, "available");
   assert.equal(wide.rowBudget, 1000);
   assert.equal(wide.sampleSize, 1000);
   assert.equal(wide.detailColumnLimit, 99);
   assert.deepEqual(wide.fields, [
-    { fieldId: "event-type", sampledDistinctCount: 1000, estimatedColumns: 1000 },
-    { fieldId: "region", sampledDistinctCount: 1, estimatedColumns: 1 },
+    { fieldId: "status", sampledDistinctCount: 1000, estimatedColumns: 1000 },
+    { fieldId: "customer", sampledDistinctCount: 1, estimatedColumns: 1 },
   ]);
-  const westProfile = await json(await restricted.post(profilePath, scopedProfile(input(west))), 200);
-  assert.deepEqual(westProfile, await json(await broad.post(profilePath, scopedProfile(input(west))), 200));
-  assert.equal(westProfile.sampleSize, 3);
-  assert.deepEqual(westProfile.fields.map(({ sampledDistinctCount }) => sampledDistinctCount), [2, 1]);
-  assert.deepEqual(await json(await restricted.post(memberPath, { inputs: input(west), q: shared }), 200), { members: [] });
+  const scopedCustomerProfile = await json(await restricted.post(profilePath, scopedProfile(input(scopedCustomer))), 200);
+  assert.deepEqual(scopedCustomerProfile, await json(await broad.post(profilePath, scopedProfile(input(scopedCustomer))), 200));
+  assert.equal(scopedCustomerProfile.sampleSize, 3);
+  assert.deepEqual(scopedCustomerProfile.fields.map(({ sampledDistinctCount }) => sampledDistinctCount), [2, 1]);
+  assert.deepEqual(await json(await restricted.post(memberPath, { inputs: input(scopedCustomer), q: shared }), 200), { members: [] });
   assert.deepEqual(await json(await restricted.get(memberPath + "?q=hidden"), 200), { members: [] });
 
-  const list = await json(await broad.post(memberPath, { inputs: input(east), limit: 25 }), 200);
+  const list = await json(await broad.post(memberPath, { inputs: input(otherCustomer), limit: 25 }), 200);
   assert.equal(list.members.length, 25);
   assert.ok(list.nextCursor);
-  const search = { inputs: input(east), q: shared, limit: 1 };
+  const search = { inputs: input(otherCustomer), q: shared, limit: 1 };
   const first = await json(await broad.post(memberPath, search), 200);
   assert.deepEqual(first.members, [{ id: hiddenIds[0], label: shared, value: { type: "member", value: hiddenIds[0] } }]);
   assert.ok(first.nextCursor);
@@ -133,28 +133,28 @@ try {
   assert.deepEqual(second, { members: [{ id: hiddenIds[1], label: shared, value: { type: "member", value: hiddenIds[1] } }] });
   const byId = await json(await broad.post(memberPath, { ...search, q: hiddenIds[1] }), 200);
   assert.deepEqual(byId, second);
-  await json(await broad.post(memberPath, { ...search, inputs: input(west), cursor: first.nextCursor }), 400, "invalid_member_search");
+  await json(await broad.post(memberPath, { ...search, inputs: input(scopedCustomer), cursor: first.nextCursor }), 400, "invalid_member_search");
   const anotherSession = await client("fixture-analyst");
   await json(await anotherSession.post(memberPath, { ...search, cursor: first.nextCursor }), 400, "invalid_member_search");
 
-  const pivot = { datasetId: "order-events", rows: [], columns: ["event-type"], measures: ["row-count"], filters: [], inputs: input(east) };
+  const pivot = { datasetId: "orders", rows: [], columns: ["status"], measures: ["row-count"], filters: [], inputs: input(otherCustomer) };
   const oversized = await result(broad, pivot);
   assert.equal(oversized.error.code, "result_too_large");
   assert.equal(oversized.result, undefined);
   const narrowed = await result(broad, { ...pivot, filters: [
-    { fieldId: "event-type", operator: "oneOf", values: [...first.members, ...second.members].map(({ value }) => value) },
+    { fieldId: "status", operator: "oneOf", values: [...first.members, ...second.members].map(({ value }) => value) },
   ] });
   assert.equal(narrowed.status, "completed");
   assert.deepEqual(narrowed.result.columns.map(({ members }) => [members[0].memberId, members[0].label]),
     hiddenIds.map((id) => [id, shared]));
   assert.equal(narrowed.result.totals.at(-1).values[0].value, "2");
 
-  const idsThrough = (upper) => [{ fieldId: "event-id", operator: "between",
+  const idsThrough = (upper) => [{ fieldId: "order-number", operator: "between",
     lower: { type: "integer", value: "10001" }, upper: { type: "integer", value: upper } }];
   const flatFifty = await result(broad, { ...pivot, filters: idsThrough("10050") });
   assert.equal(flatFifty.status, "completed");
   assert.equal(flatFifty.result.columns.length, 50);
-  const nested = { ...pivot, columns: ["event-type", "event-id"] };
+  const nested = { ...pivot, columns: ["status", "order-number"] };
   const nestedFortyNine = await result(broad, { ...nested, filters: idsThrough("10049") });
   assert.equal(nestedFortyNine.status, "completed");
   assert.equal(nestedFortyNine.result.hierarchy.columnPaths.length, 99);
@@ -163,13 +163,13 @@ try {
   assert.equal(nestedFifty.error.code, "result_too_large");
   assert.equal(nestedFifty.result, undefined);
 
-  replacePolicy(JSON.stringify({ fixture: { "fixture-analyst": [east] } }));
+  replacePolicy(JSON.stringify({ fixture: { "fixture-analyst": [otherCustomer] } }));
   await json(await broad.post(memberPath, { ...search, cursor: first.nextCursor }), 400, "invalid_member_search");
   replacePolicy(originalPolicy);
 
-  await withEventLock(async () => {
+  await withOrderLock(async () => {
     const started = performance.now();
-    const result = await json(await broad.post(profilePath, scopedProfile(input(east))), 200);
+    const result = await json(await broad.post(profilePath, scopedProfile(input(otherCustomer))), 200);
     assert.deepEqual(result, { status: "unavailable", rowBudget: 1000, reason: "timeout" });
     assert.ok(performance.now() - started < 5000, "The profiling request should time out while the lock is still held.");
   });

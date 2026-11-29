@@ -5,8 +5,8 @@ import { newDraft, pivotDefinition } from "../src/reports/state.ts";
 
 const catalog = {
   fields: new Map([
-    ["region", { id: "region", label: "Region", allowedPlacements: ["rows", "columns", "filters"] }],
-    ["channel", { id: "channel", label: "Channel", allowedPlacements: ["rows", "columns", "filters"] }],
+    ["customer", { id: "customer", label: "Customer", allowedPlacements: ["rows", "columns", "filters"] }],
+    ["product-line", { id: "product-line", label: "Product line", allowedPlacements: ["rows", "columns", "filters"] }],
     ["row-only", { id: "row-only", label: "Row only", allowedPlacements: ["rows"] }],
     ["amount", { id: "amount", label: "Line amount", allowedPlacements: ["filters"] }],
   ]),
@@ -25,14 +25,14 @@ function apply(draft, command, focus) {
 }
 
 test("inserts, reorders, moves and removes fields and ordered measures", () => {
-  let draft = newDraft("order-lines");
-  draft = apply(draft, { type: "place", item: { placement: "field", id: "channel" }, to: "rows" }, { zone: "rows", index: 0 });
-  draft = apply(draft, { type: "place", item: { placement: "field", id: "region" }, to: "rows", at: 0 }, { zone: "rows", index: 0 });
-  assert.deepEqual(draft.rows, ["region", "channel"]);
-  draft = apply(draft, { type: "place", item: { placement: "rows", id: "region" }, to: "rows", at: 2 }, { zone: "rows", index: 1 });
-  assert.deepEqual(draft.rows, ["channel", "region"]);
-  draft = apply(draft, { type: "place", item: { placement: "rows", id: "channel" }, to: "columns" }, { zone: "columns", index: 0 });
-  assert.deepEqual([draft.rows, draft.columns], [["region"], ["channel"]]);
+  let draft = newDraft("order-details");
+  draft = apply(draft, { type: "place", item: { placement: "field", id: "product-line" }, to: "rows" }, { zone: "rows", index: 0 });
+  draft = apply(draft, { type: "place", item: { placement: "field", id: "customer" }, to: "rows", at: 0 }, { zone: "rows", index: 0 });
+  assert.deepEqual(draft.rows, ["customer", "product-line"]);
+  draft = apply(draft, { type: "place", item: { placement: "rows", id: "customer" }, to: "rows", at: 2 }, { zone: "rows", index: 1 });
+  assert.deepEqual(draft.rows, ["product-line", "customer"]);
+  draft = apply(draft, { type: "place", item: { placement: "rows", id: "product-line" }, to: "columns" }, { zone: "columns", index: 0 });
+  assert.deepEqual([draft.rows, draft.columns], [["customer"], ["product-line"]]);
   for (const [index, id] of ["row-count", "sum"].entries()) {
     draft = apply(draft, { type: "place", item: { placement: "measure", id }, to: "measures" }, { zone: "measures", index });
   }
@@ -45,8 +45,8 @@ test("inserts, reorders, moves and removes fields and ordered measures", () => {
 });
 
 test("rejects invalid moves and validates all fields before swapping either axis", () => {
-  const draft = { ...newDraft("order-lines"), rows: Object.freeze(["region", "row-only"]),
-    columns: Object.freeze(["channel"]), measures: Object.freeze(["sum"]) };
+  const draft = { ...newDraft("order-details"), rows: Object.freeze(["customer", "row-only"]),
+    columns: Object.freeze(["product-line"]), measures: Object.freeze(["sum"]) };
   Object.freeze(draft);
   for (const [command, label] of [
     [{ type: "swap" }, "Row only"],
@@ -59,14 +59,14 @@ test("rejects invalid moves and validates all fields before swapping either axis
     assert.equal(result.status, "invalid");
     assert.ok(result.message.includes(label));
   }
-  assert.deepEqual([draft.rows, draft.columns, draft.measures], [["region", "row-only"], ["channel"], ["sum"]]);
+  assert.deepEqual([draft.rows, draft.columns, draft.measures], [["customer", "row-only"], ["product-line"], ["sum"]]);
 });
 
 test("moving filtered fields and swapping axes preserve typed filters, inputs and measure order", () => {
-  const region = { fieldId: "region", operator: "oneOf", values: [{ type: "member", memberId: "9007199254740993" }] };
+  const customer = { fieldId: "customer", operator: "oneOf", values: [{ type: "member", memberId: "9007199254740993" }] };
   const amount = { fieldId: "amount", operator: "equals", value: { type: "decimal", text: "12345678901234567890.05" } };
-  const draft = { ...newDraft("order-lines"), rows: ["region"], columns: ["channel"], measures: ["sum", "row-count"],
-    filters: [region, amount], inputs: [{ inputId: "required", value: { type: "text", text: "keep" } }] };
+  const draft = { ...newDraft("order-details"), rows: ["customer"], columns: ["product-line"], measures: ["sum", "row-count"],
+    filters: [customer, amount], inputs: [{ inputId: "required", value: { type: "text", text: "keep" } }] };
   const swapped = apply(draft, { type: "swap" });
   assert.strictEqual(swapped.rows, draft.columns);
   assert.strictEqual(swapped.columns, draft.rows);
@@ -74,13 +74,13 @@ test("moving filtered fields and swapping axes preserve typed filters, inputs an
   assert.strictEqual(swapped.inputs, draft.inputs);
   assert.strictEqual(swapped.measures, draft.measures);
   const moved = apply(swapped, { type: "place", item: { placement: "filters", index: 0 }, to: "rows", at: 0 }, { zone: "rows", index: 0 });
-  assert.deepEqual([moved.rows, moved.columns], [["region", "channel"], []]);
+  assert.deepEqual([moved.rows, moved.columns], [["customer", "product-line"], []]);
   assert.strictEqual(moved.filters, draft.filters);
   const reordered = apply(moved, { type: "place", item: { placement: "filters", index: 1 }, to: "filters", at: 0 }, { zone: "filters", index: 0 });
   assert.strictEqual(reordered.filters[0], amount);
-  assert.strictEqual(reordered.filters[1], region);
-  assert.deepEqual(arrangeFields(reordered, catalog, { type: "place", item: { placement: "rows", id: "region" }, to: "filters" }),
-    { status: "filter", id: "region", index: 1, existing: true });
-  assert.deepEqual(arrangeFields(reordered, catalog, { type: "place", item: { placement: "rows", id: "channel" }, to: "filters", at: 0 }),
-    { status: "filter", id: "channel", index: 0, existing: false });
+  assert.strictEqual(reordered.filters[1], customer);
+  assert.deepEqual(arrangeFields(reordered, catalog, { type: "place", item: { placement: "rows", id: "customer" }, to: "filters" }),
+    { status: "filter", id: "customer", index: 1, existing: true });
+  assert.deepEqual(arrangeFields(reordered, catalog, { type: "place", item: { placement: "rows", id: "product-line" }, to: "filters", at: 0 }),
+    { status: "filter", id: "product-line", index: 0, existing: false });
 });

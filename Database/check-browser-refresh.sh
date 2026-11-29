@@ -5,48 +5,51 @@ set -euo pipefail
 mysql=("${MYSQL_BIN:-mysql}" --defaults-file="$ROWFRAME_MYSQL_TEST_ADMIN_CNF"
     --batch --skip-column-names --connect-timeout=5)
 
-region=9007199254740993
-channel=12
-line_id=$(node -p 'String(require("node:crypto").randomBytes(8).readBigUInt64BE() | (1n << 63n))')
+customer_number=124
+product_line_id=12
+IFS=$'\t' read -r order_number product_code line_number < <("${mysql[@]}" --execute="
+    SELECT orders.orderNumber, products.productCode,
+           COALESCE((SELECT MAX(orderLineNumber) FROM rowframe_fixture.orderdetails
+                     WHERE orderNumber = orders.orderNumber), 0) + 1
+    FROM rowframe_fixture.orders AS orders
+    JOIN rowframe_fixture.products AS products ON products.productLine = 'Classic Cars'
+    WHERE orders.customerNumber = $customer_number
+      AND NOT EXISTS (SELECT 1 FROM rowframe_fixture.orderdetails
+                      WHERE orderNumber = orders.orderNumber AND productCode = products.productCode)
+    ORDER BY orders.orderNumber, products.productCode
+    LIMIT 1;")
+[[ "$order_number" =~ ^[0-9]+$ && "$product_code" =~ ^[[:alnum:]_]+$ && "$line_number" =~ ^[0-9]+$ ]]
 
 totals() {
-    "${mysql[@]}" --execute='
-        SELECT region_id, channel_id, SUM(line_amount), COUNT(*)
-        FROM rowframe_fixture.approved_order_lines
-        GROUP BY region_id, channel_id
-        ORDER BY region_id, channel_id'
+    "${mysql[@]}" --execute="
+        SELECT customer_number, product_line, SUM(line_amount), COUNT(*)
+        FROM rowframe_fixture.approved_order_details
+        WHERE customer_number = $customer_number AND product_line_id = $product_line_id
+        GROUP BY customer_number, product_line;"
 }
 
 cleanup() {
     "${mysql[@]}" --execute="
-        DELETE FROM rowframe_fixture.order_lines
-        WHERE order_line_id = $line_id AND region_id = $region AND channel_id = $channel AND line_amount = 0.05"
-    printf '\nSQL after cleanup (region ID, channel ID, amount, count)\n'
+        DELETE FROM rowframe_fixture.orderdetails
+        WHERE orderNumber = $order_number AND productCode = '$product_code'
+          AND quantityOrdered = 1 AND priceEach = 0.05 AND orderLineNumber = $line_number;"
+    printf '\nSQL after cleanup (customer number, product line, amount, count)\n'
     totals
 }
 
-amounts=$("${mysql[@]}" --execute="
-    SELECT line_amount FROM rowframe_fixture.approved_order_lines
-    WHERE region_id = $region AND channel_id = $channel
-    ORDER BY order_line_id")
-if [[ "$amounts" != $'0.10\n0.20' ]]; then
-    printf 'Expected the seeded West/Direct rows of 0.10 and 0.20. Check the fixture before continuing.\n' >&2
-    exit 1
-fi
-
 printf 'MySQL version\n'
 "${mysql[@]}" --execute='SELECT VERSION()'
-printf '\nInitial SQL (region ID, channel ID, amount, count)\n'
+printf '\nInitial SQL (customer number, product line, amount, count)\n'
 totals
-read -rp 'Press Enter after running, saving, and reopening the browser report to add a 0.05 row. '
+read -rp 'Press Enter after running, saving, and reopening the browser report to add a 0.05 line. '
 
 "${mysql[@]}" --execute="
-    INSERT INTO rowframe_fixture.order_lines (order_line_id, region_id, channel_id, line_amount)
-    VALUES ($line_id, $region, $channel, 0.05)"
+    INSERT INTO rowframe_fixture.orderdetails (orderNumber, productCode, quantityOrdered, priceEach, orderLineNumber)
+    VALUES ($order_number, '$product_code', 1, 0.05, $line_number);"
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-printf '\nRefreshed SQL (region ID, channel ID, amount, count)\n'
+printf '\nRefreshed SQL (customer number, product line, amount, count)\n'
 totals
-read -rp 'Press Enter after checking the refreshed browser grid to remove the test row. '
+read -rp 'Press Enter after checking the refreshed browser grid to remove the test line. '

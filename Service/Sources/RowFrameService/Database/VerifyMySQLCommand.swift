@@ -14,7 +14,7 @@ struct VerifyMySQLCommand: AsyncCommand {
             throw StartupError("Choose a known fixture workspace.")
         }
         let profiles = WorkspaceMySQLProfiles()
-        let source = try profiles.source(for: workspace, dataset: .orderLines)
+        let source = try profiles.source(for: workspace, dataset: .orderDetails)
         let reading = try await profiles.database(for: source).verify(on: application.eventLoopGroup.next())
         try printMySQLReading(reading)
     }

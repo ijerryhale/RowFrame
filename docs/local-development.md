@@ -18,45 +18,34 @@ The web build checks strict TypeScript and writes the browser assets to
 
 ## Launch over HTTPS and sign in
 
-Use an existing trusted development certificate for `127.0.0.1`, or install
-[mkcert](https://github.com/FiloSottile/mkcert) and create one. Run the commands
-from the repository root.
+Run this from the repository root.
 
 ```sh
-mkdir -p .tls
-mkcert -install
-mkcert -cert-file .tls/localhost.pem -key-file .tls/localhost-key.pem localhost 127.0.0.1
+bash launch-local.sh
 ```
 
-In one terminal, create the shared development client secret once and start the
-fixture identity provider.
+The launcher installs missing Node dependencies, builds the web client and
+service, and starts RowFrame and both fixture issuers in one terminal. It
+reuses an existing trusted certificate for `127.0.0.1` or uses installed
+[mkcert](https://github.com/FiloSottile/mkcert) to create and trust one when the
+default certificate and key are absent. It creates the shared development
+client secret on first use.
 
-```sh
-(umask 077; test -s .tls/oidc-client-secret || openssl rand -hex 32 > .tls/oidc-client-secret)
-npm --prefix Identity ci
-npm --prefix Identity start
-```
+When HTTPS is ready, the launcher opens the Development account picker in your
+default browser. Choose **Fixture analyst**, then **Continue to RowFrame**.
+Open **Order details** in the workspace's dataset browser. Press Ctrl-C in the
+terminal to stop both processes. Add `--no-open` to print the URLs without
+opening a browser. Use the [workspace chooser](https://127.0.0.1:8443) to pick
+**Fixture verification workspace — Test**. **Fixture analyst** can use the
+same historical sales sample datasets there with a separate set of saved reports.
 
-In a second terminal, start RowFrame.
-
-```sh
-# Only for a certificate signed by mkcert:
-export ROWFRAME_OIDC_TRUST_FILE="$(mkcert -CAROOT)/rootCA.pem"
-swift run --package-path Service --skip-build RowFrameService serve
-```
-
-For an existing self-signed certificate trusted by macOS, omit the export.
-Open [https://127.0.0.1:8443](https://127.0.0.1:8443) and choose **Fixture
-workspace — Development**, then **Sign in**. Choose **Fixture analyst** at
-the provider. After consent, choose **Order lines** in the workspace's
-dataset browser. Use **Fixture verification workspace — Test** to verify
-sign-in against a second issuer. **Fixture analyst** can use the same
-synthetic dataset there with a separate set of saved reports.
+For live pivots or saved reports, set up the [local MySQL fixture](#local-mysql-fixture).
 
 In Development, **Fixture analyst** and **Fixture peer analyst** can see
-Region, Channel, Line amount, and their measures. **Fixture restricted
-analyst** can use Region, Row count, and Distinct count of region for the
-two distinct West member IDs. **Workspace member without dataset access**
+all published fields and measures. **Fixture restricted analyst** can use
+Customer, Row count, and Distinct count of customer in **Order details**.
+Both datasets scope this role to Sample Customer 124 (124) and
+Sample Customer 141 (141). **Workspace member without dataset access**
 can sign in and has an empty catalog.
 
 The fixture provider process listens on loopback at `https://127.0.0.1:8444`
@@ -64,10 +53,10 @@ for Development and `https://127.0.0.1:8445` for Test. Fixture accounts use
 a passwordless account picker. RowFrame sessions expire after one hour or
 when Vapor restarts.
 
-To verify session recovery, start Vapor with a shorter development session:
+To verify session recovery, launch with a shorter development session.
 
 ```sh
-ROWFRAME_SESSION_LIFETIME_SECONDS=30 swift run --package-path Service --skip-build RowFrameService serve
+ROWFRAME_SESSION_LIFETIME_SECONDS=30 bash launch-local.sh
 ```
 
 Open a Development report, make an unsaved edit, and wait for the session
@@ -83,8 +72,10 @@ The service defaults to `Web/dist`, `.tls/localhost.pem`, and
 `ROWFRAME_WEB_ROOT`, `ROWFRAME_TLS_CERT`, and `ROWFRAME_TLS_KEY` if needed.
 Use absolute paths for certificate or secret overrides shared with the provider.
 Both processes read `.tls/oidc-client-secret` by default. Set
-`ROWFRAME_OIDC_SECRET_FILE` to share a different file. The provider secret
-and TLS key are local ignored files.
+`ROWFRAME_OIDC_SECRET_FILE` to share a different file. The launcher detects the
+mkcert CA for an existing mkcert certificate. For a certificate signed by a
+different CA, set `ROWFRAME_OIDC_TRUST_FILE` to its PEM file. The provider
+secret and TLS key are local ignored files.
 
 GitHub Actions builds the client and service, runs the core tests, and checks
 the HTTPS shell, published schema, fixture sign-in, dataset access, and CSRF
@@ -102,15 +93,16 @@ bash Database/provision-local.sh
 bash Database/make-local-tls.sh .mysql/tls
 ```
 
-The seed creates one row per order line with region, channel, and exact line
-amount. The service query account can select only the approved view. A
-separate account can select, insert, update, and delete only
-`rowframe_reports.saved_reports`. Both accounts are restricted to loopback
-and require TLS. Generated passwords are kept under the ignored `.mysql`
-directory. For an existing fixture, stop RowFrame and rerun
-`Database/provision-local.sh` before starting the updated service. The
-saved-report migration assigns legacy rows to the Development workspace
-and its issuer. It preserves the stored report IDs, owners, and definitions.
+The seed imports the eight historical sales sample tables into `rowframe_fixture`.
+Provisioning can be repeated and keeps any existing historical sales sample rows in that
+schema. It creates two reporting views. The service query account can select
+the approved views. A separate account can select, insert, update, and delete
+only `rowframe_reports.saved_reports`. Both accounts are restricted to
+loopback and require TLS. Generated passwords are kept under the ignored
+`.mysql` directory. To switch an existing fixture, stop RowFrame, rerun
+`Database/provision-local.sh`, and then launch the app. RowFrame's provisioning
+uses its own schema, leaving a separately imported `historical_sample` schema and
+any previous fixture tables in place.
 
 Place `ca.pem`, `server-cert.pem`, and `server-key.pem` in a private directory
 readable by the MySQL daemon. Use an absolute path in the MySQL admin session
@@ -134,8 +126,8 @@ bash Database/check-local.sh
 
 The verification command runs independently of the web server. It checks the
 TLS session and emits exact JSON strings for the IDs, amounts, and count. On a
-fresh fixture the West/Direct group returns region ID `9007199254740993`, a
-sum of `0.30`, and a count of `2`. The checks compare the JSON to direct SQL,
+fresh fixture the Classic Cars group for Sample Customer 124 (124)
+returns a line amount of `262082.29` across `67` details. The checks compare the JSON to direct SQL,
 reject an unrelated CA, and confirm the accounts cannot cross their grant
 boundaries.
 
@@ -167,21 +159,22 @@ swift run --package-path Service --skip-build RowFrameService configure-mysql-pr
   "tlsTrust": "fixture-ca",
   "secretRef": "fixture-reporting",
   "allowedSchemas": [],
-  "allowedViews": [{"schema": "rowframe_fixture", "view": "approved_order_lines"}]
+  "allowedViews": [{"schema": "rowframe_fixture", "view": "approved_order_details"}]
 }
 ```
 
-The published Order lines and Order events datasets read `approved_order_lines`
-and `approved_order_events` in the profile database. Approve each view
-explicitly or include its schema in `allowedSchemas`. Grant the reporting
-account `SELECT` on approved sources only. Saved reports use the separate
-account configured for `rowframe_reports.saved_reports`.
+**Order details** reads `approved_order_details` at one row per order and
+product. It exposes Customer, Product line, Customer country, Order date,
+Quantity ordered, and Line amount. Line amount is quantity ordered multiplied
+by unit price. **Orders** reads `approved_orders` at one row per order. Choose a
+Customer input, then optionally put Customer on Rows and Status on Columns.
+The input scopes detail, both axis totals, and the grand total.
 
-Order events has one row per event and exposes only Row count. Choose a Region
-input, then optionally put Region on Rows and Event type on Columns. The input
-scopes detail, both axis totals, and the grand total. The default profile in
-each fixture workspace approves both views. For an existing database, rerun
-`Database/provision-local.sh` to add and grant the Order events view.
+The default profile in each fixture workspace approves both views. If you
+saved a profile that lists the previous fixture views, update its approved
+views or reset it to the default. Grant the reporting account `SELECT` on
+approved sources only. Saved reports use the separate account configured for
+`rowframe_reports.saved_reports`.
 
 Workspace administrators can inspect the active connection with
 `GET /api/v1/workspaces/{workspaceId}/catalog`. The endpoint returns
@@ -285,7 +278,7 @@ Shared dataset definitions can specify that column or approve a column
 whose values are already normalized to a declared currency. With a currency
 column, every row in the filtered scope must carry the same valid currency
 code before any monetary detail or total can be returned. Empty input
-keeps its usual aggregate results. The built-in order-line fixture uses USD.
+keeps its usual aggregate results. Order details displays line amounts in USD.
 
 To publish a reusable weighted ratio, open **Shared measures** in the
 shared dataset definition and choose **Add weighted ratio**. Select an
@@ -347,9 +340,9 @@ pages and searches. Repeated labels show their separate member IDs. Use
 **Cancel** discards changes to the open editor. Run and Save use the applied
 values. Errors point to the selection or control that needs attention.
 
-The disposable workflow adds an East-only high-cardinality fixture to Order
-events. With the workflow running in browser mode, choose East to reproduce
-the wide estimate and try narrowing the pivot to a few event types.
+The automated disposable workflow expands the status dimension for one test
+customer to exercise wide estimates, result limits, and member pagination.
+The manual browser fixture serves the historical sales sample sample.
 
 The default references resolve to the local MySQL CA and query password file
 configured above. To define other references, point
@@ -383,8 +376,8 @@ file described below. In the network policy, pin `127.0.0.1`, `localhost`, and
 `wrong-name.example` to the fixture IP and port. In the resource file, map
 `rf13-reporting` to the query account, `rf13-trusted` to the fixture CA, and
 `rf13-untrusted` to a separate CA. Grant the query account `SELECT` on
-`rowframe_fixture_test.approved_order_lines`, a fixture view containing only the
-East region (ID `9007199254740995`). The check activates a Test profile and
+`rowframe_fixture_test.approved_order_details`, a fixture view containing only the
+customer 145 in the disposable fixture. The check activates a Test profile and
 cleans up its profile and report.
 
 ### Connection setup in the browser
@@ -465,11 +458,11 @@ filtered as it moves between **Rows** and **Columns**. **Swap axes** exchanges
 the row and column fields and keeps the applied filters and ordered values.
 
 Start the local identity provider and RowFrame with the MySQL fixture configured.
-In the browser, choose **Order lines**, add **Region** to **Rows** and
-**Channel** to **Columns**, then add **Sum of line amount** and **Row count**
-to **Values**. Select **Run**. The seeded West/Direct intersection for region
-`9007199254740993` shows `0.30` and `2`. Select **Cancel** while a pivot is
-running to stop it and clear the result area.
+In the browser, choose **Order details**, add **Customer** to **Rows** and
+**Product line** to **Columns**, then add **Sum of line amount** and **Row count**
+to **Values**. Filter Customer to **Sample Customer 124** and select
+**Run**. Its **Classic Cars** cell shows `262082.29` and `67`. Select **Cancel**
+while a pivot is running to stop it and clear the result area.
 
 With multiple fields on an axis, use the header buttons to expand or collapse
 a group. Under **Sort and totals**, choose how each level sorts and which
@@ -529,27 +522,15 @@ remain active if interruption fails or arrives before the statement starts.
 The service also applies a six-second pivot deadline and discards any later
 completion.
 
-Run the live API checks from the repository root.
+Run `bash Database/check-workspace-workflow.sh` to verify pivots, customer
+permissions, cancellation, and timeouts against disposable MySQL data. The
+workflow compares API results with direct MySQL queries and releases its
+temporary locks when the test connections close.
 
-```sh
-NODE_EXTRA_CA_CERTS=.tls/localhost.pem node Database/check-pivots.mjs
-```
-
-For a mkcert-signed certificate, point `NODE_EXTRA_CA_CERTS` to the mkcert CA.
-The script compares API cells to direct MySQL `GROUP BY` output. Set
-`ROWFRAME_MYSQL_TEST_ADMIN_CNF` to a private MySQL administrator option file to
-also verify cancellation, supersession, and timeout with a temporary lock on
-the local fixture table. The lock is released when that test connection closes.
-
-Run `node Database/check-row-permissions.mjs` with the same private fixture
-administrator file and trusted CA to check scoped member pages, Run, and
-saved-report refresh against MySQL. To exercise a live permission change,
-create a disposable JSON file containing `{}`. Start the development service
-with `ROWFRAME_FIXTURE_ROW_POLICY_FILE` pointing to it, then set
-`ROWFRAME_RF12_TEST_POLICY_FILE` to the same path when running the check.
-The file maps workspace IDs to account subjects and arrays of region IDs
-encoded as strings. An empty array grants zero rows. Overrides narrow the
-assigned scope and the check restores the file after exercising revocation.
+For live permission changes, a development service can read
+`ROWFRAME_FIXTURE_ROW_POLICY_FILE`. The JSON file maps workspace IDs to account
+subjects and arrays of customer numbers encoded as strings. An empty array
+grants zero rows. Overrides narrow the restricted analyst's assigned scope.
 
 ## Save and manage reports
 
@@ -583,24 +564,19 @@ catalog and ownership. The API returns an `ETag` for the revision you opened.
 Updates, renames, duplicates, and deletes require that value in `If-Match`.
 If another tab changed the report, reopen it to get the current revision.
 
-With the service and identity provider running, run the saved-report
-integration check using a private local MySQL administrator option file.
-
-```sh
-ROWFRAME_MYSQL_TEST_ADMIN_CNF=/absolute/private/admin.cnf \
-  NODE_EXTRA_CA_CERTS=.tls/localhost.pem node Database/check-reports.mjs
-```
-
-The check compares refreshed pivots with SQL and exercises versioned settings,
-concurrent writes, report actions, and access across owners and workspaces.
-It removes its temporary fixture rows and reports.
+The disposable workflow verifies report refresh against SQL, versioned
+settings, concurrent writes, report actions, and isolation across owners and
+workspaces. For a manual refresh check, run the workflow with `--browser` and
+use its printed environment settings with
+`bash Database/check-browser-refresh.sh`. The script temporarily adds a
+`0.05` Classic Cars line for customer 124 and removes it after the refresh.
 
 ## Desktop browser targets
 
 Target the current stable Safari on macOS and the current stable Microsoft
 Edge on macOS, Windows, and supported Linux distributions. The
-[RF08 verification record](rf08-verification.md) contains the browser
-matrix, SQL baselines, and steps to repeat the check.
+[RF08 verification record](rf08-verification.md) documents the earlier fixture
+and browser matrix.
 
 Run `bash Database/check-workspace-workflow.sh` after building RowFrame and
 configuring local HTTPS to verify sign-in, permissions, and connection setup

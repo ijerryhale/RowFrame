@@ -13,11 +13,11 @@ const originalPolicy = readFileSync(policyFile, "utf8");
 assert.deepEqual(JSON.parse(originalPolicy), {});
 
 const catalog = "/api/v1/datasets";
-const events = catalog + "/order-events";
-const members = events + "/fields/region/members";
+const orders = catalog + "/orders";
+const members = orders + "/fields/customer/members";
 const queries = "/api/v1/pivots";
 const reports = "/api/v1/reports";
-const [westA, westB, east] = ["9007199254740993", "9007199254740994", "9007199254740995"];
+const [firstCustomer, secondCustomer, otherCustomer] = ["124", "141", "145"];
 const savedIds = [];
 
 function sql(statement) {
@@ -51,11 +51,11 @@ async function json(response, status) {
 }
 
 const pivot = (value) => ({
-  datasetId: "order-events", rows: ["region"], columns: ["event-type"], measures: ["row-count"], filters: [],
-  inputs: value ? [{ inputId: "selected-region", value: { type: "member", value } }] : [],
+  datasetId: "orders", rows: ["customer"], columns: ["status"], measures: ["row-count"], filters: [],
+  inputs: value ? [{ inputId: "selected-customer", value: { type: "member", value } }] : [],
 });
 const report = (definition) => ({
-  name: "RF16 Order events", definition: savedDefinition(definition),
+  name: "RF16 Orders", definition: savedDefinition(definition),
 });
 
 async function result(client, queryId) {
@@ -68,12 +68,12 @@ async function result(client, queryId) {
   assert.fail("Pivot did not finish.");
 }
 
-function checkGroups(actual, region, scope = "TRUE") {
+function checkGroups(actual, customer, scope = "TRUE") {
   assert.deepEqual(actual.measures.map(({ id, valueType }) => [id, valueType]), [["row-count", "integer"]]);
   const expected = [[1, 1], [1, 0], [0, 1], [0, 0]].flatMap(([row, column]) => {
-    const keys = [...(row ? ["territory_id"] : []), ...(column ? ["event_type_id"] : [])];
-    return sql(`SELECT ${row ? "territory_id" : "NULL"}, ${column ? "event_type_id" : "NULL"}, COUNT(*)
-      FROM rowframe_fixture.approved_order_events WHERE territory_id IN (${[].concat(region).join(", ")}) AND ${scope}
+    const keys = [...(row ? ["customer_number"] : []), ...(column ? ["status_id"] : [])];
+    return sql(`SELECT ${row ? "customer_number" : "NULL"}, ${column ? "status_id" : "NULL"}, COUNT(*)
+      FROM rowframe_fixture.approved_orders WHERE customer_number IN (${[].concat(customer).join(", ")}) AND ${scope}
       ${keys.length ? "GROUP BY " + keys.join(", ") : ""}`);
   });
   const cell = ({ row, column, values }) => {
@@ -93,71 +93,71 @@ try {
   const test = await client("fixture-analyst", "fixture-test");
   const viewer = await client("fixture-viewer");
   for (const caller of [broad, restricted, test]) {
-    assert.deepEqual((await json(await caller.get(catalog), 200)).datasets.map(({ id }) => id), ["order-lines", "order-events"]);
-    const metadata = await json(await caller.get(events), 200);
-    assert.equal(metadata.grain, "One row per order event");
+    assert.deepEqual((await json(await caller.get(catalog), 200)).datasets.map(({ id }) => id), ["order-details", "orders"]);
+    const metadata = await json(await caller.get(orders), 200);
+    assert.equal(metadata.grain, "One row per order");
     assert.ok(metadata.revision);
     assert.deepEqual(metadata.fields.map(({ id, format }) => [id, format]), [
-      ["region", "member"], ["event-type", "member"], ["event-id", "integer"], ["region-name", "text"],
+      ["customer", "member"], ["status", "member"], ["order-number", "integer"], ["customer-name", "text"], ["order-date", "date"],
     ]);
     assert.deepEqual(metadata.measures, [{
       id: "row-count", label: "Row count", aggregation: "rowCount", format: "integer", unit: "rows",
       validRollups: ["rowTotal", "columnTotal", "grandTotal"],
     }]);
-    assert.deepEqual(metadata.inputs, [{ id: "selected-region", label: "Region", valueType: "member", required: true, memberFieldId: "region", kind: "members" }]);
+    assert.deepEqual(metadata.inputs, [{ id: "selected-customer", label: "Customer", valueType: "member", required: true, memberFieldId: "customer", kind: "members" }]);
   }
-  assert.deepEqual((await json(await restricted.get(members), 200)).members.map(({ id }) => id), [westA, westB]);
-  assert.deepEqual((await json(await broad.get(members), 200)).members.map(({ id }) => id), [westA, westB, east]);
-  assert.equal((await json(await viewer.get(events), 403)).code, "dataset_forbidden");
+  assert.deepEqual((await json(await restricted.get(members), 200)).members.map(({ id }) => id), [firstCustomer, secondCustomer]);
+  assert.deepEqual((await json(await broad.get(members), 200)).members.map(({ id }) => id), [firstCustomer, secondCustomer, otherCustomer]);
+  assert.equal((await json(await viewer.get(orders), 403)).code, "dataset_forbidden");
   const { nextCursor } = await json(await broad.get(members + "?limit=1"), 200);
   assert.ok(nextCursor);
-  assert.equal((await broad.get(catalog + "/order-lines/fields/region/members?cursor=" + encodeURIComponent(nextCursor))).status, 400);
+  assert.equal((await broad.get(catalog + "/order-details/fields/customer/members?cursor=" + encodeURIComponent(nextCursor))).status, 400);
 
-  const multiple = (regions) => [{ inputId: "selected-region", values: regions.map((value) => ({ type: "member", value })) }];
-  const scopedEvents = events + "/fields/event-type/members";
-  const pathKeys = (paths) => paths.filter((path) => path.members.some(({ memberId }) => memberId === westA || memberId === westB))
+  const multiple = (customers) => [{ inputId: "selected-customer", values: customers.map((value) => ({ type: "member", value })) }];
+  const scopedStatuses = orders + "/fields/status/members";
+  const pathKeys = (paths) => paths.filter((path) => path.members.some(({ memberId }) => memberId === firstCustomer || memberId === secondCustomer))
     .map(({ key }) => key).sort();
   let broadKeys;
-  for (const [caller, regions] of [[broad, [westA, westB, east]], [restricted, [westA, westB]]]) {
-    const definition = { ...pivot(), rows: ["region-name", "region"], columns: ["event-type", "event-id"], inputs: multiple(regions),
-      filters: [{ fieldId: "event-type", operator: "oneOf", values: ["1", "2"].map((value) => ({ type: "member", value })) }] };
+  for (const [caller, customers] of [[broad, [firstCustomer, secondCustomer, otherCustomer]], [restricted, [firstCustomer, secondCustomer]]]) {
+    const definition = { ...pivot(), rows: ["customer-name", "customer"], columns: ["status", "order-number"], inputs: multiple(customers),
+      filters: [{ fieldId: "status", operator: "oneOf", values: ["1", "2"].map((value) => ({ type: "member", value })) }] };
     const { queryId } = await json(await caller.post(queries, definition), 202);
     const nested = await result(caller, queryId);
     compareHierarchy(nested, {
-      rows: ["BINARY territory_name", "territory_id"], columns: ["event_type_id", "event_id"], measures: ["COUNT(*)"],
-      source: `rowframe_fixture.approved_order_events WHERE territory_id IN (${regions.join(", ")}) AND event_type_id IN (1, 2)`,
+      rows: ["BINARY customer_name", "customer_number"], columns: ["status_id", "order_number"], measures: ["COUNT(*)"],
+      source: `rowframe_fixture.approved_orders WHERE customer_number IN (${customers.join(", ")}) AND status_id IN (1, 2)`,
       sql: (statement) => sql(statement).map(([line]) => line),
     });
-    const repeated = nested.hierarchy.rowPaths.filter(({ level, members }) => level === 2 && members[1].label === "West");
+    const repeated = nested.hierarchy.rowPaths.filter(({ level, members }) => level === 2 && members[1].label === "Twin Models");
     assert.equal(repeated.length, 2);
     if (caller === broad) broadKeys = pathKeys(nested.hierarchy.rowPaths);
     else {
       assert.deepEqual(pathKeys(nested.hierarchy.rowPaths), broadKeys);
-      assert.ok(!nested.hierarchy.rowPaths.some(({ members }) => members.some(({ memberId }) => memberId === east)));
+      assert.ok(!nested.hierarchy.rowPaths.some(({ members }) => members.some(({ memberId }) => memberId === otherCustomer)));
     }
   }
-  for (const [caller, regions] of [[broad, [westA, east]], [restricted, [westA, westB]]]) {
-    const inputs = multiple(regions);
+  for (const [caller, customers] of [[broad, [firstCustomer, otherCustomer]], [restricted, [firstCustomer, secondCustomer]]]) {
+    const inputs = multiple(customers);
     const query = { ...pivot(), inputs };
     const run = await json(await caller.post(queries, query), 202);
-    checkGroups(await result(caller, run.queryId), regions);
+    checkGroups(await result(caller, run.queryId), customers);
     const saved = await json(await caller.post(reports, report(query)), 201);
     savedIds.push(saved.id);
     assert.deepEqual((await json(await caller.get(`${reports}/${saved.id}`), 200)).definition.pivot, query);
     const refreshed = await json(await caller.post(`${reports}/${saved.id}/refresh`), 202);
-    checkGroups(await result(caller, refreshed.queryId), regions);
+    checkGroups(await result(caller, refreshed.queryId), customers);
     const first = await json(await caller.post(members, { inputs, limit: 1 }), 200);
-    assert.equal(first.members[0].id, regions[0]);
+    assert.equal(first.members[0].id, customers[0]);
     assert.ok(first.nextCursor);
     const second = await json(await caller.post(members, { inputs, limit: 1, cursor: first.nextCursor }), 200);
-    assert.equal(second.members[0].id, regions[1]);
+    assert.equal(second.members[0].id, customers[1]);
     assert.equal(second.nextCursor, undefined);
-    await json(await caller.post(members, { inputs: multiple([westA]), limit: 1, cursor: first.nextCursor }), 400);
+    await json(await caller.post(members, { inputs: multiple([firstCustomer]), limit: 1, cursor: first.nextCursor }), 400);
   }
-  const types = await json(await broad.post(scopedEvents, { inputs: multiple([westA, east]) }), 200);
+  const types = await json(await broad.post(scopedStatuses, { inputs: multiple([firstCustomer, otherCustomer]) }), 200);
   assert.deepEqual(types.members.map(({ id }) => id), ["1", "2"]);
-  for (const path of [queries, scopedEvents]) {
-    const inputs = multiple([westA, east]);
+  for (const path of [queries, scopedStatuses]) {
+    const inputs = multiple([firstCustomer, otherCustomer]);
     const denied = await json(await restricted.post(path, path === queries ? { ...pivot(), inputs } : { inputs }), 403);
     assert.equal(denied.code, "input_forbidden");
     assert.equal(denied.details[0].path, "/inputs/0");
@@ -167,11 +167,11 @@ try {
     [broad, pivot(), 422, "invalid_pivot"],
     [broad, pivot("12.5"), 422, "invalid_pivot"],
     [broad, pivot("999"), 422, "invalid_pivot"],
-    [broad, { ...pivot(), inputs: [{ inputId: "selected-region", value: { type: "text", value: "West" } }] }, 422, "invalid_pivot"],
-    [restricted, pivot(east), 403, "input_forbidden"],
+    [broad, { ...pivot(), inputs: [{ inputId: "selected-customer", value: { type: "text", value: "Twin Models" } }] }, 422, "invalid_pivot"],
+    [restricted, pivot(otherCustomer), 403, "input_forbidden"],
     [broad, { ...pivot(), inputs: multiple([]) }, 422, "invalid_pivot"],
-    [broad, { ...pivot(), inputs: multiple([westA, "999"]) }, 422, "invalid_pivot"],
-    [broad, { ...pivot(), inputs: multiple(Array(129).fill(westA)) }, 422, "invalid_pivot"],
+    [broad, { ...pivot(), inputs: multiple([firstCustomer, "999"]) }, 422, "invalid_pivot"],
+    [broad, { ...pivot(), inputs: multiple(Array(129).fill(firstCustomer)) }, 422, "invalid_pivot"],
   ]) {
     for (const [path, request] of [[queries, definition], [reports, report(definition)]]) {
       const error = await json(await caller.post(path, request), status);
@@ -180,38 +180,38 @@ try {
     }
   }
 
-  const bare = { ...pivot(westA), rows: [], columns: [] };
+  const bare = { ...pivot(firstCustomer), rows: [], columns: [] };
   const bareRun = await json(await broad.post(queries, bare), 202);
   const bareGrid = await result(broad, bareRun.queryId);
   assert.deepEqual(bareGrid.cells, [{ row: 0, column: 0, values: [{ type: "integer", value: "3" }] }]);
 
   let lastQuery;
   let savedPath;
-  for (const [caller, scope] of [[broad, "TRUE"], [restricted, `territory_id IN (${westA}, ${westB})`]]) {
-    for (const region of [westA, westB]) {
-      const { queryId } = await json(await caller.post(queries, pivot(region)), 202);
-      checkGroups(await result(caller, queryId), region, scope);
+  for (const [caller, scope] of [[broad, "TRUE"], [restricted, `customer_number IN (${firstCustomer}, ${secondCustomer})`]]) {
+    for (const customer of [firstCustomer, secondCustomer]) {
+      const { queryId } = await json(await caller.post(queries, pivot(customer)), 202);
+      checkGroups(await result(caller, queryId), customer, scope);
     }
-    const saved = await json(await caller.post(reports, report(pivot(westB))), 201);
+    const saved = await json(await caller.post(reports, report(pivot(secondCustomer))), 201);
     savedIds.push(saved.id);
     savedPath = reports + "/" + saved.id;
     assert.deepEqual(await json(await caller.get(savedPath), 200), saved);
     const refresh = await json(await caller.post(savedPath + "/refresh"), 202);
     assert.deepEqual(refresh.report, saved);
-    checkGroups(await result(caller, refresh.queryId), westB, scope);
+    checkGroups(await result(caller, refresh.queryId), secondCustomer, scope);
     lastQuery = queries + "/" + refresh.queryId;
   }
 
-  replacePolicy(JSON.stringify({ fixture: { "fixture-restricted": [westA] } }));
+  replacePolicy(JSON.stringify({ fixture: { "fixture-restricted": [firstCustomer] } }));
   assert.equal((await restricted.get(lastQuery)).status, 404);
   assert.equal((await restricted.get(savedPath)).status, 403);
   assert.equal((await restricted.post(savedPath + "/refresh")).status, 403);
-  assert.deepEqual((await json(await restricted.get(members), 200)).members.map(({ id }) => id), [westA]);
+  assert.deepEqual((await json(await restricted.get(members), 200)).members.map(({ id }) => id), [firstCustomer]);
 
   replacePolicy("{");
   for (const response of [
-    await broad.get(catalog), await broad.get(events), await broad.get(members), await broad.post(queries, pivot(westA)),
-    await broad.post(reports, report(pivot(westA))), await restricted.get(savedPath), await restricted.post(savedPath + "/refresh"),
+    await broad.get(catalog), await broad.get(orders), await broad.get(members), await broad.post(queries, pivot(firstCustomer)),
+    await broad.post(reports, report(pivot(firstCustomer))), await restricted.get(savedPath), await restricted.post(savedPath + "/refresh"),
   ]) {
     assert.equal((await json(response, 503)).code, "row_policy_unavailable");
   }

@@ -122,23 +122,23 @@ done
 "${mysql[@]}" <<SQL
 CREATE USER 'rowframe_query'@'127.0.0.1' IDENTIFIED BY '$(< "$ROWFRAME_MYSQL_QUERY_PASSWORD_FILE")' REQUIRE SSL;
 CREATE USER 'rowframe_report_store'@'127.0.0.1' IDENTIFIED BY '$(< "$ROWFRAME_MYSQL_REPORT_PASSWORD_FILE")' REQUIRE SSL;
-GRANT SELECT ON rowframe_fixture.approved_order_lines TO 'rowframe_query'@'127.0.0.1';
-GRANT SELECT ON rowframe_fixture.approved_order_events TO 'rowframe_query'@'127.0.0.1';
+GRANT SELECT ON rowframe_fixture.approved_order_details TO 'rowframe_query'@'127.0.0.1';
+GRANT SELECT ON rowframe_fixture.approved_orders TO 'rowframe_query'@'127.0.0.1';
 GRANT SELECT, INSERT, UPDATE, DELETE ON rowframe_reports.saved_reports TO 'rowframe_report_store'@'127.0.0.1';
 CREATE SCHEMA rowframe_fixture_test;
-CREATE SQL SECURITY DEFINER VIEW rowframe_fixture_test.approved_order_lines AS
-    SELECT * FROM rowframe_fixture.approved_order_lines WHERE region_id = 9007199254740995;
-GRANT SELECT ON rowframe_fixture_test.approved_order_lines TO 'rowframe_query'@'127.0.0.1';
-CREATE SQL SECURITY DEFINER VIEW rowframe_fixture_test.approved_order_events AS
-    SELECT * FROM rowframe_fixture.approved_order_events WHERE territory_id = 9007199254740995;
-GRANT SELECT ON rowframe_fixture_test.approved_order_events TO 'rowframe_query'@'127.0.0.1';
+CREATE SQL SECURITY DEFINER VIEW rowframe_fixture_test.approved_order_details AS
+    SELECT * FROM rowframe_fixture.approved_order_details WHERE customer_number = 145;
+GRANT SELECT ON rowframe_fixture_test.approved_order_details TO 'rowframe_query'@'127.0.0.1';
+CREATE SQL SECURITY DEFINER VIEW rowframe_fixture_test.approved_orders AS
+    SELECT * FROM rowframe_fixture.approved_orders WHERE customer_number = 145;
+GRANT SELECT ON rowframe_fixture_test.approved_orders TO 'rowframe_query'@'127.0.0.1';
 CREATE SCHEMA rowframe_fixture_rf15;
-CREATE SQL SECURITY DEFINER VIEW rowframe_fixture_rf15.approved_order_lines AS
-    SELECT * FROM rowframe_fixture.approved_order_lines WHERE order_line_id <> 1;
-GRANT SELECT ON rowframe_fixture_rf15.approved_order_lines TO 'rowframe_query'@'127.0.0.1';
-CREATE SQL SECURITY DEFINER VIEW rowframe_fixture_rf15.approved_order_events AS
-    SELECT * FROM rowframe_fixture.approved_order_events WHERE event_id <> 1;
-GRANT SELECT ON rowframe_fixture_rf15.approved_order_events TO 'rowframe_query'@'127.0.0.1';
+CREATE SQL SECURITY DEFINER VIEW rowframe_fixture_rf15.approved_order_details AS
+    SELECT * FROM rowframe_fixture.approved_order_details WHERE order_number <> 1;
+GRANT SELECT ON rowframe_fixture_rf15.approved_order_details TO 'rowframe_query'@'127.0.0.1';
+CREATE SQL SECURITY DEFINER VIEW rowframe_fixture_rf15.approved_orders AS
+    SELECT * FROM rowframe_fixture.approved_orders WHERE order_number <> 1;
+GRANT SELECT ON rowframe_fixture_rf15.approved_orders TO 'rowframe_query'@'127.0.0.1';
 SQL
 "${mysql[@]}" < Database/catalog-fixture.sql
 rm "$work/init.sql" "$work/root-password"
@@ -175,6 +175,8 @@ kill -0 "$provider_pid" "$service_pid"
 
 node Identity/check-sign-in.mjs
 bash Database/check-local.sh
+node Database/check-historical-sales-fixture.mjs
+"${mysql[@]}" < Database/report-test-fixture.sql
 node Database/check-pivots.mjs
 node Database/check-reports.mjs
 node Database/check-connection-profiles.mjs
@@ -199,6 +201,7 @@ node Database/check-joined-pivots.mjs
 
 case "$browser_mode" in
     --browser)
+        "${mysql[@]}" < Database/fixture.sql
         printf '\nBrowser fixture running at https://127.0.0.1:8443/\n'
         printf 'export MYSQL_BIN=%q\nexport ROWFRAME_MYSQL_TEST_ADMIN_CNF=%q\n' "$MYSQL_BIN" "$ROWFRAME_MYSQL_TEST_ADMIN_CNF"
         read -rp 'Press Enter when browser verification is complete. '

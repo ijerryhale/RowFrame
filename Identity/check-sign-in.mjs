@@ -3,7 +3,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { app, issuer, testIssuer, FixtureBrowser, authorize, finishSignIn, redirectTarget, signIn } from "./fixture-browser.mjs";
 
 const datasetsPath = "/api/v1/datasets";
-const datasetPath = datasetsPath + "/order-lines";
+const datasetPath = datasetsPath + "/order-details";
 const signOutPath = "/api/v1/session/sign-out";
 const sessionPath = "/api/v1/session";
 const development = { id: "fixture", label: "Fixture workspace", environment: "development" };
@@ -30,7 +30,7 @@ assert.equal((await signedOut.request(datasetsPath)).status, 401);
 assert.equal((await signedOut.request(datasetPath)).status, 401);
 const publicContract = await signedOut.request("/api/v1/openapi.yaml");
 assert.equal(publicContract.status, 200);
-assert.doesNotMatch(await publicContract.text(), /order-lines|One row per order line|sum-line-amount/);
+assert.doesNotMatch(await publicContract.text(), /order-details|One row per order and product|sum-line-amount/);
 
 const analyst = new FixtureBrowser();
 const authorization = await authorize(analyst, { account: "fixture-analyst" });
@@ -51,15 +51,15 @@ assert.match(session.csrfToken, /^[A-Za-z0-9_-]{43}$/);
 const catalog = await analyst.request(datasetsPath);
 assert.equal(catalog.status, 200);
 const fixtureDatasets = (await catalog.json()).datasets;
-assert.deepEqual(fixtureDatasets.map(({ id }) => id), ["order-lines", "order-events"]);
-assert.deepEqual(fixtureDatasets[0].source, { schema: "rowframe_fixture", name: "approved_order_lines" });
+assert.deepEqual(fixtureDatasets.map(({ id }) => id), ["order-details", "orders"]);
+assert.deepEqual(fixtureDatasets[0].source, { schema: "rowframe_fixture", name: "approved_order_details" });
 assert.equal(fixtureDatasets[0].sourceType, "view");
 const details = await analyst.request(datasetPath);
 assert.equal(details.status, 200);
 const dataset = await details.json();
-assert.equal(dataset.grain, "One row per order line");
-assert.deepEqual(dataset.fields.map(({ id }) => id), ["region", "channel", "line-amount"]);
-assert.deepEqual(dataset.measures.map(({ aggregation }) => aggregation), ["sum", "rowCount", "min", "max", "average", "distinctCount", "distinctCount"]);
+assert.equal(dataset.grain, "One row per order and product");
+assert.deepEqual(dataset.fields.map(({ id }) => id), ["customer", "product-line", "line-amount", "quantity-ordered", "customer-country", "order-date"]);
+assert.deepEqual(dataset.measures.map(({ aggregation }) => aggregation), ["sum", "rowCount", "min", "max", "average", "distinctCount", "distinctCount", "sum"]);
 assert.equal((await analyst.request(datasetsPath + "/outside-catalog")).status, 404);
 
 for (const headers of [
@@ -93,12 +93,12 @@ const restrictedSession = await (await restricted.request(sessionPath)).json();
 const restrictedMetadata = await restricted.request(datasetPath);
 assert.equal(restrictedMetadata.status, 200);
 const restrictedDataset = await restrictedMetadata.json();
-assert.deepEqual(restrictedDataset.fields.map(({ id }) => id), ["region"]);
-assert.deepEqual(restrictedDataset.measures.map(({ id }) => id), ["row-count", "distinct-count-region"]);
-assert.equal((await restricted.request(datasetPath + "/fields/channel/members")).status, 404);
-const permittedPivot = { datasetId: "order-lines", rows: ["region"], columns: [], measures: ["row-count"], filters: [], inputs: [] };
+assert.deepEqual(restrictedDataset.fields.map(({ id }) => id), ["customer"]);
+assert.deepEqual(restrictedDataset.measures.map(({ id }) => id), ["row-count", "distinct-count-customer"]);
+assert.equal((await restricted.request(datasetPath + "/fields/product-line/members")).status, 404);
+const permittedPivot = { datasetId: "order-details", rows: ["customer"], columns: [], measures: ["row-count"], filters: [], inputs: [] };
 for (const denied of [
-  { columns: ["channel"] },
+  { columns: ["product-line"] },
   { filters: [{ fieldId: "line-amount", operator: "equals", value: { type: "decimal", value: "0.10" } }] },
   { measures: ["sum-line-amount"] },
   { inputs: [{ inputId: "outside-catalog", value: { type: "text", value: "ignored" } }] },
@@ -144,7 +144,7 @@ assert.equal(testSession.status, "signedIn");
 assert.equal(testSession.user.id, "fixture-analyst");
 assert.equal(testSession.user.issuer, testIssuer);
 assert.deepEqual(testSession.workspace, test);
-assert.deepEqual((await (await retry.request(datasetsPath)).json()).datasets.map(({ id }) => id), ["order-lines", "order-events"]);
+assert.deepEqual((await (await retry.request(datasetsPath)).json()).datasets.map(({ id }) => id), ["order-details", "orders"]);
 assert.equal((await retry.request(datasetPath)).status, 200);
 
 const replacement = await signIn(retry, "fixture-analyst", development.id);

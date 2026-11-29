@@ -31,16 +31,16 @@ function sql(query) {
   return execFileSync(mysql, [...mysqlArgs, "--execute", query], { encoding: "utf8", timeout: 5000 }).trimEnd();
 }
 
-async function withLockedLines(exercise, events = false) {
+async function withLockedOrderDetails(exercise, includeOrders = false) {
   const locker = spawn(mysql, [...mysqlArgs, "--unbuffered"], { stdio: ["pipe", "pipe", "ignore"] });
   const closed = once(locker, "close");
   let output = "";
   locker.stdout.on("data", (bytes) => { output += bytes; });
   locker.stdin.on("error", () => {}); // The exit status is checked separately.
-  const tables = "rowframe_fixture.order_lines WRITE" + (events ? ", rowframe_fixture.order_events WRITE" : "");
+  const tables = "rowframe_fixture_cases.orderdetails WRITE" + (includeOrders ? ", rowframe_fixture_cases.orders WRITE" : "");
   locker.stdin.write("SET SESSION lock_wait_timeout=5; LOCK TABLES " + tables + "; SELECT 'Locked';\n");
   try {
-    await until(() => output.includes("Locked"), "MySQL did not lock the order lines.");
+    await until(() => output.includes("Locked"), "MySQL did not lock the order details.");
     await exercise();
   } finally {
     locker.stdin.end("UNLOCK TABLES;\n");
@@ -172,7 +172,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     const original = readSaved(name);
     assert.deepEqual(original.definition, expectedDefinition);
 
-    const renamed = reportName("RF33 renamed events");
+    const renamed = reportName("RF33 renamed orders");
     await open("Display options");
     await setChecked("Exclude zeros", true);
     await button("Rename report");
@@ -185,7 +185,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     assert.equal((await draft()).display.excludeZeros, true);
     assert.equal((await draft()).layout.showRowTotals, false);
 
-    const copyName = reportName("RF33 copied events");
+    const copyName = reportName("RF33 copied orders");
     await button("Duplicate report");
     await fill("New report name", copyName);
     await confirm();
@@ -761,16 +761,16 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     console.log("Verified nested headers, exact SQL sort and totals, frozen headers, zero suppression, and unavailable rollups in both measure layouts.");
   }
 
-  const legacySQL = "SELECT region_id, channel_id, SUM(line_amount), COUNT(*) FROM rowframe_fixture.approved_order_lines " +
-    "GROUP BY region_id, channel_id";
+  const orderDetailsSQL = "SELECT customer_number, product_line_id, SUM(line_amount), COUNT(*) FROM rowframe_fixture.approved_order_details " +
+    "GROUP BY customer_number, product_line_id";
   const inspectionSQL = "SELECT inspection_id, SUM(reading), COUNT(*) FROM rowframe_catalog.inspections " +
     "WHERE BINARY reference = 'West' GROUP BY inspection_id";
 
   async function checkRefreshAll() {
     const lines = reportName("RF36 lines");
-    const events = reportName("RF36 events");
-    const copy = reportName("RF36 events copy");
-    const dirty = reportName("RF36 unsaved events");
+    const orders = reportName("RF36 orders");
+    const copy = reportName("RF36 orders copy");
+    const dirty = reportName("RF36 unsaved orders");
     const openTab = (name) => waitFor((name) => {
       const tab = [...document.querySelectorAll(".open-reports li > div:first-child button")]
         .find((button) => button.textContent === name && !button.disabled);
@@ -794,26 +794,26 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     };
 
     await navigate(app + "/");
-    await keyboardOpen("order lines", "Order lines");
-    await addRow("region");
+    await keyboardOpen("order details", "Order details");
+    await addRow("customer");
     await addMeasure("row-count");
     await displayIDs();
     await save(lines);
     await button("Browse datasets");
     await fill("Search datasets", "");
-    await keyboardOpen("order events", "Order events");
-    await addRow("region");
+    await keyboardOpen("orders", "Orders");
+    await addRow("customer");
     await addMeasure("row-count");
-    await activate("#report-input-selected-region");
-    await fill("Search members by ID or label", "West");
-    await chooseMember("West (9007199254740993)", true);
-    await chooseMember("West (9007199254740994)");
+    await activate("#report-input-selected-customer");
+    await fill("Search members by ID or label", "Twin Models");
+    await chooseMember("Twin Models (124)", true);
+    await chooseMember("Twin Models (141)");
     await button("Apply input");
     await displayIDs();
-    await save(events);
+    await save(orders);
     await duplicate(copy);
     await duplicate(dirty);
-    await addColumn("event-type");
+    await addColumn("status");
     const dirtyDraft = await draft();
     await visible("Unsaved changes");
     await button("Close report");
@@ -823,59 +823,59 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
 
     await button("Refresh All");
     const initialLines = (await status(lines, "Succeeded")).time;
-    const initialEvents = (await status(events, "Succeeded")).time;
+    const initialOrders = (await status(orders, "Succeeded")).time;
     const initialCopy = (await status(copy, "Succeeded")).time;
-    assert.ok(initialLines && initialEvents && initialCopy);
+    assert.ok(initialLines && initialOrders && initialCopy);
     assert.equal(await evaluate(() => !!document.querySelector(".pivot-results time")), false);
     assert.deepEqual(await draft(), dirtyDraft);
 
-    sql("INSERT INTO rowframe_fixture.order_lines VALUES (18446744073709551036, 9007199254740993, 12, 2.00);" +
-      "INSERT INTO rowframe_fixture.order_events VALUES (18446744073709551036, 9007199254740993, 1)");
+    sql("INSERT INTO rowframe_fixture_cases.orderdetails VALUES (18446744073709551036, 124, 12, 2.00);" +
+      "INSERT INTO rowframe_fixture_cases.orders VALUES (18446744073709551036, 124, 1)");
     try {
-      await withLockedLines(async () => {
+      await withLockedOrderDetails(async () => {
         await button("Refresh All");
         await status(lines, "Refreshing");
-        await status(events, "Refreshing");
+        await status(orders, "Refreshing");
         await status(copy, "Queued");
         await click(`[aria-label="Cancel refresh for ${lines}"]`);
         await status(lines, "Cancelled");
-        await status(events, "Refreshing");
+        await status(orders, "Refreshing");
       }, true);
       await openTab(lines);
       assert.equal(await resultTime(), initialLines);
-      await status(events, "Succeeded", initialEvents);
+      await status(orders, "Succeeded", initialOrders);
       await status(copy, "Succeeded", initialCopy);
-      await openTab(events);
-      const eventsSQL = "SELECT territory_id, COUNT(*) FROM rowframe_fixture.approved_order_events " +
-        "WHERE territory_id IN (9007199254740993, 9007199254740994) GROUP BY territory_id";
-      await compareGrid(eventsSQL, 1, false);
+      await openTab(orders);
+      const ordersSQL = "SELECT customer_number, COUNT(*) FROM rowframe_fixture.approved_orders " +
+        "WHERE customer_number IN (124, 141) GROUP BY customer_number";
+      await compareGrid(ordersSQL, 1, false);
       await openTab(lines);
       await button("Refresh saved report");
       const freshLines = await resultTime(initialLines);
-      const linesSQL = "SELECT region_id, COUNT(*) FROM rowframe_fixture.approved_order_lines GROUP BY region_id";
-      await compareGrid(linesSQL, 1, false);
+      const detailsSQL = "SELECT customer_number, COUNT(*) FROM rowframe_fixture.approved_order_details GROUP BY customer_number";
+      await compareGrid(detailsSQL, 1, false);
 
-      await withLockedLines(async () => {
+      await withLockedOrderDetails(async () => {
         await button("Refresh All");
         await status(lines, "The query timed out.");
         assert.equal(await resultTime(), freshLines);
-        await status(events, "Succeeded", initialEvents);
+        await status(orders, "Succeeded", initialOrders);
         await status(copy, "Succeeded", initialCopy);
       });
 
-      const beforeSupersession = (await status(events, "Succeeded")).time;
-      await withLockedLines(async () => {
+      const beforeSupersession = (await status(orders, "Succeeded")).time;
+      await withLockedOrderDetails(async () => {
         await button("Refresh All");
         await status(lines, "Refreshing");
-        await status(events, "Refreshing");
+        await status(orders, "Refreshing");
         await run();
         await status(lines, "Running");
-        await status(events, "Refreshing");
-        await openTab(events);
+        await status(orders, "Refreshing");
+        await openTab(orders);
       }, true);
       await status(lines, "Succeeded", freshLines);
-      await status(events, "Succeeded", beforeSupersession);
-      await compareGrid(eventsSQL, 1, false);
+      await status(orders, "Succeeded", beforeSupersession);
+      await compareGrid(ordersSQL, 1, false);
       await status(copy, "Succeeded");
 
       await openTab(dirty);
@@ -884,15 +884,15 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
 
       await button("Switch workspace");
       await select("#sign-in-workspace", otherWorkspace);
-      await withLockedLines(async () => {
+      await withLockedOrderDetails(async () => {
         await button("Refresh All");
         await status(copy, "Queued");
         await click(".sign-in-form button");
         await waitFor(() => !!document.querySelector('button[name="account"]'));
       }, true);
     } finally {
-      sql("DELETE FROM rowframe_fixture.order_lines WHERE order_line_id=18446744073709551036;" +
-        "DELETE FROM rowframe_fixture.order_events WHERE event_id=18446744073709551036");
+      sql("DELETE FROM rowframe_fixture_cases.orderdetails WHERE order_number=18446744073709551036;" +
+        "DELETE FROM rowframe_fixture_cases.orders WHERE order_number=18446744073709551036");
     }
     console.log("Verified bounded Refresh All, independently cancelled and timed-out reports, fresh SQL results, and preserved unsaved changes.");
   }
@@ -902,85 +902,85 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
   try {
     await navigate(app + "/");
     await signIn("fixture-restricted", "fixture");
-    await keyboardOpen("order lines", "Order lines");
-    await addRow("region");
+    await keyboardOpen("order details", "Order details");
+    await addRow("customer");
     const values = await waitFor(() => [...(document.querySelector("[aria-label='Add measure']")?.options ?? [])]
       .map(({ value }) => value).filter(Boolean));
-    assert.deepEqual(values, ["row-count", "distinct-count-region"]);
+    assert.deepEqual(values, ["row-count", "distinct-count-customer"]);
     await addMeasure("row-count");
     await displayIDs();
     await run();
-    await compareGrid("SELECT region_id, COUNT(*) FROM rowframe_fixture.approved_order_lines " +
-      "WHERE region_id IN (9007199254740993, 9007199254740994) GROUP BY region_id", 1, false);
+    await compareGrid("SELECT customer_number, COUNT(*) FROM rowframe_fixture.approved_order_details " +
+      "WHERE customer_number IN (124, 141) GROUP BY customer_number", 1, false);
     await button("Sign out");
 
     await signIn("fixture-analyst", workspace);
-    await button("Order lines");
+    await button("Order details");
     const searchFields = "[aria-labelledby='field-library-heading'] input";
     await focus(searchFields);
-    await typeText("region");
-    await waitFor(() => document.querySelector('[data-library-id="region"]') &&
-      document.querySelector('[data-library-id="distinct-count-region"]') && !document.querySelector('[data-library-id="channel"]'));
-    await chooseByKeyboard("[aria-label='Place Region']", "r");
-    await focusIs(`${chip("rows", "region")} select`);
+    await typeText("customer");
+    await waitFor(() => document.querySelector('[data-library-id="customer"]') &&
+      document.querySelector('[data-library-id="distinct-count-customer"]') && !document.querySelector('[data-library-id="product-line"]'));
+    await chooseByKeyboard("[aria-label='Place Customer']", "r");
+    await focusIs(`${chip("rows", "customer")} select`);
     await fill("Search fields and measures", "");
-    await addRow("channel");
-    await chooseByKeyboard(`${chip("rows", "channel")} select`, "m");
-    assert.deepEqual((await draft()).rows, ["channel", "region"]);
-    await arrange("rows", "channel", "columns");
-    await focusIs(`${chip("columns", "channel")} select`);
+    await addRow("product-line");
+    await chooseByKeyboard(`${chip("rows", "product-line")} select`, "m");
+    assert.deepEqual((await draft()).rows, ["product-line", "customer"]);
+    await arrange("rows", "product-line", "columns");
+    await focusIs(`${chip("columns", "product-line")} select`);
     await addMeasure("row-count");
     await addMeasure("sum-line-amount");
     await chooseByKeyboard(`${chip("measures", "sum-line-amount")} select`, "m");
     const keyboardDraft = await draft();
     assert.deepEqual([keyboardDraft.rows, keyboardDraft.columns, keyboardDraft.measures],
-      [["region"], ["channel"], ["sum-line-amount", "row-count"]]);
+      [["customer"], ["product-line"], ["sum-line-amount", "row-count"]]);
     await drag(library("line-amount"), zone("rows"));
     await visible("Line amount can’t be placed in Rows.");
     assert.deepEqual(await draft(), keyboardDraft);
-    await activate('[aria-label="Remove Region from Rows"]');
-    await activate('[aria-label="Remove Channel from Columns"]');
+    await activate('[aria-label="Remove Customer from Rows"]');
+    await activate('[aria-label="Remove Product line from Columns"]');
     await activate('[aria-label="Remove Sum of line amount from Values"]');
     await activate('[aria-label="Remove Row count from Values"]');
-    await drag(library("channel"), zone("rows"));
-    await drag(library("region"), chip("rows", "channel"), true);
-    assert.deepEqual((await draft()).rows, ["region", "channel"]);
-    await drag(`${chip("rows", "channel")} > span`, zone("columns"));
+    await drag(library("product-line"), zone("rows"));
+    await drag(library("customer"), chip("rows", "product-line"), true);
+    assert.deepEqual((await draft()).rows, ["customer", "product-line"]);
+    await drag(`${chip("rows", "product-line")} > span`, zone("columns"));
     await drag(library("row-count"), zone("measures"));
     await drag(library("sum-line-amount"), `${zone("measures")} [data-placement-add]`);
     await drag(`${chip("measures", "sum-line-amount")} > span`, chip("measures", "row-count"), true);
     assert.deepEqual(await draft(), keyboardDraft);
     await displayIDs();
     await run();
-    await compareGrid(legacySQL, 2, true);
+    await compareGrid(orderDetailsSQL, 2, true);
     const swap = ".field-arrangement > div > .report-actions button";
     const beforeSwap = await resultTime();
     await activate(swap);
     await focusIs(swap);
     await visible("Results are out of date.");
     assert.equal(await resultTime(), beforeSwap);
-    await compareGrid(legacySQL, 2, true);
+    await compareGrid(orderDetailsSQL, 2, true);
     await run();
-    await compareGrid("SELECT channel_id, region_id, SUM(line_amount), COUNT(*) FROM rowframe_fixture.approved_order_lines " +
-      "GROUP BY channel_id, region_id", 2, true);
+    await compareGrid("SELECT product_line_id, customer_number, SUM(line_amount), COUNT(*) FROM rowframe_fixture.approved_order_details " +
+      "GROUP BY product_line_id, customer_number", 2, true);
     assert.equal(await evaluate(() => document.querySelector(".pivot-results").innerText.includes("out of date")), false);
     await activate(swap);
-    assert.deepEqual([(await draft()).rows, (await draft()).columns], [["region"], ["channel"]]);
+    assert.deepEqual([(await draft()).rows, (await draft()).columns], [["customer"], ["product-line"]]);
     await run();
-    await compareGrid(legacySQL, 2, true);
-    await save(reportName("order lines"));
-    await reopen(reportName("order lines"));
-    sql("INSERT INTO rowframe_fixture.order_lines VALUES (18446744073709551024, 9007199254740993, 12, 0.05)");
+    await compareGrid(orderDetailsSQL, 2, true);
+    await save(reportName("order details"));
+    await reopen(reportName("order details"));
+    sql("INSERT INTO rowframe_fixture_cases.orderdetails VALUES (18446744073709551024, 124, 12, 0.05)");
     let previousRefresh, previousGrid;
     try {
       await button("Refresh saved report");
-      await compareGrid(legacySQL, 2, true);
+      await compareGrid(orderDetailsSQL, 2, true);
       previousRefresh = await resultTime();
       previousGrid = await evaluate(() => document.querySelector(".pivot-results table").innerText);
     } finally {
-      sql("DELETE FROM rowframe_fixture.order_lines WHERE order_line_id=18446744073709551024");
+      sql("DELETE FROM rowframe_fixture_cases.orderdetails WHERE order_number=18446744073709551024");
     }
-    await withLockedLines(async () => {
+    await withLockedOrderDetails(async () => {
       await button("Refresh saved report");
       await visible("The query timed out.");
       assert.equal(await resultTime(), previousRefresh);
@@ -988,15 +988,15 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     });
     await button("Retry");
     const retriedAt = await resultTime(previousRefresh);
-    await compareGrid(legacySQL, 2, true);
+    await compareGrid(orderDetailsSQL, 2, true);
     assert.equal(await evaluate(() => !!document.querySelector(".pivot-results [role='alert']")), false);
-    await withLockedLines(async () => {
+    await withLockedOrderDetails(async () => {
       await button("Refresh saved report");
       await button("Cancel");
       await visible("Pivot cancelled.");
     });
     assert.equal(await resultTime(), retriedAt);
-    await compareGrid(legacySQL, 2, true);
+    await compareGrid(orderDetailsSQL, 2, true);
 
     await activate(swap);
     const unsaved = await draft();
@@ -1046,127 +1046,127 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await navigate(app + "/");
     await visible("Unsaved draft restored.");
     await activate(swap);
-    await save(reportName("order lines"));
+    await save(reportName("order details"));
 
     await button("Browse datasets");
-    await keyboardOpen("order events", "Order events");
-    await addRow("region");
+    await keyboardOpen("orders", "Orders");
+    await addRow("customer");
     await addMeasure("row-count");
     await activate(runSelector);
-    await focusIs("#report-input-selected-region[aria-invalid='true']");
+    await focusIs("#report-input-selected-customer[aria-invalid='true']");
     await visible("Apply the required report inputs before running.");
     await visible("Apply a selection for this required input.");
-    await activate("#report-input-selected-region");
-    await fill("Search members by ID or label", "West");
-    await chooseMember("West (9007199254740993)", true);
-    await chooseMember("West (9007199254740994)");
+    await activate("#report-input-selected-customer");
+    await fill("Search members by ID or label", "Twin Models");
+    await chooseMember("Twin Models (124)", true);
+    await chooseMember("Twin Models (141)");
     await button("Apply input");
-    await focusIs("#report-input-selected-region[aria-invalid='false']");
-    assert.deepEqual((await draft()).inputs[0].values.map(({ memberId }) => memberId), ["9007199254740993", "9007199254740994"]);
+    await focusIs("#report-input-selected-customer[aria-invalid='false']");
+    assert.deepEqual((await draft()).inputs[0].values.map(({ memberId }) => memberId), ["124", "141"]);
     await displayIDs();
     await run();
-    await compareGrid("SELECT territory_id, COUNT(*) FROM rowframe_fixture.approved_order_events " +
-      "WHERE territory_id IN (9007199254740993, 9007199254740994) GROUP BY territory_id", 1, false);
-    await addRow("event-id");
-    await addColumn("event-type");
-    await addColumn("region-name");
-    await select("[aria-label='Add filter field']", "event-id");
+    await compareGrid("SELECT customer_number, COUNT(*) FROM rowframe_fixture.approved_orders " +
+      "WHERE customer_number IN (124, 141) GROUP BY customer_number", 1, false);
+    await addRow("order-number");
+    await addColumn("status");
+    await addColumn("customer-name");
+    await select("[aria-label='Add filter field']", "order-number");
     await choose("Operator", "between");
     await fill("Start", "1");
     await fill("End", "9007199254740993");
     await button("Apply filter");
     await run();
-    const westIds = ["9007199254740993", "9007199254740994"];
-    const westPaths = westIds.map((id) => pathKey(["region", id]));
-    const received = pathKey(["event-type", "1"]);
-    const westChildren = `${gridSelector} tbody[data-row-kind="detail"] .member-id`;
-    const rowToggle = `${rowPath(westPaths[0])} .pivot-toggle`;
-    const columnToggle = `${columnPath(received)} .pivot-toggle`;
+    const customerIds = ["124", "141"];
+    const customerPaths = customerIds.map((id) => pathKey(["customer", id]));
+    const shipped = pathKey(["status", "1"]);
+    const customerOrderNumbers = `${gridSelector} tbody[data-row-kind="detail"] .member-id`;
+    const rowToggle = `${rowPath(customerPaths[0])} .pivot-toggle`;
+    const columnToggle = `${columnPath(shipped)} .pivot-toggle`;
     await waitFor((selector) => !!document.querySelector(selector), rowToggle);
     const branches = () => evaluate(() => [...document.querySelectorAll('.pivot-results tbody[data-row-kind="subtotal"]')]
       .map((row) => [row.dataset.rowKey, row.querySelector(".member-label").textContent, row.querySelector(".member-id").textContent]));
-    assert.deepEqual(await branches(), westPaths.map((key, index) => [key, "West", westIds[index]]));
-    const scopeSQL = " FROM rowframe_fixture.approved_order_events WHERE territory_id IN (9007199254740993, 9007199254740994)";
-    const rowSubtotal = sql("SELECT COUNT(*)" + scopeSQL + " AND territory_id=9007199254740993 AND event_type_id=1");
+    assert.deepEqual(await branches(), customerPaths.map((key, index) => [key, "Twin Models", customerIds[index]]));
+    const scopeSQL = " FROM rowframe_fixture.approved_orders WHERE customer_number IN (124, 141)";
+    const rowSubtotal = sql("SELECT COUNT(*)" + scopeSQL + " AND customer_number=124 AND status_id=1");
     const grandTotal = sql("SELECT COUNT(*)" + scopeSQL);
-    assert.equal(await gridValue(westPaths[0], received, "row-count"), rowSubtotal);
+    assert.equal(await gridValue(customerPaths[0], shipped, "row-count"), rowSubtotal);
     assert.equal(await gridValue(rootPath, rootPath, "row-count"), grandTotal);
     await open("Sort and totals");
-    await choose("Sort Region", "desc:row-count");
-    assert.deepEqual((await branches()).map(([key]) => key), [...westPaths].reverse());
-    await choose("Sort Region", "asc:");
-    assert.deepEqual((await branches()).map(([key]) => key), westPaths);
+    await choose("Sort Customer", "desc:row-count");
+    assert.deepEqual((await branches()).map(([key]) => key), [...customerPaths].reverse());
+    await choose("Sort Customer", "asc:");
+    assert.deepEqual((await branches()).map(([key]) => key), customerPaths);
     await activate(rowToggle);
     await focusIs(rowToggle + '[aria-expanded="false"]');
     assert.deepEqual(await evaluate((selector) => [...document.querySelectorAll(selector)].map((leaf) => leaf.textContent),
-      westChildren), ["4", "5", "6", "7"]);
+      customerOrderNumbers), ["4", "5", "6", "7"]);
     await activate(columnToggle);
     await focusIs(columnToggle + '[aria-expanded="false"]');
-    assert.equal(await gridValue(westPaths[0], received, "row-count"), rowSubtotal);
+    assert.equal(await gridValue(customerPaths[0], shipped, "row-count"), rowSubtotal);
     assert.equal(await gridValue(rootPath, rootPath, "row-count"), grandTotal);
     await choose("Measures on", "rows");
     assert.equal(await evaluate(() => document.querySelector(".pivot-results td.number-cell")
       .getAttribute("headers").split(" ").every((id) => document.getElementById(id)?.tagName === "TH")), true);
-    assert.equal(await gridValue(westPaths[0], received, "row-count"), rowSubtotal);
+    assert.equal(await gridValue(customerPaths[0], shipped, "row-count"), rowSubtotal);
     await setChecked("Row totals", false);
     await setChecked("Column totals", false);
-    assert.equal(await gridValue(westPaths[0], rootPath, "row-count"), "hidden");
-    assert.equal(await gridValue(rootPath, received, "row-count"), "hidden");
+    assert.equal(await gridValue(customerPaths[0], rootPath, "row-count"), "hidden");
+    assert.equal(await gridValue(rootPath, shipped, "row-count"), "hidden");
     assert.equal(await gridValue(rootPath, rootPath, "row-count"), grandTotal);
     await setChecked("Grand total", false);
     assert.equal(await gridValue(rootPath, rootPath, "row-count"), null);
     await setChecked("Row totals", true);
     await setChecked("Column totals", true);
     await setChecked("Grand total", true);
-    await setChecked("Region subtotals", false);
+    await setChecked("Customer subtotals", false);
     await activate(rowToggle);
     await focusIs(rowToggle + '[aria-expanded="true"]');
-    assert.equal(await gridValue(westPaths[0], received, "row-count"), null);
-    await setChecked("Event type subtotals", false);
+    assert.equal(await gridValue(customerPaths[0], shipped, "row-count"), null);
+    await setChecked("Status subtotals", false);
     await activate(columnToggle);
     await focusIs(columnToggle + '[aria-expanded="true"]');
-    assert.equal(await gridValue(rootPath, received, "row-count"), null);
-    await choose("Sort Region", "desc:row-count");
+    assert.equal(await gridValue(rootPath, shipped, "row-count"), null);
+    await choose("Sort Customer", "desc:row-count");
     await setChecked("Row totals", false);
     await setChecked("Grand total", false);
-    const savedEvents = reportName("RF33 nested events");
-    await save(savedEvents);
-    await checkReportActions(savedEvents, {
+    const savedOrders = reportName("RF33 nested orders");
+    await save(savedOrders);
+    await checkReportActions(savedOrders, {
       formatVersion: 2,
       pivot: {
-        datasetId: "order-events", rows: ["region", "event-id"], columns: ["event-type", "region-name"], measures: ["row-count"],
-        filters: [{ fieldId: "event-id", operator: "between", lower: { type: "integer", value: "1" },
+        datasetId: "orders", rows: ["customer", "order-number"], columns: ["status", "customer-name"], measures: ["row-count"],
+        filters: [{ fieldId: "order-number", operator: "between", lower: { type: "integer", value: "1" },
           upper: { type: "integer", value: "9007199254740993" } }],
-        inputs: [{ inputId: "selected-region", values: westIds.map((value) => ({ type: "member", value })) }],
+        inputs: [{ inputId: "selected-customer", values: customerIds.map((value) => ({ type: "member", value })) }],
       },
       display: { memberLabels: "both", measureAxis: "rows", excludeZeros: false },
       layout: {
-        levels: [{ fieldId: "region", direction: "desc", measureId: "row-count", subtotal: false },
-          { fieldId: "event-type", direction: "asc", subtotal: false }],
+        levels: [{ fieldId: "customer", direction: "desc", measureId: "row-count", subtotal: false },
+          { fieldId: "status", direction: "asc", subtotal: false }],
         showRowTotals: false, showColumnTotals: true, showGrandTotal: false,
       },
     });
     await button("Refresh saved report");
     await waitFor((selector) => !!document.querySelector(selector), rowToggle);
     assert.deepEqual(await evaluate(() => [...document.querySelectorAll('.pivot-results tbody[data-row-kind="group"]')]
-      .map(({ dataset }) => dataset.rowKey)), [...westPaths].reverse());
+      .map(({ dataset }) => dataset.rowKey)), [...customerPaths].reverse());
     assert.equal(await gridValue(rootPath, rootPath, "row-count"), null);
     assert.equal(await evaluate(() => !!document.querySelector(".pivot-results .measure-row-label")), true);
     await open("Display options");
     await choose("Measures on", "columns");
-    await activate('[aria-label="Remove Event ID from Rows"]');
-    await activate('[aria-label="Remove Event type from Columns"]');
-    await activate('[aria-label="Remove Region name from Columns"]');
-    await arrange("rows", "region", "filters");
+    await activate('[aria-label="Remove Order number from Rows"]');
+    await activate('[aria-label="Remove Status from Columns"]');
+    await activate('[aria-label="Remove Customer name from Columns"]');
+    await arrange("rows", "customer", "filters");
     await choose("Operator", "equals");
-    await chooseMember("West (9007199254740994)", true);
+    await chooseMember("Twin Models (141)", true);
     await button("Apply filter");
-    assert.equal((await draft()).filters.find(({ fieldId }) => fieldId === "region").value.memberId, "9007199254740994");
+    assert.equal((await draft()).filters.find(({ fieldId }) => fieldId === "customer").value.memberId, "141");
     await run();
-    await compareGrid("SELECT territory_id, COUNT(*) FROM rowframe_fixture.approved_order_events " +
-      "WHERE territory_id=9007199254740994 GROUP BY territory_id", 1, false);
+    await compareGrid("SELECT customer_number, COUNT(*) FROM rowframe_fixture.approved_orders " +
+      "WHERE customer_number=141 GROUP BY customer_number", 1, false);
     const beforeEmpty = await resultTime();
-    await arrange("filters", "event-id", "edit");
+    await arrange("filters", "order-number", "edit");
     await choose("Operator", "lessThan");
     await fill("Value", "0");
     await button("Apply filter");

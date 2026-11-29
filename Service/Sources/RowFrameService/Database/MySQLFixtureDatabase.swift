@@ -4,8 +4,8 @@ import NIOCore
 import Vapor
 
 struct MySQLFixtureReading: Encodable, Sendable {
-    let regionId: String
-    let channelId: String
+    let customerNumber: String
+    let productLineId: String
     let sumLineAmount: String
     let rowCount: String
     let exactLineAmount: String
@@ -44,26 +44,26 @@ struct MySQLFixtureDatabase: Sendable {
     private func readFixture(using connection: MySQLConnection) async throws -> MySQLFixtureReading {
         let tls = try await mysql.tlsStatus(using: connection)
         let totals = try await connection.query("""
-            SELECT /*+ MAX_EXECUTION_TIME(2000) */ region_id, channel_id,
+            SELECT /*+ MAX_EXECUTION_TIME(2000) */ customer_number, product_line_id,
                    SUM(line_amount) AS sum_line_amount, COUNT(*) AS row_count
             FROM \(source.sql)
-            WHERE region_id = ? AND channel_id = ?
-            GROUP BY region_id, channel_id
+            WHERE customer_number = ? AND product_line_id = ?
+            GROUP BY customer_number, product_line_id
             LIMIT 1
-            """, [.init(int: 9_007_199_254_740_993), .init(int: 12)]).get()
+            """, [.init(int: 124), .init(int: 12)]).get()
         let exact = try await connection.query("""
             SELECT /*+ MAX_EXECUTION_TIME(2000) */ line_amount
             FROM \(source.sql)
-            WHERE order_line_id = ?
+            WHERE order_number = ? AND product_code = ?
             LIMIT 1
-            """, [.init(int: 3)]).get()
+            """, [.init(int: 10100), .init(string: "LEGACY_SAMPLE_ITEM")]).get()
         guard let total = totals.first, let line = exact.first else {
-            throw StartupError("Expected order lines are missing from the approved MySQL view.")
+            throw StartupError("Expected historical sales sample records are missing from the approved MySQL view.")
         }
 
         return try MySQLFixtureReading(
-            regionId: total.exactUnsigned("region_id"),
-            channelId: total.exactUnsigned("channel_id"),
+            customerNumber: total.exactUnsigned("customer_number"),
+            productLineId: total.exactUnsigned("product_line_id"),
             sumLineAmount: total.exactDecimal("sum_line_amount"),
             rowCount: total.exactUnsigned("row_count"),
             exactLineAmount: line.exactDecimal("line_amount"),

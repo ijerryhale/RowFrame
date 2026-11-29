@@ -117,8 +117,8 @@ enum MySQLPivotSQL {
     private static func rowPredicates(for dataset: AuthorizedDataset) throws -> Predicates {
         switch dataset.permissions.rows {
         case .all: return Predicates()
-        case .regions(let ids):
-            guard case .regions(let field) = dataset.published.rowPolicy,
+        case .customers(let ids):
+            guard case .customers(let field) = dataset.published.rowPolicy,
                   case .unsignedMember(let idColumn, _) = dataset.published.fields[field] else {
                 throw MySQLReadFailure.invalidPlan
             }
@@ -158,8 +158,8 @@ enum MySQLPivotSQL {
     }
 
     private static func excludesMember(_ id: UInt64, field: FieldID, dataset: AuthorizedDataset) -> Bool {
-        guard case .regions(let policyField) = dataset.published.rowPolicy, field == policyField,
-              case .regions(let allowed) = dataset.permissions.rows else { return false }
+        guard case .customers(let policyField) = dataset.published.rowPolicy, field == policyField,
+              case .customers(let allowed) = dataset.permissions.rows else { return false }
         return !allowed.contains(id)
     }
 

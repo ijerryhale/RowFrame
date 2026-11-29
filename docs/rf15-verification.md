@@ -1,5 +1,7 @@
 # RF15 workspace workflow verification
 
+This record describes the previous fixture. See the [local development guide](local-development.md#local-mysql-fixture) for the current historical sales sample workflow.
+
 Verified on November 27, 2026, from RF14 commit `bbc79de1` with the RF15
 checks. The local stack used macOS 27.2.1 on Apple silicon, Node.js 26.13.1,
 MySQL 26.10.0, and trusted HTTPS on loopback for RowFrame and both development

@@ -98,9 +98,9 @@ function compareGroups(result, table, rowColumn, columnColumn, expressions, wher
   assert.deepEqual(observed.sort(), expected.sort());
 }
 
-const lineMetrics = ["sum-line-amount", "row-count", "min-line-amount", "max-line-amount", "average-line-amount", "distinct-count-region"];
+const lineMetrics = ["sum-line-amount", "row-count", "min-line-amount", "max-line-amount", "average-line-amount", "distinct-count-customer"];
 const lineSQL = ["SUM(line_amount)", "COUNT(*)", "MIN(line_amount)", "MAX(line_amount)", "AVG(line_amount)",
-  "COUNT(DISTINCT region_id)"];
+  "COUNT(DISTINCT customer_number)"];
 const moneyKinds = ["sum", "min", "max", "average"];
 const rawMoney = moneyKinds.map((kind) => measure(kind, "line_amount"));
 const readings = [...rawMoney, "row-count", measure("distinctCount", "customer_id"), measure("min", "units"), measure("max", "units"),
@@ -243,14 +243,14 @@ try {
   await json(await operator.put(connection, { ...profile, allowedSchemas: ["rowframe_metrics"] }), 200);
   await checkHierarchyBudgets(analyst);
 
-  const fixturePivot = pivot("order-lines", ["region"], ["channel"], lineMetrics);
+  const fixturePivot = pivot("order-details", ["customer"], ["product-line"], lineMetrics);
   const lineResult = await run(analyst, fixturePivot);
-  compareGroups(lineResult, "rowframe_fixture.approved_order_lines", "region_id", "channel_id", lineSQL);
-  assert.equal(lineResult.totals.at(-1).values.at(-1).value, "3", "Both West IDs remain distinct.");
-  const permitted = await run(restricted, pivot("order-lines", [], [], ["row-count", "distinct-count-region"]));
+  compareGroups(lineResult, "rowframe_fixture.approved_order_details", "customer_number", "product_line_id", lineSQL);
+  assert.equal(lineResult.totals.at(-1).values.at(-1).value, "3", "Both Twin Models IDs remain distinct.");
+  const permitted = await run(restricted, pivot("order-details", [], [], ["row-count", "distinct-count-customer"]));
   assert.deepEqual(permitted.cells[0].values.map(({ value }) => value), ["4", "2"]);
-  await json(await restricted.post(pivots, pivot("order-lines", [], [], ["distinct-count-channel"])), 422, "invalid_pivot");
-  await json(await restricted.post(pivots, pivot("order-lines", [], [], ["min-line-amount"])), 422, "invalid_pivot");
+  await json(await restricted.post(pivots, pivot("order-details", [], [], ["distinct-count-product-line"])), 422, "invalid_pivot");
+  await json(await restricted.post(pivots, pivot("order-details", [], [], ["min-line-amount"])), 422, "invalid_pivot");
 
   const catalog = await json(await analyst.get(catalogs + "/" + source), 200);
   const average = catalog.measures.find(({ id }) => id === measure("average", "line_amount"));

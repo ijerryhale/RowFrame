@@ -18,23 +18,23 @@ struct PivotValidationTests {
         #expect(MeasureRollup.required(rowLevel: 0, columnLevel: 1, rowDepth: 0, columnDepth: 2) == [.rowTotal])
     }
 
-    private let datasetID = DatasetID("order-lines")
-    private let region = FieldID("region")
-    private let channel = FieldID("channel")
+    private let datasetID = DatasetID("order-details")
+    private let customer = FieldID("customer")
+    private let productLine = FieldID("product-line")
     private let amount = FieldID("line-amount")
     private let total = MeasureID("sum-line-amount")
     private let count = MeasureID("row-count")
-    private let invalidSum = MeasureID("sum-region")
+    private let invalidSum = MeasureID("sum-customer")
     private let asOf = InputID("as-of")
 
     private var dataset: DatasetDefinition {
         DatasetDefinition(
             id: datasetID,
-            label: "Order lines",
-            grain: "One row per order line",
+            label: "Order details",
+            grain: "One row per order and product",
             fields: [
-                FieldDefinition(id: region, label: "Region", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
-                FieldDefinition(id: channel, label: "Channel", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
+                FieldDefinition(id: customer, label: "Customer", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
+                FieldDefinition(id: productLine, label: "Product line", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
                 FieldDefinition(id: amount, label: "Line amount", valueType: .decimal, allowedPlacements: [.filters]),
             ],
             measures: [
@@ -42,7 +42,7 @@ struct PivotValidationTests {
                                   format: .decimal, unit: "currency", validRollups: [.rowTotal, .columnTotal, .grandTotal]),
                 MeasureDefinition(id: count, label: "Row count", aggregation: .rowCount,
                                   format: .integer, unit: "rows", validRollups: [.rowTotal, .columnTotal, .grandTotal]),
-                MeasureDefinition(id: invalidSum, label: "Invalid sum", aggregation: .sum(region),
+                MeasureDefinition(id: invalidSum, label: "Invalid sum", aggregation: .sum(customer),
                                   format: .decimal, unit: "currency", validRollups: []),
             ],
             inputs: [InputDefinition(id: asOf, label: "As of", valueType: .date, isRequired: true)]
@@ -52,18 +52,18 @@ struct PivotValidationTests {
     @Test func acceptsOrderedAxesAndExactValues() throws {
         let definition = PivotDefinition(
             datasetID: datasetID,
-            rows: [region],
-            columns: [channel],
+            rows: [customer],
+            columns: [productLine],
             measures: [total, count],
             filters: [
-                PivotFilter(fieldID: region, predicate: .oneOf([.member(MemberID("9007199254740993"))])),
+                PivotFilter(fieldID: customer, predicate: .oneOf([.member(MemberID("9007199254740993"))])),
                 PivotFilter(fieldID: amount, predicate: .equals(.decimal("12345678901234567890.30"))),
             ],
             inputs: [PivotInput(inputID: asOf, value: .date("2024-02-29"))]
         )
         try definition.validate(against: dataset)
-        #expect(definition.rows == [region])
-        #expect(definition.columns == [channel])
+        #expect(definition.rows == [customer])
+        #expect(definition.columns == [productLine])
         #expect(definition.measures == [total, count])
     }
 
@@ -77,11 +77,11 @@ struct PivotValidationTests {
     @Test func rejectsUnknownFieldAndDuplicatePlacement() {
         let unknown = FieldID("outside-catalog")
         let unknownField = PivotDefinition(datasetID: datasetID, rows: [unknown], columns: [], measures: [total])
-        let duplicate = PivotDefinition(datasetID: datasetID, rows: [region], columns: [region], measures: [total])
+        let duplicate = PivotDefinition(datasetID: datasetID, rows: [customer], columns: [customer], measures: [total])
         #expect(throws: PivotValidationError.unknownField(unknown)) {
             try unknownField.validate(against: dataset)
         }
-        #expect(throws: PivotValidationError.duplicateAxisField(region)) {
+        #expect(throws: PivotValidationError.duplicateAxisField(customer)) {
             try duplicate.validate(against: dataset)
         }
     }
@@ -106,12 +106,12 @@ struct PivotValidationTests {
         )
         let emptyList = PivotDefinition(
             datasetID: datasetID, rows: [], columns: [], measures: [total],
-            filters: [PivotFilter(fieldID: region, predicate: .oneOf([]))]
+            filters: [PivotFilter(fieldID: customer, predicate: .oneOf([]))]
         )
         #expect(throws: PivotValidationError.malformedValue(.filter(amount))) {
             try malformed.validate(against: dataset)
         }
-        #expect(throws: PivotValidationError.emptyFilter(region)) {
+        #expect(throws: PivotValidationError.emptyFilter(customer)) {
             try emptyList.validate(against: dataset)
         }
     }
@@ -124,12 +124,12 @@ struct PivotValidationTests {
         }
         try check(amount, .between(lower: .decimal("-012345678901234567890.02"), upper: .decimal("-12345678901234567890.0100")))
         try check(amount, .between(lower: .decimal("-0.000"), upper: .decimal("0.0")))
-        try check(region, .isNull)
+        try check(customer, .isNull)
         #expect(throws: PivotValidationError.reversedRange(.filter(amount))) {
             try check(amount, .between(lower: .decimal("12345678901234567890.02"), upper: .decimal("12345678901234567890.01")))
         }
-        #expect(throws: PivotValidationError.unsupportedFilterOperator(region, .greaterThan)) {
-            try check(region, .compare(.greaterThan, .member(MemberID("2"))))
+        #expect(throws: PivotValidationError.unsupportedFilterOperator(customer, .greaterThan)) {
+            try check(customer, .compare(.greaterThan, .member(MemberID("2"))))
         }
         #expect(throws: PivotValidationError.unsupportedFilterOperator(amount, .isBlank)) { try check(amount, .isBlank) }
     }
@@ -156,7 +156,7 @@ struct PivotValidationTests {
 
     @Test func rejectsSumOfNonnumericField() {
         let definition = PivotDefinition(datasetID: datasetID, rows: [], columns: [], measures: [invalidSum])
-        #expect(throws: PivotValidationError.unsupportedAggregation(invalidSum, region)) {
+        #expect(throws: PivotValidationError.unsupportedAggregation(invalidSum, customer)) {
             try definition.validate(against: dataset)
         }
     }
@@ -164,18 +164,18 @@ struct PivotValidationTests {
     @Test func validatesTypedAggregationsAndCurrencyBindings() throws {
         let measureID = MeasureID("test-measure")
         let rollups: Set<MeasureRollup> = [.rowTotal, .columnTotal, .grandTotal]
-        let distinct = MeasureDefinition(id: measureID, label: "Customers", aggregation: .distinctCount(region),
+        let distinct = MeasureDefinition(id: measureID, label: "Customers", aggregation: .distinctCount(customer),
                                          format: .integer, unit: "members", validRollups: rollups)
         try dataset.validateMeasure(distinct)
         #expect(distinct.aggregation.resultType(operand: .member) == .integer)
-        let average = MeasureDefinition(id: measureID, label: "Average", aggregation: .average(region),
+        let average = MeasureDefinition(id: measureID, label: "Average", aggregation: .average(customer),
                                         format: .decimal, unit: "amount", validRollups: rollups, decimalScale: 6)
-        #expect(throws: PivotValidationError.unsupportedAggregation(measureID, region)) {
+        #expect(throws: PivotValidationError.unsupportedAggregation(measureID, customer)) {
             try dataset.validateMeasure(average)
         }
         let invalidCurrency = MeasureDefinition(id: measureID, label: "Minimum", aggregation: .min(amount),
                                                 format: .currency, unit: "currency", validRollups: rollups,
-                                                decimalScale: 2, currency: .scoped(region))
+                                                decimalScale: 2, currency: .scoped(customer))
         #expect(throws: PivotValidationError.invalidMeasureDefinition(measureID)) {
             try dataset.validateMeasure(invalidCurrency)
         }
@@ -204,8 +204,8 @@ struct PivotValidationTests {
             )), format: .percentage, unit: "%", validRollups: [.grandTotal], decimalScale: scale)
         }
         try dataset.validateMeasure(ratio(denominator: amount, scale: 4))
-        #expect(throws: PivotValidationError.unsupportedAggregation(measureID, region)) {
-            try dataset.validateMeasure(ratio(denominator: region, scale: 4))
+        #expect(throws: PivotValidationError.unsupportedAggregation(measureID, customer)) {
+            try dataset.validateMeasure(ratio(denominator: customer, scale: 4))
         }
         let foreign = FieldID("another-source")
         #expect(throws: PivotValidationError.unknownField(foreign)) {

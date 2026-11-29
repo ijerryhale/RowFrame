@@ -33,11 +33,11 @@ mysql_reports=("$mysql_bin" --defaults-file="$work/report.cnf" "${options[@]}")
 
 "$verifier" verify-mysql > "$work/probe.json"
 "${mysql_query[@]}" --execute="
-    SELECT region_id, channel_id, SUM(line_amount), COUNT(*)
-    FROM rowframe_fixture.approved_order_lines
-    WHERE region_id = 9007199254740993 AND channel_id = 12
-    GROUP BY region_id, channel_id;
-    SELECT line_amount FROM rowframe_fixture.approved_order_lines WHERE order_line_id = 3;
+    SELECT customer_number, product_line_id, SUM(line_amount), COUNT(*)
+    FROM rowframe_fixture.approved_order_details
+    WHERE customer_number = 124 AND product_line_id = 12
+    GROUP BY customer_number, product_line_id;
+    SELECT line_amount FROM rowframe_fixture.approved_order_details WHERE order_number = 10100 AND product_code = 'LEGACY_SAMPLE_ITEM';
 " > "$work/mysql.tsv"
 node --input-type=module - "$work/probe.json" "$work/mysql.tsv" <<'JS'
 import assert from "node:assert/strict";
@@ -45,12 +45,12 @@ import { readFileSync } from "node:fs";
 
 const probe = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const [totals, exactLineAmount] = readFileSync(process.argv[3], "utf8").trimEnd().split("\n");
-const [regionId, channelId, sumLineAmount, rowCount] = totals.split("\t");
-assert.equal(regionId, "9007199254740993");
-assert.equal(exactLineAmount, "12345678901234567890.05");
+const [customerNumber, productLineId, sumLineAmount, rowCount] = totals.split("\t");
+assert.equal(customerNumber, "124");
+assert.equal(exactLineAmount, "4080.00");
 assert.deepEqual(
-  [probe.regionId, probe.channelId, probe.sumLineAmount, probe.rowCount, probe.exactLineAmount],
-  [regionId, channelId, sumLineAmount, rowCount, exactLineAmount],
+  [probe.customerNumber, probe.productLineId, probe.sumLineAmount, probe.rowCount, probe.exactLineAmount],
+  [customerNumber, productLineId, sumLineAmount, rowCount, exactLineAmount],
 );
 assert.match(probe.tlsVersion, /^TLSv1\.[23]$/);
 assert.ok(probe.tlsCipher);
@@ -82,9 +82,9 @@ expect_denied() {
     fi
 }
 
-expect_denied 'UPDATE rowframe_fixture.approved_order_lines SET line_amount = line_amount WHERE 1 = 0' "${mysql_query[@]}"
-expect_denied 'SELECT order_line_id FROM rowframe_fixture.order_lines LIMIT 0' "${mysql_query[@]}"
-expect_denied 'SELECT order_line_id FROM rowframe_fixture.approved_order_lines LIMIT 0' "${mysql_reports[@]}"
+expect_denied 'UPDATE rowframe_fixture.approved_order_details SET line_amount = line_amount WHERE 1 = 0' "${mysql_query[@]}"
+expect_denied 'SELECT orderNumber FROM rowframe_fixture.orderdetails LIMIT 0' "${mysql_query[@]}"
+expect_denied 'SELECT order_number FROM rowframe_fixture.approved_order_details LIMIT 0' "${mysql_reports[@]}"
 expect_denied 'UPDATE rowframe_reports.saved_reports SET name = name WHERE 1 = 0' "${mysql_query[@]}"
 expect_denied "INSERT INTO rowframe_reports.saved_reports (id) SELECT '00000000-0000-0000-0000-000000000000' WHERE 1 = 0" "${mysql_query[@]}"
 expect_denied 'DELETE FROM rowframe_reports.saved_reports WHERE 1 = 0' "${mysql_query[@]}"

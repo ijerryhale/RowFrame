@@ -103,12 +103,12 @@ struct ReportRoutes: Sendable {
         let session = try request.auth.require(BrowserSession.self)
         let access = try request.auth.require(WorkspaceAccess.self)
         guard pivots.datasets.hasDatasetGrant(access) else { return ReportList(reports: []) }
-        let legacy = try await pivots.datasets.legacyList(for: access, on: request.eventLoop)
+        let published = try await pivots.datasets.publishedList(for: access, on: request.eventLoop)
         let reports = try await withStore { store in
             try await store.list(owner: ReportOwner(access), on: request.eventLoop)
         }
         try session.requireActive()
-        var available = Dictionary(uniqueKeysWithValues: legacy.map { ($0.catalog.id.rawValue, $0) })
+        var available = Dictionary(uniqueKeysWithValues: published.map { ($0.catalog.id.rawValue, $0) })
         var unavailable: Set<String> = []
         var visible: [ReportList.Summary] = []
         for report in reports {

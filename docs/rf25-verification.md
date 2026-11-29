@@ -1,5 +1,7 @@
 # RF25 dataset discovery verification
 
+This record describes the previous fixture. See the [local development guide](local-development.md#local-mysql-fixture) for the current historical sales sample workflow.
+
 Verified November 28, 2026, from RF24 commit `156ae3a7` with the RF25
 checks. The disposable stack ran on macOS 27.2.1 on Apple silicon with
 Node.js 26.13.1, MySQL 26.10.0, and HTTPS on loopback for RowFrame and

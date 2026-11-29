@@ -19,19 +19,19 @@ if (useSavedProfile) {
   assert.ok(profileFile && !existsSync(profileFile), "Use a disposable Development workspace with an empty profile directory.");
 }
 const schema = useSavedProfile ? "rowframe_fixture_rf15" : "rowframe_fixture";
-const source = `${schema}.approved_order_lines`;
+const source = `${schema}.approved_order_details`;
 
 const queries = "/api/v1/pivots";
 const reports = "/api/v1/reports";
-const membersPath = "/api/v1/datasets/order-lines/fields/region/members";
-const west = ["9007199254740993", "9007199254740994"];
-const east = "9007199254740995";
-const assigned = `region_id IN (${west.join(", ")})`;
+const membersPath = "/api/v1/datasets/order-details/fields/customer/members";
+const allowedCustomers = ["124", "141"];
+const otherCustomer = "145";
+const assigned = `customer_number IN (${allowedCustomers.join(", ")})`;
 const amounts = ["0.20", "12345678901234567890.05", "1.25", "2.50"];
 if (useSavedProfile) amounts.push("0.10", "0.05");
 const amountFilter = `line_amount IN (${amounts.join(", ")})`;
 const broadPivot = {
-  datasetId: "order-lines", rows: ["region"], columns: ["channel"], measures: ["sum-line-amount", "row-count"],
+  datasetId: "order-details", rows: ["customer"], columns: ["product-line"], measures: ["sum-line-amount", "row-count"],
   filters: [{ fieldId: "line-amount", operator: "oneOf", values: amounts.map((value) => ({ type: "decimal", value })) }], inputs: [],
 };
 const restrictedPivot = { ...broadPivot, columns: [], measures: ["row-count"], filters: [] };
@@ -80,8 +80,8 @@ function checkGroups(actual, pivot, predicate) {
   const amount = pivot.measures.includes("sum-line-amount");
   const levels = pivot.columns.length ? [[1, 1], [1, 0], [0, 1], [0, 0]] : [[1, 0], [0, 0]];
   const expected = levels.flatMap(([r, c]) => {
-    const dimensions = [...(r ? ["region_id", "region_label"] : []), ...(c ? ["channel_id", "channel_label"] : [])];
-    const rows = sql(`SELECT ${r ? "region_id, region_label" : "NULL, NULL"}, ${c ? "channel_id, channel_label" : "NULL, NULL"},
+    const dimensions = [...(r ? ["customer_number", "customer_name"] : []), ...(c ? ["product_line_id", "product_line"] : [])];
+    const rows = sql(`SELECT ${r ? "customer_number, customer_name" : "NULL, NULL"}, ${c ? "product_line_id, product_line" : "NULL, NULL"},
       ${amount ? "SUM(line_amount)," : ""} COUNT(*) FROM ${source}
       WHERE ${predicate} ${dimensions.length ? `GROUP BY ${dimensions.join(", ")}` : ""}`);
     return rows.map(([rowId, rowLabel, columnId, columnLabel, ...values]) => [
@@ -125,8 +125,8 @@ async function refresh(caller, saved, predicate) {
 }
 
 async function checkMemberPages(caller, predicate) {
-  const expected = sql(`SELECT DISTINCT region_id, region_label FROM ${source}
-    WHERE ${predicate} ORDER BY region_id`).map(([id, label]) => ({ id, label }));
+  const expected = sql(`SELECT DISTINCT customer_number, customer_name FROM ${source}
+    WHERE ${predicate} ORDER BY customer_number`).map(([id, label]) => ({ id, label }));
   const found = [];
   let cursor;
   let firstCursor;
@@ -160,12 +160,12 @@ try {
     const { profile } = await json(await operator.get(path), 200);
     const proposal = {
       ...profile, name: "RF15 SQL verification", database: schema,
-      allowedSchemas: [], allowedViews: [{ schema, view: "approved_order_lines" }],
+      allowedSchemas: [], allowedViews: [{ schema, view: "approved_order_details" }],
     };
-    // The alternate view drops the 0.10 West/Direct line and retains every grouping and region ID.
-    const westDirect = `region_id = ${west[0]} AND channel_id = 12`;
-    assert.deepEqual(sql(`SELECT SUM(line_amount), COUNT(*) FROM ${source} WHERE ${westDirect}`), [["0.20", "1"]]);
-    assert.deepEqual(sql(`SELECT SUM(line_amount), COUNT(*) FROM rowframe_fixture.approved_order_lines WHERE ${westDirect}`), [["0.30", "2"]]);
+    // The alternate view drops the 0.10 Twin Models / Classic Cars line and retains every grouping and region ID.
+    const customerProductLine = `customer_number = ${allowedCustomers[0]} AND product_line_id = 12`;
+    assert.deepEqual(sql(`SELECT SUM(line_amount), COUNT(*) FROM ${source} WHERE ${customerProductLine}`), [["0.20", "1"]]);
+    assert.deepEqual(sql(`SELECT SUM(line_amount), COUNT(*) FROM rowframe_fixture.approved_order_details WHERE ${customerProductLine}`), [["0.30", "2"]]);
     const reading = await json(await operator.post(path + "/test", proposal), 200);
     assert.match(reading.tlsVersion, /^TLSv1\.[23]$/);
     const activation = await operator.put(path, proposal);
@@ -177,28 +177,28 @@ try {
   const restricted = await client("fixture-restricted");
   await checkMemberPages(broad, "TRUE");
   const restrictedCursor = await checkMemberPages(restricted, assigned);
-  assert.ok(restrictedCursor, "Both West IDs must be present as distinct members.");
+  assert.ok(restrictedCursor, "Both Twin Models IDs must be present as distinct members.");
   const cursorURL = `${membersPath}?limit=1&cursor=${encodeURIComponent(restrictedCursor)}`;
   assert.equal((await (await client("fixture-restricted")).get(cursorURL)).status, 400);
   assert.equal((await (await client("fixture-analyst", "fixture-test")).get(cursorURL)).status, 400);
   const invalidCursor = Buffer.from(restrictedCursor, "base64");
   invalidCursor[invalidCursor.length - 1] ^= 1;
   assert.equal((await restricted.get(`${membersPath}?limit=1&cursor=${encodeURIComponent(invalidCursor.toString("base64"))}`)).status, 400);
-  for (const term of [east, "East"]) assert.deepEqual(await json(await restricted.get(`${membersPath}?q=${term}`), 200), { members: [] });
+  for (const term of [otherCustomer, "Other Models"]) assert.deepEqual(await json(await restricted.get(`${membersPath}?q=${encodeURIComponent(term)}`), 200), { members: [] });
 
   await checkRun(broad, broadPivot, amountFilter);
   const broadReport = await checkRefresh(broad, broadPivot, amountFilter);
   await checkRun(restricted, restrictedPivot, assigned);
   const restrictedReport = await checkRefresh(restricted, restrictedPivot, assigned);
   const member = (value) => ({ type: "member", value });
-  for (const condition of [{ operator: "equals", value: member(east) }, { operator: "oneOf", values: [member(west[0]), member(east)] }]) {
-    const denied = { ...restrictedPivot, filters: [{ fieldId: "region", ...condition }] };
+  for (const condition of [{ operator: "equals", value: member(otherCustomer) }, { operator: "oneOf", values: [member(allowedCustomers[0]), member(otherCustomer)] }]) {
+    const denied = { ...restrictedPivot, filters: [{ fieldId: "customer", ...condition }] };
     assert.equal((await json(await restricted.post(queries, denied), 403)).code, "filter_forbidden");
   }
   const decimal = (value) => ({ type: "decimal", value });
   const endpoints = ["0.20", "12345678901234567890.05"];
   await checkRun(broad, { ...broadPivot, filters: [
-    { fieldId: "region", operator: "oneOf", values: west.map(member) },
+    { fieldId: "customer", operator: "oneOf", values: allowedCustomers.map(member) },
     { fieldId: "line-amount", operator: "between", lower: decimal(endpoints[0]), upper: decimal(endpoints[1]) },
   ] }, `${assigned} AND line_amount BETWEEN ${endpoints.join(" AND ")}`);
   for (const [operator, symbol] of [["lessThan", "<"], ["lessThanOrEqual", "<="], ["greaterThan", ">"],
@@ -223,8 +223,8 @@ try {
       assert.equal((await other.get(path)).status, 404);
       assert.equal((await other.post(path + "/refresh")).status, 404);
     }
-    sql(`INSERT INTO rowframe_fixture.order_lines (order_line_id, region_id, channel_id, line_amount)
-         VALUES (${lineId}, ${west[0]}, 12, 0.05)`);
+    sql(`INSERT INTO rowframe_fixture_cases.orderdetails (order_number, customer_number, product_line_id, line_amount)
+         VALUES (${lineId}, ${allowedCustomers[0]}, 12, 0.05)`);
     addedLine = true;
     await refresh(broad, broadReport.saved, amountFilter);
     await refresh(restricted, restrictedReport.saved, assigned);
@@ -232,12 +232,12 @@ try {
   }
 
   if (policyFile) {
-    replacePolicy(JSON.stringify({ fixture: { "fixture-restricted": [west[0], east], "fixture-analyst": west } }));
+    replacePolicy(JSON.stringify({ fixture: { "fixture-restricted": [allowedCustomers[0], otherCustomer], "fixture-analyst": allowedCustomers } }));
     policyChanged = true;
     const previousQuery = `${queries}/${restrictedReport.queryId}`;
     assert.equal((await json(await restricted.get(previousQuery), 404)).code, "query_not_found");
     assert.equal((await restricted.get(cursorURL)).status, 400);
-    const narrowed = `region_id = ${west[0]}`;
+    const narrowed = `customer_number = ${allowedCustomers[0]}`;
     await checkMemberPages(restricted, narrowed);
     await checkRun(restricted, restrictedPivot, narrowed);
     await refresh(restricted, restrictedReport.saved, narrowed);
@@ -254,6 +254,6 @@ try {
 } finally {
   if (policyChanged) replacePolicy(originalPolicy);
   if (profileActivated) rmSync(profileFile);
-  if (addedLine) sql(`DELETE FROM rowframe_fixture.order_lines WHERE order_line_id = ${lineId}`);
+  if (addedLine) sql(`DELETE FROM rowframe_fixture_cases.orderdetails WHERE order_number = ${lineId}`);
   if (temporaryReports.length) sql(`DELETE FROM rowframe_reports.saved_reports WHERE id IN (${temporaryReports.map((id) => `'${id}'`).join(", ")})`);
 }

@@ -25,7 +25,7 @@ test("ratios render percentages and named rates without floating-point conversio
 });
 
 const definition = {
-  datasetId: "order-lines",
+  datasetId: "order-details",
   rows: ["region"],
   columns: ["channel"],
   measures: ["sum-line-amount", "row-count"],
@@ -100,7 +100,7 @@ test("new runs send POSTs in order and skip requests superseded before dispatch"
   const { runner, states, cancellations } = setup({
     start: (draft) => {
       starts.push(draft.datasetId);
-      return draft.datasetId === "order-lines" ? receipt.promise : Promise.resolve(accepted("latest"));
+      return draft.datasetId === "order-details" ? receipt.promise : Promise.resolve(accepted("latest"));
     },
     read: async (id) => { reads.push(id); return completed(id); },
   });
@@ -109,11 +109,11 @@ test("new runs send POSTs in order and skip requests superseded before dispatch"
   runner.run({ ...definition, datasetId: "skipped" });
   runner.run({ ...definition, datasetId: "latest" });
   await setImmediate();
-  assert.deepEqual(starts, ["order-lines"]);
+  assert.deepEqual(starts, ["order-details"]);
 
   receipt.resolve(accepted("first"));
   await setImmediate();
-  assert.deepEqual(starts, ["order-lines", "latest"]);
+  assert.deepEqual(starts, ["order-details", "latest"]);
   assert.deepEqual(cancellations, ["first"]);
   assert.deepEqual(reads, ["latest"]);
   assert.equal(states.at(-1).status, "ready");
@@ -134,7 +134,7 @@ test("a late result from an earlier run cannot replace the latest result", async
   const latestState = states.at(-1);
   assert.equal(latestState.status, "ready");
   assert.equal(latestState.snapshot.result, latest.result);
-  oldPoll.resolve(completed("order-lines"));
+  oldPoll.resolve(completed("order-details"));
   await setImmediate();
   assert.equal(states.at(-1), latestState);
 });

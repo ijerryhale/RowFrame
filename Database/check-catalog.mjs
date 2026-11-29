@@ -52,7 +52,7 @@ try {
   await json(await operator.get(catalog("fixture")), 403, "connection_setup_forbidden");
   assert.deepEqual(await json(await operator.get(catalog() + "?schema=rowframe_catalog"), 200), { sources: [] });
   assert.deepEqual((await json(await operator.get(catalog()), 200)).sources.map(({ schema, name }) => [schema, name]), [
-    ["rowframe_fixture", "approved_order_events"], ["rowframe_fixture", "approved_order_lines"],
+    ["rowframe_fixture", "approved_order_details"], ["rowframe_fixture", "approved_orders"],
   ]);
 
   const { profile } = await json(await operator.get(connection), 200);
@@ -73,8 +73,8 @@ try {
     ["rowframe_catalog", "inspections", "table"],
     ["rowframe_catalog_targets", "locations", "table"],
     ["rowframe_catalog_views", "inspection_summary", "view"],
-    ["rowframe_fixture_test", "approved_order_events", "view"],
-    ["rowframe_fixture_test", "approved_order_lines", "view"],
+    ["rowframe_fixture_test", "approved_order_details", "view"],
+    ["rowframe_fixture_test", "approved_orders", "view"],
   ]);
   assert.equal(all.nextCursor, undefined);
   const [columnScope, inspections, location, summary] = all.sources;

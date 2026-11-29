@@ -60,7 +60,7 @@ struct DatasetBinding: Sendable {
     }
 
     enum RowPolicy: Sendable {
-        case regions(FieldID)
+        case customers(FieldID)
         case unrestricted
     }
 
@@ -130,26 +130,32 @@ struct DatasetBinding: Sendable {
         )
     }
 
-    private static let region = FieldID("region")
-    private static let channel = FieldID("channel")
+    private static let customer = FieldID("customer")
+    private static let productLine = FieldID("product-line")
     private static let amount = FieldID("line-amount")
-    private static let eventType = FieldID("event-type")
-    private static let eventID = FieldID("event-id")
-    private static let regionName = FieldID("region-name")
-    private static let regionInput = InputID("selected-region")
+    private static let quantity = FieldID("quantity-ordered")
+    private static let status = FieldID("status")
+    private static let orderNumber = FieldID("order-number")
+    private static let customerName = FieldID("customer-name")
+    private static let customerCountry = FieldID("customer-country")
+    private static let orderDate = FieldID("order-date")
+    private static let customerInput = InputID("selected-customer")
     static let rollups = Set(MeasureRollup.allCases)
     static let rowCount = MeasureDefinition(
         id: MeasureID("row-count"), label: "Row count", aggregation: .rowCount, format: .integer,
         unit: "rows", validRollups: rollups
     )
 
-    static let orderLines = DatasetBinding(
+    static let orderDetails = DatasetBinding(
         definition: .init(
-            id: DatasetID("order-lines"), label: "Order lines", grain: "One row per order line",
+            id: DatasetID("order-details"), label: "Order details", grain: "One row per order and product",
             fields: [
-                .init(id: region, label: "Region", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
-                .init(id: channel, label: "Channel", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
+                .init(id: customer, label: "Customer", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
+                .init(id: productLine, label: "Product line", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
                 .init(id: amount, label: "Line amount", valueType: .decimal, allowedPlacements: [.filters]),
+                .init(id: quantity, label: "Quantity ordered", valueType: .integer, allowedPlacements: [.filters]),
+                .init(id: customerCountry, label: "Customer country", valueType: .text, allowedPlacements: [.rows, .columns, .filters]),
+                .init(id: orderDate, label: "Order date", valueType: .date, allowedPlacements: [.rows, .columns, .filters]),
             ],
             measures: [
                 numericMeasure("sum-line-amount", label: "Line amount", aggregation: .sum(amount), operand: .decimal, scale: 2, currency: .fixed("USD")),
@@ -157,44 +163,53 @@ struct DatasetBinding: Sendable {
                 numericMeasure("min-line-amount", label: "Line amount", aggregation: .min(amount), operand: .decimal, scale: 2, currency: .fixed("USD")),
                 numericMeasure("max-line-amount", label: "Line amount", aggregation: .max(amount), operand: .decimal, scale: 2, currency: .fixed("USD")),
                 numericMeasure("average-line-amount", label: "Line amount", aggregation: .average(amount), operand: .decimal, scale: 2, currency: .fixed("USD")),
-                distinctMeasure("distinct-count-region", field: region, label: "Region"),
-                distinctMeasure("distinct-count-channel", field: channel, label: "Channel"),
+                distinctMeasure("distinct-count-customer", field: customer, label: "Customer"),
+                distinctMeasure("distinct-count-product-line", field: productLine, label: "Product line"),
+                numericMeasure("sum-quantity-ordered", label: "Quantity ordered", aggregation: .sum(quantity),
+                               operand: .integer, scale: 0, unit: "units"),
             ]
         ),
-        revision: "2", viewName: "approved_order_lines",
+        revision: "1", viewName: "approved_order_details",
         fields: [
-            region: .unsignedMember(id: "region_id", label: "region_label"),
-            channel: .unsignedMember(id: "channel_id", label: "channel_label"),
+            customer: .unsignedMember(id: "customer_number", label: "customer_name"),
+            productLine: .unsignedMember(id: "product_line_id", label: "product_line"),
             amount: .decimal(column: "line_amount", precision: 24, scale: 2),
+            quantity: .integer(column: "quantity_ordered", unsigned: false),
+            customerCountry: .text(column: "customer_country"),
+            orderDate: .date(column: "order_date"),
         ],
-        inputs: [:], rowPolicy: .regions(region),
-        fieldGrants: [.administrator: [region, channel, amount], .broadAnalyst: [region, channel, amount],
-                      .restrictedAnalyst: [region]]
+        inputs: [:], rowPolicy: .customers(customer),
+        fieldGrants: [.administrator: [customer, productLine, amount, quantity, customerCountry, orderDate],
+                      .broadAnalyst: [customer, productLine, amount, quantity, customerCountry, orderDate],
+                      .restrictedAnalyst: [customer]]
     )
 
-    static let orderEvents = DatasetBinding(
+    static let orders = DatasetBinding(
         definition: .init(
-            id: DatasetID("order-events"), label: "Order events", grain: "One row per order event",
+            id: DatasetID("orders"), label: "Orders", grain: "One row per order",
             fields: [
-                .init(id: region, label: "Region", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
-                .init(id: eventType, label: "Event type", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
-                .init(id: eventID, label: "Event ID", valueType: .integer, allowedPlacements: [.rows, .columns, .filters]),
-                .init(id: regionName, label: "Region name", valueType: .text, allowedPlacements: [.rows, .columns, .filters]),
+                .init(id: customer, label: "Customer", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
+                .init(id: status, label: "Status", valueType: .member, allowedPlacements: [.rows, .columns, .filters]),
+                .init(id: orderNumber, label: "Order number", valueType: .integer, allowedPlacements: [.rows, .columns, .filters]),
+                .init(id: customerName, label: "Customer name", valueType: .text, allowedPlacements: [.rows, .columns, .filters]),
+                .init(id: orderDate, label: "Order date", valueType: .date, allowedPlacements: [.rows, .columns, .filters]),
             ],
             measures: [rowCount],
-            inputs: [.init(id: regionInput, label: "Region", valueType: .member, isRequired: true, kind: .members)]
+            inputs: [.init(id: customerInput, label: "Customer", valueType: .member, isRequired: true, kind: .members)]
         ),
-        revision: "2", viewName: "approved_order_events",
+        revision: "1", viewName: "approved_orders",
         fields: [
-            region: .unsignedMember(id: "territory_id", label: "territory_name"),
-            eventType: .unsignedMember(id: "event_type_id", label: "event_type_name"),
-            eventID: .integer(column: "event_id", unsigned: true),
-            regionName: .text(column: "territory_name"),
+            customer: .unsignedMember(id: "customer_number", label: "customer_name"),
+            status: .unsignedMember(id: "status_id", label: "status_name"),
+            orderNumber: .integer(column: "order_number", unsigned: true),
+            customerName: .text(column: "customer_name"),
+            orderDate: .date(column: "order_date"),
         ],
-        inputs: [regionInput: .member(region, approvedIDs: FixtureRowPolicy.fixtureRegions)],
-        rowPolicy: .regions(region),
-        fieldGrants: [.administrator: [region, eventType, eventID, regionName], .broadAnalyst: [region, eventType, eventID, regionName],
-                      .restrictedAnalyst: [region, eventType, eventID, regionName]]
+        inputs: [customerInput: .member(customer, approvedIDs: FixtureRowPolicy.fixtureCustomers)],
+        rowPolicy: .customers(customer),
+        fieldGrants: [.administrator: [customer, status, orderNumber, customerName, orderDate],
+                      .broadAnalyst: [customer, status, orderNumber, customerName, orderDate],
+                      .restrictedAnalyst: [customer, status, orderNumber, customerName, orderDate]]
     )
 
     static func numericMeasure(
@@ -224,7 +239,7 @@ struct DatasetBinding: Sendable {
 extension FixtureWorkspace {
     var publishedDatasets: [DatasetBinding] {
         switch self {
-        case .development, .test: [.orderLines, .orderEvents]
+        case .development, .test: [.orderDetails, .orders]
         }
     }
 }
@@ -254,7 +269,7 @@ struct WorkspaceDatasets: Sendable {
         access.workspace.publishedDatasets.contains { $0.fieldGrants[access.role] != nil }
     }
 
-    func legacyList(for access: WorkspaceAccess, on loop: any EventLoop) async throws -> [AuthorizedDataset] {
+    func publishedList(for access: WorkspaceAccess, on loop: any EventLoop) async throws -> [AuthorizedDataset] {
         guard hasDatasetGrant(access) else { return [] }
         let profile = try activeProfile(for: access)
         let definitions = try await fixtureDatasets(for: access, profile: profile, on: loop)
@@ -266,7 +281,7 @@ struct WorkspaceDatasets: Sendable {
     }
 
     func list(for access: WorkspaceAccess, cursor: String?, on loop: any EventLoop) async throws -> DatasetList {
-        var summaries = cursor == nil ? try await legacyList(for: access, on: loop).map(DatasetSummary.init) : []
+        var summaries = cursor == nil ? try await publishedList(for: access, on: loop).map(DatasetSummary.init) : []
         guard hasDatasetGrant(access), try rowPolicy.scope(for: access).rows == .all else {
             return DatasetList(datasets: summaries, nextCursor: nil)
         }

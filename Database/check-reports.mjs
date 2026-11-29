@@ -9,9 +9,9 @@ const adminConfig = process.env.ROWFRAME_MYSQL_TEST_ADMIN_CNF;
 assert.ok(adminConfig, "Set ROWFRAME_MYSQL_TEST_ADMIN_CNF to a private administrator option file.");
 const mysql = process.env.MYSQL_BIN ?? "mysql";
 const reports = "/api/v1/reports";
-const dataset = "/api/v1/datasets/order-lines";
-const region = "9007199254740993";
-const channel = "12";
+const dataset = "/api/v1/datasets/order-details";
+const customerNumber = "124";
+const productLine = "12";
 const testLine = BigInt(`0x${randomBytes(8).toString("hex")}`) | (1n << 63n);
 const temporaryReports = [];
 let insertedLine = false;
@@ -73,8 +73,8 @@ async function refresh(owner, path, expectedReport) {
 
 function checkResult(result, amount, count) {
   const { rows, columns, measures, cells } = result;
-  const row = rows.findIndex(({ members }) => members[0].memberId === region);
-  const column = columns.findIndex(({ members }) => members[0].memberId === channel);
+  const row = rows.findIndex(({ members }) => members[0].memberId === customerNumber);
+  const column = columns.findIndex(({ members }) => members[0].memberId === productLine);
   assert.ok(row >= 0 && column >= 0, "Expected the exact fixture member IDs in the result");
   assert.deepEqual(measures.map(({ id }) => id), ["row-count", "sum-line-amount"]);
   assert.deepEqual(cells.find((cell) => cell.row === row && cell.column === column)?.values, [
@@ -83,22 +83,22 @@ function checkResult(result, amount, count) {
   ]);
   assert.equal(sql(`
     SELECT SUM(line_amount), COUNT(*)
-    FROM rowframe_fixture.approved_order_lines
-    WHERE region_id = ${region} AND channel_id = ${channel}
+    FROM rowframe_fixture.approved_order_details
+    WHERE customer_number = ${customerNumber} AND product_line_id = ${productLine}
   `), `${amount}\t${count}`);
 }
 
 const draft = {
-  name: "RF33 check – West's orders",
+  name: "RF33 check – Twin Models orders",
   definition: {
     formatVersion: 2,
     pivot: {
-      datasetId: "order-lines",
-      rows: ["region"],
-      columns: ["channel"],
+      datasetId: "order-details",
+      rows: ["customer"],
+      columns: ["product-line"],
       measures: ["sum-line-amount", "row-count"],
       filters: [
-        { fieldId: "region", operator: "equals", value: { type: "member", value: region } },
+        { fieldId: "customer", operator: "equals", value: { type: "member", value: customerNumber } },
         { fieldId: "line-amount", operator: "oneOf", values: ["0.10", "0.20", "0.05", "12345678901234567890.05"]
           .map((value) => ({ type: "decimal", value })) },
       ],
@@ -114,17 +114,17 @@ const currentDraft = {
   definition: {
     formatVersion: 2,
     pivot: {
-      datasetId: "order-events", rows: ["region", "region-name"], columns: ["event-type", "event-id"],
+      datasetId: "orders", rows: ["customer", "customer-name"], columns: ["status", "order-number"],
       measures: ["row-count"],
-      filters: [{ fieldId: "event-id", operator: "between", lower: { type: "integer", value: "1" },
+      filters: [{ fieldId: "order-number", operator: "between", lower: { type: "integer", value: "1" },
         upper: { type: "integer", value: "9007199254740993" } }],
-      inputs: [{ inputId: "selected-region", values: [region, "9007199254740994"].map((value) => ({ type: "member", value })) }],
+      inputs: [{ inputId: "selected-customer", values: [customerNumber, "141"].map((value) => ({ type: "member", value })) }],
     },
     display: { memberLabels: "id", measureAxis: "rows", excludeZeros: true },
     layout: {
       levels: [
-        { fieldId: "region", direction: "desc", measureId: "row-count", subtotal: false },
-        { fieldId: "event-type", direction: "asc", subtotal: false },
+        { fieldId: "customer", direction: "desc", measureId: "row-count", subtotal: false },
+        { fieldId: "status", direction: "asc", subtotal: false },
       ],
       showRowTotals: false, showColumnTotals: true, showGrandTotal: false,
     },
@@ -137,7 +137,7 @@ async function checkActions(owner, returning, peer, otherWorkspace) {
     { formatVersion: 3 },
     { layout: undefined },
     { layout: { ...definition.layout, levels: Array(2).fill(definition.layout.levels[0]) } },
-    { layout: { ...definition.layout, levels: [{ fieldId: "event-id-other", direction: "asc", subtotal: true }] } },
+    { layout: { ...definition.layout, levels: [{ fieldId: "order-number-other", direction: "asc", subtotal: true }] } },
     { layout: { ...definition.layout, levels: [{ ...definition.layout.levels[0], measureId: "sum-line-amount" }] } },
   ]) {
     const response = await owner.write("POST", reports, { ...currentDraft, definition: { ...definition, ...change } });
@@ -154,7 +154,7 @@ async function checkActions(owner, returning, peer, otherWorkspace) {
   assert.equal(version(original.id), "2");
   const stored = storedDefinition(original.id);
   assert.deepEqual(JSON.parse(stored), definition);
-  const expected = sql(`SELECT COUNT(*) FROM rowframe_fixture.approved_order_events WHERE territory_id IN (${region}, 9007199254740994)`);
+  const expected = sql(`SELECT COUNT(*) FROM rowframe_fixture.approved_orders WHERE customer_number IN (${customerNumber}, 141)`);
   assert.equal((await refresh(returning, path, original)).totals.find(({ rowLevel, columnLevel }) => rowLevel === 0 && columnLevel === 0)
     ?.values[0].value, expected);
 
@@ -234,7 +234,7 @@ try {
   const returning = await session("fixture-analyst");
   const list = await responseBody(await returning.read(reports), 200);
   assert.deepEqual(list.reports.find(({ id }) => id === savedId),
-    { id: savedId, name: saved.name, datasetId: "order-lines", updatedAt: saved.updatedAt });
+    { id: savedId, name: saved.name, datasetId: "order-details", updatedAt: saved.updatedAt });
   assert.deepEqual(await responseBody(await returning.read(path), 200), saved);
   assert.equal((await returning.write("POST", path + "/refresh", undefined, "")).status, 403);
   checkResult(await refresh(returning, path, saved), "0.30", "2");
@@ -265,7 +265,7 @@ try {
   assert.equal((await viewer.write("POST", reports, draft)).status, 403);
   const restricted = await session("fixture-restricted");
   const allowedDraft = {
-    name: "RF11 permitted region counts",
+    name: "RF11 permitted customerNumber counts",
     definition: { ...draft.definition, pivot: {
       ...draft.definition.pivot, columns: [], measures: ["row-count"], filters: [],
     } },
@@ -306,14 +306,14 @@ try {
   }
 
   sql(`
-    INSERT INTO rowframe_fixture.order_lines (order_line_id, region_id, channel_id, line_amount)
-    VALUES (${testLine}, ${region}, ${channel}, 0.05)
+    INSERT INTO rowframe_fixture_cases.orderdetails (order_number, customer_number, product_line_id, line_amount)
+    VALUES (${testLine}, ${customerNumber}, ${productLine}, 0.05)
   `);
   insertedLine = true;
   checkResult(await refresh(returning, path, saved), "0.35", "3");
   assert.deepEqual(await responseBody(await returning.read(path), 200), saved);
   console.log("Verified versioned layout and typed selections, revision-checked report actions, owner and workspace isolation, and live SQL refresh.");
 } finally {
-  if (insertedLine) sql(`DELETE FROM rowframe_fixture.order_lines WHERE order_line_id = ${testLine}`);
+  if (insertedLine) sql(`DELETE FROM rowframe_fixture_cases.orderdetails WHERE order_number = ${testLine}`);
   if (temporaryReports.length) sql(`DELETE FROM rowframe_reports.saved_reports WHERE id IN (${temporaryReports.map((id) => `'${id}'`).join(", ")})`);
 }

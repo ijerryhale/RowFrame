@@ -23,9 +23,9 @@ const body = {
   allowedViews: [],
 };
 const devOnly = "rf14-development-only";
-const membersPath = "/api/v1/datasets/order-lines/fields/region/members";
-const east = "9007199254740995";
-const regions = ["9007199254740993", "9007199254740994", east];
+const membersPath = "/api/v1/datasets/order-details/fields/customer/members";
+const otherCustomer = "145";
+const customers = ["124", "141", otherCustomer];
 
 async function client(account, id, expectedAdmin) {
   const browser = new FixtureBrowser();
@@ -65,12 +65,12 @@ async function checkMembers(caller, expected) {
 
 async function checkPivot(caller) {
   const { queryId } = await json(await caller.write("POST", pivots, {
-    datasetId: "order-lines", rows: ["region"], columns: [], measures: ["row-count"], filters: [], inputs: [],
+    datasetId: "order-details", rows: ["customer"], columns: [], measures: ["row-count"], filters: [], inputs: [],
   }), 202);
   for (let i = 0; i < 60; i++) {
     const state = await json(await caller.get(`${pivots}/${queryId}`), 200);
     if (state.status === "completed") {
-      assert.deepEqual(state.result.rows.map(({ members }) => members[0].memberId), [east]);
+      assert.deepEqual(state.result.rows.map(({ members }) => members[0].memberId), [otherCustomer]);
       return;
     }
     assert.ok(["queued", "running"].includes(state.status), JSON.stringify(state));
@@ -116,7 +116,7 @@ try {
   assert.deepEqual(Object.keys(test).sort(), ["tlsCipher", "tlsVersion"]);
   assert.deepEqual(await json(await admin.get(connection(workspace)), 200), before);
   assert.ok(!existsSync(profileFile));
-  await checkMembers(analyst, regions);
+  await checkMembers(analyst, customers);
 
   const saved = await json(await admin.write("PUT", connection(workspace), body), 200);
   assert.deepEqual(saved.profile, body);
@@ -134,8 +134,8 @@ try {
     }
   }
   assert.deepEqual(await json(await reload.get(connection(workspace)), 200), saved);
-  await checkMembers(development, regions);
-  await checkMembers(analyst, [east]);
+  await checkMembers(development, customers);
+  await checkMembers(analyst, [otherCustomer]);
   await checkPivot(reload);
   console.log("Verified administrator-only setup, workspace isolation, CSRF, test-only behavior, persisted activation, failed-save recovery, and a pivot through the saved source.");
 } finally {

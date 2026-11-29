@@ -9,11 +9,11 @@ import { setTimeout as pause } from "node:timers/promises";
 import { app, FixtureBrowser, signIn } from "../Identity/fixture-browser.mjs";
 
 const queryPath = "/api/v1/pivots";
-const memberPath = "/api/v1/datasets/order-lines/fields/region/members";
+const memberPath = "/api/v1/datasets/order-details/fields/customer/members";
 const definition = {
-  datasetId: "order-lines",
-  rows: ["region"],
-  columns: ["channel"],
+  datasetId: "order-details",
+  rows: ["customer"],
+  columns: ["product-line"],
   measures: ["sum-line-amount", "row-count"],
   filters: [],
   inputs: [],
@@ -97,14 +97,14 @@ function assertResult(query, expected) {
 }
 
 const baselineSQL = `
-  SELECT region_id, region_label, channel_id, channel_label, SUM(line_amount), COUNT(*)
-  FROM rowframe_fixture.approved_order_lines
-  GROUP BY region_id, region_label, channel_id, channel_label
-  ORDER BY region_id, channel_id
+  SELECT customer_number, customer_name, product_line_id, product_line, SUM(line_amount), COUNT(*)
+  FROM rowframe_fixture.approved_order_details
+  GROUP BY customer_number, customer_name, product_line_id, product_line
+  ORDER BY customer_number, product_line_id
 `;
 
 function runningMySQL() {
-  return sql("SHOW FULL PROCESSLIST").find((row) => row[7]?.includes("FROM `rowframe_fixture`.`approved_order_lines`"));
+  return sql("SHOW FULL PROCESSLIST").find((row) => row[7]?.includes("FROM `rowframe_fixture`.`approved_order_details`"));
 }
 
 async function withFixtureLock(adminConfig, run) {
@@ -119,7 +119,7 @@ async function withFixtureLock(adminConfig, run) {
       closed.then(() => { throw new Error("MySQL administrator connection closed before locking the fixture"); }),
       pause(5_000, "lock timeout", { ref: false }),
     ]);
-    locking.stdin.write("SET SESSION lock_wait_timeout = 3; LOCK TABLES rowframe_fixture.order_lines WRITE; SELECT 'locked';\n");
+    locking.stdin.write("SET SESSION lock_wait_timeout = 3; LOCK TABLES rowframe_fixture_cases.orderdetails WRITE; SELECT 'locked';\n");
     assert.equal(await marker, "locked");
     return await run();
   } finally {
@@ -215,7 +215,7 @@ try {
   assert.equal((await owner.start({ ...definition, rows: ["outside-catalog"] })).status, 422);
   assert.equal((await owner.start({ ...definition, rows: ["line-amount"] })).status, 422);
   assert.equal((await owner.start({ ...definition, filters: [
-    { fieldId: "region", operator: "equals", value: { type: "member", value: "123 OR 1=1" } },
+    { fieldId: "customer", operator: "equals", value: { type: "member", value: "123 OR 1=1" } },
   ] })).status, 422);
 
   const id = await start(owner);
@@ -226,28 +226,28 @@ try {
   assert.equal((await owner.cancel(id)).status, 409);
 
   const filtered = await start(owner, { ...definition, filters: [
-    { fieldId: "region", operator: "oneOf", values: [{ type: "member", value: "9007199254740993" }] },
+    { fieldId: "customer", operator: "oneOf", values: [{ type: "member", value: "124" }] },
     { fieldId: "line-amount", operator: "equals", value: { type: "decimal", value: "12345678901234567890.0500" } },
   ] });
   assertResult(await finalState(owner, filtered), [[
-    "9007199254740993", "West", "13", "Partner", "12345678901234567890.05", "1",
+    "124", "Twin Models", "13", "Motorcycles", "12345678901234567890.05", "1",
   ]]);
 
-  const page = await (await owner.browser.request(memberPath + "?q=west&limit=1")).json();
-  assert.deepEqual(page.members, [{ id: "9007199254740993", label: "West" }]);
+  const page = await (await owner.browser.request(memberPath + "?q=Twin%20Models&limit=1")).json();
+  assert.deepEqual(page.members, [{ id: "124", label: "Twin Models" }]);
   const cursor = encodeURIComponent(page.nextCursor);
-  const second = await (await owner.browser.request(memberPath + `?q=west&limit=1&cursor=${cursor}`)).json();
-  assert.deepEqual(second, { members: [{ id: "9007199254740994", label: "West" }] });
-  assert.equal((await owner.browser.request(memberPath + `?q=east&cursor=${cursor}`)).status, 400);
+  const second = await (await owner.browser.request(memberPath + `?q=Twin%20Models&limit=1&cursor=${cursor}`)).json();
+  assert.deepEqual(second, { members: [{ id: "141", label: "Twin Models" }] });
+  assert.equal((await owner.browser.request(memberPath + `?q=Other%20Models&cursor=${cursor}`)).status, 400);
   assert.equal((await owner.browser.request(memberPath + "?limit=101")).status, 400);
-  assert.deepEqual(await (await owner.browser.request(memberPath + "?q=0994")).json(), second);
+  assert.deepEqual(await (await owner.browser.request(memberPath + "?q=141")).json(), second);
 
   const allowedQuery = await start(restricted, { ...definition, columns: [], measures: ["row-count"] });
   const allowedResult = await finalState(restricted, allowedQuery);
   assert.equal(allowedResult.status, "completed");
   assert.deepEqual(allowedResult.result.measures.map(({ id }) => id), ["row-count"]);
-  assert.deepEqual(await (await restricted.browser.request(memberPath + "?q=0994")).json(), second);
-  assert.equal((await restricted.browser.request(memberPath.replace("region", "channel"))).status, 404);
+  assert.deepEqual(await (await restricted.browser.request(memberPath + "?q=141")).json(), second);
+  assert.equal((await restricted.browser.request(memberPath.replace("customer", "product-line"))).status, 404);
   console.log(`Matched ${expected.length} GROUP BY cells and verified broad and restricted access, binding, CSRF, and member paging.`);
 
   const adminConfig = process.env.ROWFRAME_MYSQL_TEST_ADMIN_CNF;

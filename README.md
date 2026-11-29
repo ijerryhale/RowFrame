@@ -36,6 +36,12 @@ swift build --package-path Service --force-resolved-versions
 
 ### Launch over HTTPS and sign in
 
+Run `bash launch-local.sh` to build and start RowFrame and open fixture sign-in
+using your local development setup.
+[Local development guide](docs/local-development.md#launch-over-https-and-sign-in)
+
+### Launch with a disposable MySQL fixture
+
 Use a trusted local TLS certificate for `127.0.0.1`. With
 [mkcert](https://github.com/FiloSottile/mkcert), create one with the following
 commands.
@@ -57,14 +63,13 @@ bash Database/check-workspace-workflow.sh --browser
 If the MySQL binaries are outside your PATH, set `MYSQL_BIN` and `MYSQLD_BIN`
 to their absolute paths. When the workflow says the fixture is running, open
 [RowFrame](https://127.0.0.1:8443), choose **Fixture workspace — Development**,
-and sign in as **Fixture analyst**. Open **Order lines**, put **Region** on
-Rows and **Channel** on Columns, then add **Row count** to Values and select
-**Run**. Press Enter in the fixture terminal to shut down the stack.
+and sign in as **Fixture analyst**. Open **Order details**, put **Customer country**
+on Rows and **Product line** on Columns, then add **Row count** to Values and
+select **Run**. Press Enter in the fixture terminal to shut down the stack.
 
 ### Local MySQL fixture
 
-For a persistent local database, separate service and identity-provider
-processes, or operator commands, see the
+For a persistent local database or operator commands, see the
 [local development reference](docs/local-development.md#local-mysql-fixture).
 
 ## Verify changes

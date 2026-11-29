@@ -20,13 +20,13 @@ assert.ok(!existsSync(savedProfile), "Use a fixture with an empty Test profile."
 const verifier = process.env.ROWFRAME_MYSQL_VERIFIER ?? "Service/.build/debug/RowFrameService";
 const privateDir = mkdtempSync(join(tmpdir(), "rowframe-profile-check-"));
 const candidateFile = join(privateDir, "candidate.json");
-const members = "/api/v1/datasets/order-lines/fields/region/members";
+const members = "/api/v1/datasets/order-details/fields/customer/members";
 const pivots = "/api/v1/pivots";
 const reports = "/api/v1/reports";
-const east = "9007199254740995";
-const allRegions = ["9007199254740993", "9007199254740994", east];
-const query = { datasetId: "order-lines", rows: ["region"], columns: [], measures: ["row-count"], filters: [], inputs: [] };
-const approvedView = { schema: "rowframe_fixture_test", view: "approved_order_lines" };
+const otherCustomer = "145";
+const allCustomers = ["124", "141", otherCustomer];
+const query = { datasetId: "order-details", rows: ["customer"], columns: [], measures: ["row-count"], filters: [], inputs: [] };
+const approvedView = { schema: "rowframe_fixture_test", view: "approved_order_details" };
 const candidate = {
   name: "Test workspace MySQL", host: "localhost", port: Number(process.env.ROWFRAME_MYSQL_PORT ?? 3306),
   database: approvedView.schema, tlsTrust: "rf13-trusted", secretRef: "rf13-reporting",
@@ -141,15 +141,15 @@ function greetingWithoutTLS() {
 try {
   const development = await client("fixture");
   const test = await client(workspace);
-  await checkMembers(development, allRegions);
-  await checkMembers(test, allRegions);
+  await checkMembers(development, allCustomers);
+  await checkMembers(test, allCustomers);
   const { nextCursor } = await json(await test.get(members + "?limit=1"), 200);
   assert.ok(nextCursor);
   const oldQuery = await json(await test.post(pivots, query), 202);
   await result(test, oldQuery.queryId);
 
   await configure(candidate);
-  await configure({ ...candidate, allowedViews: [{ ...approvedView, view: "approved_order_events" }] });
+  await configure({ ...candidate, allowedViews: [{ ...approvedView, view: "approved_orders" }] });
   await configure({ ...candidate, allowedViews: [], allowedSchemas: [approvedView.schema] });
   await configure({ ...candidate, allowedViews: [] }, { error: "source_not_allowed" });
   await configure({ ...candidate, host: "outside-policy.example" }, { error: "target_not_allowed" });
@@ -164,11 +164,11 @@ try {
   assert.deepEqual(JSON.parse(stored), candidate);
   await configure({ ...candidate, tlsTrust: "rf13-untrusted" }, { save: true, error: "tls_verification_failed" });
   assert.equal(readFileSync(savedProfile, "utf8"), stored);
-  await checkMembers(development, allRegions);
-  await checkMembers(test, [east]);
+  await checkMembers(development, allCustomers);
+  await checkMembers(test, [otherCustomer]);
   const catalog = await json(await test.get("/api/v1/datasets"), 200);
-  assert.deepEqual(catalog.datasets.map(({ id }) => id), ["order-lines"]);
-  await json(await test.get("/api/v1/datasets/order-events"), 404);
+  assert.deepEqual(catalog.datasets.map(({ id }) => id), ["order-details"]);
+  await json(await test.get("/api/v1/datasets/orders"), 404);
   await json(await test.get(`${pivots}/${oldQuery.queryId}`), 404);
   await json(await test.get(members + "?limit=1&cursor=" + encodeURIComponent(nextCursor)), 400);
 
@@ -179,7 +179,7 @@ try {
   const runResult = await result(test, run.queryId);
   const refresh = await json(await test.post(`${reports}/${saved.id}/refresh`), 202);
   for (const pivot of [runResult, await result(test, refresh.queryId)]) {
-    assert.deepEqual(pivot.rows.flatMap(({ members: row }) => row.map(({ memberId }) => memberId)), [east]);
+    assert.deepEqual(pivot.rows.flatMap(({ members: row }) => row.map(({ memberId }) => memberId)), [otherCustomer]);
   }
   console.log("Verified workspace profile isolation, trusted TLS, rejected candidates, rollback, and persisted routing for member search, pivots, and saved-report refresh.");
 } finally {
