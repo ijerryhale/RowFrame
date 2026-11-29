@@ -1,4 +1,17 @@
 #!/usr/bin/env bash
+
+#
+#  check-browser-refresh.sh
+#  RowFrame
+#
+#  Copyright (c) 2026 Jerry Hale.
+#
+#  This file is part of RowFrame and is licensed under the GNU Affero
+#  General Public License, version 3 only. See LICENSE for the full text.
+#
+#  SPDX-License-Identifier: AGPL-3.0-only
+#
+
 set -euo pipefail
 
 : "${ROWFRAME_MYSQL_TEST_ADMIN_CNF:?Set ROWFRAME_MYSQL_TEST_ADMIN_CNF to a private local MySQL administrator option file.}"

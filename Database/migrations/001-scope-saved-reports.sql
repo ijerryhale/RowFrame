@@ -1,3 +1,15 @@
+--
+--  001-scope-saved-reports.sql
+--  RowFrame
+--
+--  Copyright (c) 2026 Jerry Hale.
+--
+--  This file is part of RowFrame and is licensed under the GNU Affero
+--  General Public License, version 3 only. See LICENSE for the full text.
+--
+--  SPDX-License-Identifier: AGPL-3.0-only
+--
+
 -- Before RF11, reports could only be written in Development. The saved
 -- owner_id is already the verified subject from the Development issuer.
 SET @rowframe_scope_sql = IF(

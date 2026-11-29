@@ -1,3 +1,15 @@
+--
+--  fixture.sql
+--  RowFrame
+--
+--  Copyright (c) 2026 Jerry Hale.
+--
+--  This file is part of RowFrame and is licensed under the GNU Affero
+--  General Public License, version 3 only. See LICENSE for the full text.
+--
+--  SPDX-License-Identifier: AGPL-3.0-only
+--
+
 -- Original synthetic wholesale data for an outdoor equipment supplier.
 CREATE DATABASE IF NOT EXISTS rowframe_fixture;
 CREATE DATABASE IF NOT EXISTS rowframe_reports;

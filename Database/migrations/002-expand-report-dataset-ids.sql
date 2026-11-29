@@ -1,3 +1,15 @@
+--
+--  002-expand-report-dataset-ids.sql
+--  RowFrame
+--
+--  Copyright (c) 2026 Jerry Hale.
+--
+--  This file is part of RowFrame and is licensed under the GNU Affero
+--  General Public License, version 3 only. See LICENSE for the full text.
+--
+--  SPDX-License-Identifier: AGPL-3.0-only
+--
+
 SET @rowframe_dataset_id_sql = IF(
     EXISTS (SELECT 1 FROM information_schema.columns
         WHERE table_schema = 'rowframe_reports' AND table_name = 'saved_reports'

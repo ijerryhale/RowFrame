@@ -1,3 +1,15 @@
+--
+--  field-profile-fixture.sql
+--  RowFrame
+--
+--  Copyright (c) 2026 Jerry Hale.
+--
+--  This file is part of RowFrame and is licensed under the GNU Affero
+--  General Public License, version 3 only. See LICENSE for the full text.
+--
+--  SPDX-License-Identifier: AGPL-3.0-only
+--
+
 -- The extra statuses for customer 145 exercise the sample cap and pagination
 -- outside the restricted analyst's assigned customers.
 SET SESSION cte_max_recursion_depth = 1300;

@@ -1,3 +1,15 @@
+<!--
+  rf43-grouping-benchmark.md
+  RowFrame
+
+  Copyright (c) 2026 Jerry Hale.
+
+  This file is part of RowFrame and is licensed under the GNU Affero
+  General Public License, version 3 only. See LICENSE for the full text.
+
+  SPDX-License-Identifier: AGPL-3.0-only
+-->
+
 # RF43 MySQL grouping benchmark
 
 The service uses one tagged `UNION ALL` statement. Each branch computes a

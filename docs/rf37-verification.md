@@ -1,3 +1,15 @@
+<!--
+  rf37-verification.md
+  RowFrame
+
+  Copyright (c) 2026 Jerry Hale.
+
+  This file is part of RowFrame and is licensed under the GNU Affero
+  General Public License, version 3 only. See LICENSE for the full text.
+
+  SPDX-License-Identifier: AGPL-3.0-only
+-->
+
 # RF37 browser workflow verification
 
 Verified November 28, 2026, against the RF36a baseline (`5f5301e`) with the RF37 fixture updates. The disposable stack used a 12-core Apple M3 Pro MacBook Pro (Mac15,7), 18 GB RAM, macOS 27.2.1 build 26B131, Node.js 26.13.1, and MySQL 26.10.0. The Swift service and both fixture identity providers ran over loopback HTTPS.

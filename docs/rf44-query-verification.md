@@ -1,3 +1,15 @@
+<!--
+  rf44-query-verification.md
+  RowFrame
+
+  Copyright (c) 2026 Jerry Hale.
+
+  This file is part of RowFrame and is licensed under the GNU Affero
+  General Public License, version 3 only. See LICENSE for the full text.
+
+  SPDX-License-Identifier: AGPL-3.0-only
+-->
+
 # RF44 query and calculation verification
 
 Verified November 29, 2026 on macOS 27.2.1 with MySQL Community Server

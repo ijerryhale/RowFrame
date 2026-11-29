@@ -103,3 +103,12 @@ authorization, query cancellation, and saved-report refresh. On macOS, add
 See the [OpenAPI contract](Service/Sources/RowFrameService/Resources/openapi.yaml)
 for endpoint details and the [local development reference](docs/local-development.md)
 for connection setup, measure rules, and fixture commands.
+
+## License
+
+Copyright (c) 2026 Jerry Hale. RowFrame is licensed under the GNU Affero
+General Public License, version 3 only. See [LICENSE](LICENSE).
+
+The bundled MySQLKit and MySQLNIO packages are MIT-licensed.
+[MySQLKit license](Service/Vendor/mysql-kit/LICENSE) and
+[MySQLNIO license](Service/Vendor/mysql-nio/LICENSE)

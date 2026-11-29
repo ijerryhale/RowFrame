@@ -1,3 +1,15 @@
+--
+--  report-test-fixture.sql
+--  RowFrame
+--
+--  Copyright (c) 2026 Jerry Hale.
+--
+--  This file is part of RowFrame and is licensed under the GNU Affero
+--  General Public License, version 3 only. See LICENSE for the full text.
+--
+--  SPDX-License-Identifier: AGPL-3.0-only
+--
+
 -- Disposable cases for the same order and item reporting views. The controlled
 -- data covers duplicate labels, exact decimals, permissions and refreshes.
 CREATE SCHEMA rowframe_fixture_cases;
