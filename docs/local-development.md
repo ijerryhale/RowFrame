@@ -676,10 +676,10 @@ use its printed environment settings with
 
 ## Desktop browser targets
 
-Target the current stable Safari on macOS and the current stable Microsoft
-Edge on macOS, Windows, and supported Linux distributions. The
-[RF08 verification record](rf08-verification.md) documents the earlier fixture
-and browser matrix.
+Release acceptance covers the current stable Safari and Microsoft Edge on
+macOS. See the [RF45 release targets](rf45-pilot-and-release-targets.md#desktop-and-performance-targets)
+for the installed baseline and performance cases. The
+[RF08 verification record](rf08-verification.md) documents the earlier fixture.
 
 Run `bash Database/check-workspace-workflow.sh` after building RowFrame and
 configuring local HTTPS to verify sign-in, permissions, and connection setup
