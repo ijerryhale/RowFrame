@@ -15,7 +15,7 @@ build, local HTTPS setup, and workspace workflow.
 | --- | --- | --- |
 | Staging host and HTTPS origin | This Mac, with RowFrame at `https://127.0.0.1:8443`. | The deployment owner confirms the host, public origin, TLS certificate, and pilot network access. Owner and values open. |
 | Identity provider and client registration | Use the loopback fixture issuers on ports 8444 and 8445 for the existing baseline. RF46 adds a configured test issuer and exercises the callback outside the fixture-only path. | The identity provider administrator confirms the issuer and owns client registration, the callback URL, and the client secret. Provider and administrator open. |
-| MySQL version and topology | MySQL Community Server 26.10.0 over TLS. Run one Vapor process serving the API and web assets, with separate source and saved-report credentials. | Start with one RowFrame instance and an application-owned MySQL report store on persistent storage. The deployment and database owners confirm topology and the exact MySQL version before the staging and release checks. Owners and version open. |
+| MySQL version and topology | MySQL Community Server 26.10.0.1 over TLS. Run one Vapor process serving the API and web assets, with separate source and saved-report credentials. | Start with one RowFrame instance and an application-owned MySQL report store on persistent storage. The deployment and database owners confirm topology and the exact MySQL version before hosted staging. Owners and version open. |
 | First dataset and source grants | `rowframe_fixture.approved_order_details` is the first source, at one row per order and product. `rowframe_fixture.approved_orders` supplies the one-row-per-order restricted case. | The data owner names the first approved table or view, confirms its grain and measures, and supplies column and row grants. The source DBA provisions the read-only account. Source and owners open. |
 | Workspace roles and participants | Use the Development and Test fixture users listed below. | The workspace owner names an administrator, a broad analyst, and a restricted analyst if the pilot needs row restrictions. The identity administrator supplies their verified issuer and subject mappings through deployment configuration. Users and owners open. |
 | Report store and backups | The disposable fixture creates `rowframe_reports.saved_reports` with a dedicated write credential. | The report-store DBA owns schema provisioning and migration. The deployment operator owns backup scheduling and restore verification. Owners open. |
@@ -76,8 +76,8 @@ budgets after the staging hardware and pilot workloads are known.
 - RF46 and RF47 can exercise configured identity and access against synthetic
   accounts. The real issuer, callback registration, participant roster, and
   data policy are required before RF51 can validate live staging access.
-- RF48–RF50 can proceed against the fixture. RF50's final release gate uses
-  the confirmed staging MySQL version.
+- RF50 pins the synthetic release gate to MySQL 26.10.0.1. A hosted deployment
+  has its own MySQL version and release qualification. [Run the release checks](local-development.md#run-the-release-checks)
 - RF52 requires the approved pilot dataset and its grain, keys, grants, and
   currency and other measure rules. RF53 requires the staging deployment and
   target hardware. RF54 requires the confirmed pilot participants.

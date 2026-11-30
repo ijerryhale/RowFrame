@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+
+#
+#  check-release.sh
+#  RowFrame
+#
+#  Copyright (c) 2026 Jerry Hale.
+#
+#  This file is part of RowFrame and is licensed under the GNU Affero
+#  General Public License, version 3 only. See LICENSE for the full text.
+#
+#  SPDX-License-Identifier: AGPL-3.0-only
+#
+
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+export ROWFRAME_TEST_MYSQL_VERSION=26.10.0.1
+ROWFRAME_MYSQL_VERIFIER="$(swift build --package-path Service --configuration release --show-bin-path)/RowFrameService"
+export ROWFRAME_MYSQL_VERIFIER
+if [[ ! -x "$ROWFRAME_MYSQL_VERIFIER" ]]; then
+    printf 'Build the optimized RowFrame service before running the release checks.\n' >&2
+    exit 1
+fi
+
+tls_dir=$(mktemp -d "${TMPDIR:-/tmp}/rowframe-release-tls.XXXXXX")
+trap 'rm -rf "$tls_dir"' EXIT
+bash Database/make-local-tls.sh "$tls_dir" > "$tls_dir/setup.log" 2>&1 || { cat "$tls_dir/setup.log" >&2; exit 1; }
+export ROWFRAME_TLS_CERT="$tls_dir/server-cert.pem"
+export ROWFRAME_TLS_KEY="$tls_dir/server-key.pem"
+export ROWFRAME_OIDC_TRUST_FILE="$tls_dir/ca.pem"
+export NODE_EXTRA_CA_CERTS="$ROWFRAME_OIDC_TRUST_FILE"
+
+bash Database/check-workspace-workflow.sh
+bash Database/check-workspace-workflow.sh --report-migrations

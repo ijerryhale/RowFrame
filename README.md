@@ -89,6 +89,10 @@ authorization, query cancellation, and saved-report refresh. On macOS, add
 [query and calculation verification](docs/rf44-query-verification.md) and the
 [accessibility and grid benchmark](docs/rf37-verification.md).
 
+The [release checks](docs/local-development.md#run-the-release-checks) run the
+live workflow and verify current-format report upgrades against the pinned
+MySQL version with an optimized service build.
+
 ## Repository guide
 
 | Path | What it contains |

@@ -21,8 +21,14 @@ jobs:
   build:
     strategy:
       matrix:
-        os: [ubuntu-24.04, macos-26]
+        include:
+          - os: ubuntu-24.04
+            configuration: debug
+          - os: macos-26
+            configuration: release
     runs-on: ${{ matrix.os }}
+    env:
+      SERVICE_CONFIGURATION: ${{ matrix.configuration }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -45,7 +51,7 @@ jobs:
           npm --prefix Web test
           npm --prefix Web run build
       - name: Build Vapor service
-        run: swift build --package-path Service --force-resolved-versions
+        run: swift build --package-path Service --configuration "$SERVICE_CONFIGURATION" --force-resolved-versions
       - name: Install development identity provider
         run: npm --prefix Identity ci
       - name: Check HTTPS shell, API, and fixture sign-in
@@ -69,7 +75,7 @@ jobs:
           export ROWFRAME_OIDC_SECRET_FILE="$tls_dir/oidc-client-secret"
           export ROWFRAME_OIDC_TRUST_FILE="$tls_dir/ca.pem"
 
-          service_bin=$(swift build --package-path Service --show-bin-path)/RowFrameService
+          service_bin=$(swift build --package-path Service --configuration "$SERVICE_CONFIGURATION" --show-bin-path)/RowFrameService
           "$service_bin" serve &
           service_pid=$!
           node Identity/provider.mjs &
@@ -93,3 +99,19 @@ jobs:
               "https://127.0.0.1:$port/.well-known/openid-configuration"
           done
           NODE_EXTRA_CA_CERTS="$tls_dir/ca.pem" node Identity/check-sign-in.mjs
+      - name: Install pinned MySQL Community Server
+        if: matrix.os == 'macos-26'
+        shell: bash
+        run: |
+          archive=mysql-26.10.0.1-macos15-arm64.tar.gz
+          package="$RUNNER_TEMP/$archive"
+          curl -fsSL --retry 3 -o "$package" "https://cdn.mysql.com/Downloads/MySQL-26.10/$archive" ||
+            curl -fsSL --retry 3 -o "$package" "https://cdn.mysql.com/archives/mysql-26.10/$archive"
+          printf '52c7a38fb80c6c21d265ba3b957380dc8a9ed8e45577a60cd5f6e4cbeb34e247  %s\n' "$package" | shasum -a 256 -c -
+          mysql_root="$RUNNER_TEMP/rowframe-mysql"
+          mkdir "$mysql_root"
+          tar -xzf "$package" --strip-components 1 -C "$mysql_root"
+          printf 'MYSQL_BIN=%s/bin/mysql\nMYSQLD_BIN=%s/bin/mysqld\n' "$mysql_root" "$mysql_root" >> "$GITHUB_ENV"
+      - name: Gate release on live MySQL and report migrations
+        if: matrix.os == 'macos-26'
+        run: bash Database/check-release.sh

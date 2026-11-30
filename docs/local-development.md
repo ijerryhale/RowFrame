@@ -91,7 +91,52 @@ secret and TLS key are local ignored files.
 
 GitHub Actions builds the client and service, runs the core tests, and checks
 the HTTPS shell, published schema, fixture sign-in, dataset access, and CSRF
-protection on macOS and Linux.
+protection on macOS and Linux. The macOS job also runs the live MySQL release
+checks with the optimized service.
+
+## Run the release checks
+
+Use MySQL Community Server `26.10.0.1`, the RF45 rehearsal target. Check the
+full version with `mysqld --version-with-update`. Install Swift, Node.js with
+npm, and OpenSSL. The commands use the MySQL binaries on `PATH` or the
+absolute paths in `MYSQL_BIN` and `MYSQLD_BIN`. GitHub Actions verifies the
+SHA-256 of the pinned Oracle archive before extracting it. [MySQL Community Server downloads](https://dev.mysql.com/downloads/mysql/)
+
+From the repository root, with the local RowFrame processes stopped, run:
+
+```sh
+npm --prefix API ci
+npm --prefix Identity ci
+npm --prefix Web ci
+npm --prefix Web run build
+swift build --package-path Service --configuration release --force-resolved-versions
+bash Database/check-release.sh
+```
+
+For a default Oracle installation on macOS, you can point the last command at
+the installed binaries directly.
+
+```sh
+MYSQL_BIN=/usr/local/mysql/bin/mysql MYSQLD_BIN=/usr/local/mysql/bin/mysqld \
+  bash Database/check-release.sh
+```
+
+The gate runs two disposable workflows with fresh data directories. It uses
+temporary credentials, the optimized service, and a full version check on
+the running MySQL server. A failure in either check fails the command and the
+macOS CI job.
+
+- The full workspace workflow provisions an empty report store with the
+  checked-in schema and migrations, then exercises report creation and live
+  refresh. It also compares pivots to direct SQL and tests cancellation,
+  timeouts, revoked access, query limits, schema repair, and diagnostic redaction.
+- The migration workflow saves current-format reports under the earlier scoped
+  schema, applies the SQL files in `Database/migrations` in order, and reapplies
+  them. It checks that stored definitions, ownership, and revision timestamps
+  survive, then reopens, edits, and refreshes the migrated report against MySQL.
+
+The gate uses the synthetic rehearsal data. Hosted staging and browser
+qualification use their own acceptance checks.
 
 ## Configured OIDC rehearsal
 

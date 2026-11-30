@@ -18,13 +18,13 @@ umask 077
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 unset ROWFRAME_OIDC_CONFIG_FILE
 if [[ $# -gt 1 ]]; then
-    printf 'Usage: bash Database/check-workspace-workflow.sh [--browser|--browser=safari|--browser=edge|--browsers]\n' >&2
+    printf 'Usage: bash Database/check-workspace-workflow.sh [--browser|--browser=safari|--browser=edge|--browsers|--report-migrations]\n' >&2
     exit 2
 fi
-browser_mode=${1:-}
-case "$browser_mode" in
-    ''|--browser|--browser=safari|--browser=edge|--browsers) ;;
-    *) printf 'Unknown verification mode: %s\n' "$browser_mode" >&2; exit 2 ;;
+verification_mode=${1:-}
+case "$verification_mode" in
+    ''|--browser|--browser=safari|--browser=edge|--browsers|--report-migrations) ;;
+    *) printf 'Unknown verification mode: %s\n' "$verification_mode" >&2; exit 2 ;;
 esac
 
 export MYSQL_BIN=${MYSQL_BIN:-mysql}
@@ -130,10 +130,25 @@ for ((attempt = 0; attempt < 80; attempt++)); do
     if ! kill -0 "$database_pid" 2>/dev/null; then tail -20 "$work/mysql.log" >&2; exit 1; fi
     sleep 0.25
 done
+if [[ -n ${ROWFRAME_TEST_MYSQL_VERSION:-} ]]; then
+    actual_version=$("${mysql[@]}" --batch --skip-column-names --execute='SELECT VERSION_WITH_UPDATE()')
+    if [[ "$actual_version" != "$ROWFRAME_TEST_MYSQL_VERSION" ]]; then
+        printf 'Expected MySQL %s, found %s.\n' "$ROWFRAME_TEST_MYSQL_VERSION" "$actual_version" >&2
+        exit 1
+    fi
+    printf 'Verified MySQL %s.\n' "$actual_version"
+fi
 "${mysql[@]}" < Database/fixture.sql
-for migration in Database/migrations/*.sql; do
-    "${mysql[@]}" < "$migration"
-done
+if [[ "$verification_mode" == --report-migrations ]]; then
+    # Recreate the scoped store before its dataset and subject columns were widened.
+    "${mysql[@]}" --execute='ALTER TABLE rowframe_reports.saved_reports
+        MODIFY owner_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+        MODIFY dataset_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL'
+else
+    for migration in Database/migrations/*.sql; do
+        "${mysql[@]}" < "$migration"
+    done
+fi
 "${mysql[@]}" <<SQL
 CREATE USER 'rowframe_query'@'127.0.0.1' IDENTIFIED BY '$(< "$ROWFRAME_MYSQL_QUERY_PASSWORD_FILE")' REQUIRE SSL;
 CREATE USER 'rowframe_report_store'@'127.0.0.1' IDENTIFIED BY '$(< "$ROWFRAME_MYSQL_REPORT_PASSWORD_FILE")' REQUIRE SSL;
@@ -189,6 +204,11 @@ done
 "${curl_tls[@]}" https://127.0.0.1:8443/api/v1/openapi.yaml | cmp - Service/Sources/RowFrameService/Resources/openapi.yaml
 kill -0 "$provider_pid" "$service_pid"
 
+if [[ "$verification_mode" == --report-migrations ]]; then
+    node Database/check-reports.mjs --migrations
+    exit
+fi
+
 node Identity/check-sign-in.mjs
 node Identity/check-configured-sign-in.mjs --mysql
 bash Database/check-local.sh
@@ -222,7 +242,7 @@ if [[ ${ROWFRAME_GROUPING_BENCHMARK:-0} == 1 ]]; then
     swift test --package-path Service --filter MySQLGroupingBenchmark
 fi
 
-case "$browser_mode" in
+case "$verification_mode" in
     --browser)
         "${mysql[@]}" < Database/fixture.sql
         printf '\nBrowser fixture running at https://127.0.0.1:8443/\n'
@@ -233,7 +253,7 @@ case "$browser_mode" in
         node Database/check-discovery-browser.mjs safari
         node Database/check-discovery-browser.mjs edge
         ;;
-    --browser=*) node Database/check-discovery-browser.mjs "${browser_mode#--browser=}" ;;
+    --browser=*) node Database/check-discovery-browser.mjs "${verification_mode#--browser=}" ;;
 esac
 
 node --input-type=module - "$work/service.log" <<'JS'

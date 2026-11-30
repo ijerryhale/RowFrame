@@ -13,6 +13,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
 import { setTimeout } from "node:timers/promises";
 import { app, FixtureBrowser, signIn } from "../Identity/fixture-browser.mjs";
 import { defaultReportLayout } from "./report-fixture.mjs";
@@ -20,6 +21,7 @@ import { defaultReportLayout } from "./report-fixture.mjs";
 const adminConfig = process.env.ROWFRAME_MYSQL_TEST_ADMIN_CNF;
 assert.ok(adminConfig, "Set ROWFRAME_MYSQL_TEST_ADMIN_CNF to a private administrator option file.");
 const mysql = process.env.MYSQL_BIN ?? "mysql";
+const mysqlArgs = [`--defaults-file=${adminConfig}`, "--batch", "--skip-column-names", "--connect-timeout=3"];
 const reports = "/api/v1/reports";
 const dataset = "/api/v1/datasets/order-details";
 const customerNumber = "124";
@@ -29,9 +31,7 @@ const temporaryReports = [];
 let insertedLine = false;
 
 function sql(statement) {
-  return execFileSync(mysql, [
-    `--defaults-file=${adminConfig}`, "--batch", "--skip-column-names", "--connect-timeout=3", "--execute", statement,
-  ], { encoding: "utf8", timeout: 5_000 }).trim();
+  return execFileSync(mysql, [...mysqlArgs, "--execute", statement], { encoding: "utf8", timeout: 5_000 }).trim();
 }
 
 async function session(account, workspace) {
@@ -217,7 +217,80 @@ async function checkActions(owner, returning, peer, otherWorkspace) {
   assert.deepEqual(await savedBody(await owner.read(path), 200), renamed);
 }
 
-try {
+function reportKeyWidths() {
+  return sql(`SELECT COLUMN_NAME, CHARACTER_MAXIMUM_LENGTH FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = 'rowframe_reports' AND TABLE_NAME = 'saved_reports'
+      AND COLUMN_NAME IN ('dataset_id', 'owner_id') ORDER BY COLUMN_NAME`);
+}
+
+async function checkReportMigrations() {
+  assert.equal(reportKeyWidths(), "dataset_id\t64\nowner_id\t64");
+  const owner = await session("fixture-analyst");
+  const testOwner = await session("fixture-analyst", "fixture-test");
+  const create = async (caller) => {
+    const report = await savedBody(await caller.write("POST", reports, currentDraft), 201);
+    assert.match(report.id, /^[a-f0-9-]{36}$/);
+    temporaryReports.push(report.id);
+    assert.deepEqual(report.definition, currentDraft.definition);
+    return report;
+  };
+  const original = await create(owner);
+  const testReport = await create(testOwner);
+  const path = reports + "/" + original.id;
+  const testPath = reports + "/" + testReport.id;
+  const storedRows = () => sql(`SELECT id, workspace_id, owner_issuer, owner_id, dataset_id, HEX(name),
+    CAST(definition AS CHAR), updated_at FROM rowframe_reports.saved_reports ORDER BY id`);
+  const before = storedRows();
+  assert.equal(before.split("\n").length, 2);
+  assert.ok(before.includes(`${original.id}\tfixture\thttps://127.0.0.1:8444\tfixture-analyst\torders\t`));
+  assert.ok(before.includes(`${testReport.id}\tfixture-test\thttps://127.0.0.1:8445\tfixture-analyst\torders\t`));
+
+  const directory = new URL("./migrations/", import.meta.url);
+  const migrations = readdirSync(directory).filter((name) => name.endsWith(".sql")).sort();
+  for (let pass = 0; pass < 2; pass++) {
+    for (const name of migrations) {
+      execFileSync(mysql, mysqlArgs, { input: readFileSync(new URL(name, directory)), timeout: 5_000 });
+    }
+    assert.equal(reportKeyWidths(), "dataset_id\t720\nowner_id\t255");
+    assert.equal(storedRows(), before);
+  }
+
+  const returning = await session("fixture-analyst");
+  const peer = await session("fixture-peer");
+  assert.deepEqual(await savedBody(await returning.read(path), 200), original);
+  assert.deepEqual(await savedBody(await testOwner.read(testPath), 200), testReport);
+  assert.equal((await returning.read(testPath)).status, 404);
+  for (const caller of [peer, testOwner]) {
+    const list = await responseBody(await caller.read(reports), 200);
+    assert.ok(!list.reports.some(({ id }) => id === original.id));
+    assert.equal((await caller.read(path)).status, 404);
+    assert.equal((await caller.write("PUT", path, currentDraft, undefined, original.updatedAt)).status, 404);
+    assert.equal((await caller.write("POST", path + "/refresh")).status, 404);
+  }
+
+  const edited = {
+    name: "RF50 migrated report",
+    definition: { ...currentDraft.definition, display: { ...currentDraft.definition.display, measureAxis: "columns" } },
+  };
+  assert.equal((await responseBody(await returning.write("PUT", path, edited), 428)).code, "report_revision_required");
+  const updated = await savedBody(await returning.write("PUT", path, edited, undefined, original.updatedAt), 200);
+  assert.equal(updated.id, original.id);
+  assert.equal(updated.name, edited.name);
+  assert.deepEqual(updated.definition, edited.definition);
+  assert.ok(updated.updatedAt > original.updatedAt);
+  const stale = await returning.write("PUT", path, currentDraft, undefined, original.updatedAt);
+  assert.equal((await responseBody(stale, 412)).code, "report_changed");
+  const expected = sql(`SELECT COUNT(*) FROM rowframe_fixture.approved_orders WHERE customer_number IN (${customerNumber}, 141)
+    AND order_number BETWEEN 1 AND 9007199254740993`);
+  const result = await refresh(returning, path, updated);
+  const total = result.totals.find(({ rowLevel, columnLevel }) => rowLevel === 0 && columnLevel === 0);
+  assert.deepEqual(total?.values, [{ type: "integer", value: expected }]);
+  assert.deepEqual(await savedBody(await owner.read(path), 200), updated);
+  console.log("Verified migrated and reapplied report-store schema, current-format data, owner and workspace isolation, revision checks, reopen, edit, and SQL refresh.");
+}
+
+async function checkFreshReports() {
+  assert.equal(reportKeyWidths(), "dataset_id\t720\nowner_id\t255");
   const signedOut = new FixtureBrowser();
   assert.equal((await signedOut.request(reports)).status, 401);
   const owner = await session("fixture-analyst");
@@ -325,6 +398,12 @@ try {
   checkResult(await refresh(returning, path, saved), "0.35", "3");
   assert.deepEqual(await responseBody(await returning.read(path), 200), saved);
   console.log("Verified versioned layout and typed selections, revision-checked report actions, owner and workspace isolation, and live SQL refresh.");
+}
+
+try {
+  assert.ok(process.argv.length === 2 || (process.argv.length === 3 && process.argv[2] === "--migrations"));
+  if (process.argv[2] === "--migrations") await checkReportMigrations();
+  else await checkFreshReports();
 } finally {
   if (insertedLine) sql(`DELETE FROM rowframe_fixture_cases.orderdetails WHERE order_number = ${testLine}`);
   if (temporaryReports.length) sql(`DELETE FROM rowframe_reports.saved_reports WHERE id IN (${temporaryReports.map((id) => `'${id}'`).join(", ")})`);
