@@ -93,6 +93,58 @@ GitHub Actions builds the client and service, runs the core tests, and checks
 the HTTPS shell, published schema, fixture sign-in, dataset access, and CSRF
 protection on macOS and Linux.
 
+## Configured OIDC rehearsal
+
+Set `ROWFRAME_OIDC_CONFIG_FILE` to an operator-controlled JSON file to enable
+configured sign-in. Without the file, the two built-in fixture issuers are
+available in development. A non-development launch requires valid configured
+settings. `launch-local.sh` continues to run the development workflow.
+
+```json
+{
+  "appOrigin": "https://rowframe.example",
+  "provider": {
+    "issuer": "https://identity.example/rowframe",
+    "clientID": "rowframe",
+    "authorizationEndpoint": "https://identity.example/rowframe/auth",
+    "tokenEndpoint": "https://identity.example/rowframe/token",
+    "jwksURI": "https://identity.example/rowframe/jwks"
+  },
+  "clientSecretFile": "/path/to/rowframe-oidc-client-secret",
+  "rehearsalSubject": "verified-provider-subject"
+}
+```
+
+Use the public HTTPS origin, with a lowercase host and without a path or an
+explicit default port. Register that origin followed by `/auth/callback` as the
+client redirect URI. Configure authorization code with S256 PKCE,
+`client_secret_basic`, and RS256 ID tokens. Copy the issuer and endpoint URLs
+exactly as published in the provider's discovery document. Keep the client
+secret in its own file. The service uses the platform TLS trust by default.
+Set the optional `trustFile` to a PEM CA file for a privately trusted issuer.
+
+The provider's callback must include its issuer by default. For a provider
+that omits `iss` in authorization responses, set `requireCallbackIssuer` to
+`false` inside `provider`. RowFrame still checks any supplied callback issuer,
+the pinned discovery document, and the issuer and audience in the signed
+ID token. All signed-in writes require the configured app origin and the
+session's CSRF token. [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html)
+· [OpenID Connect Discovery](https://openid.net/specs/openid-connect-discovery-1_0.html)
+· [Authorization response issuer](https://www.rfc-editor.org/rfc/rfc9207.html)
+
+In RF46, the configured workspace admits the one specified provider subject
+as a viewer with an empty dataset list. RF47 covers workspace membership and
+data grants. To exercise RF46 on this Mac, build the web app and service,
+install the Identity dependencies, and use the local HTTPS certificate for
+`localhost` and `127.0.0.1`. The check starts a disposable provider and runs
+the service in production mode on loopback ports 8446 and 8447.
+
+```sh
+export ROWFRAME_OIDC_TRUST_FILE="$(mkcert -CAROOT)/rootCA.pem"
+export NODE_EXTRA_CA_CERTS="$ROWFRAME_OIDC_TRUST_FILE"
+node Identity/check-configured-sign-in.mjs
+```
+
 ## Local MySQL fixture
 
 Run these commands from the repository root with a local MySQL server running.

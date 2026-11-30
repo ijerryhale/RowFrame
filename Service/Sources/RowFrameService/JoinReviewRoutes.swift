@@ -127,9 +127,8 @@ struct JoinReviewRoutes: Sendable {
     func register(on definitions: any RoutesBuilder) {
         let paths = definitions.grouped("join-paths")
         paths.get(use: review)
-        let writable = paths.grouped(RequireCSRF())
-        writable.on(.POST, "verify", body: .collect(maxSize: "16kb"), use: verify)
-        writable.on(.PUT, body: .collect(maxSize: "16kb"), use: approve)
+        paths.on(.POST, "verify", body: .collect(maxSize: "16kb"), use: verify)
+        paths.on(.PUT, body: .collect(maxSize: "16kb"), use: approve)
     }
 
     private func review(_ request: Request) async throws -> Review {

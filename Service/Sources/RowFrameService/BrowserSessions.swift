@@ -76,12 +76,14 @@ actor BrowserSessions {
 
     private let jobs: PivotJobs
     private let lifetime: Int
+    private let authentication: BrowserAuthentication
     private var logins: [String: LoginAttempt] = [:]
     private var sessions: [String: BrowserSession] = [:]
 
-    init(jobs: PivotJobs, lifetime: Int) {
+    init(jobs: PivotJobs, lifetime: Int, authentication: BrowserAuthentication) {
         self.jobs = jobs
         self.lifetime = lifetime
+        self.authentication = authentication
     }
 
     static func configuredLifetime(for environment: Environment) throws -> Int {
@@ -136,7 +138,7 @@ actor BrowserSessions {
 
     func session(id: String?) async -> (session: BrowserSession, access: WorkspaceAccess)? {
         guard let id, let session = sessions[id] else { return nil }
-        guard session.isActive, let access = session.workspace.access(for: session.identity) else {
+        guard session.isActive, let access = authentication.access(for: session.identity, in: session.workspace) else {
             await endSession(id: id)
             return nil
         }
@@ -169,10 +171,15 @@ struct RequireBrowserSession: AsyncMiddleware {
 }
 
 struct RequireCSRF: AsyncMiddleware {
+    let origin: String
+
     func respond(to request: Request, chainingTo next: any AsyncResponder) async throws -> Response {
+        if request.method == .GET || request.method == .HEAD || request.method == .OPTIONS {
+            return try await next.respond(to: request)
+        }
         let session = try request.auth.require(BrowserSession.self)
         let tokens = request.headers["X-CSRF-Token"]
-        guard request.headers.first(name: .origin) == DevelopmentOIDC.appOrigin, session.matchesCSRF(tokens) else {
+        guard request.headers[.origin] == [origin], session.matchesCSRF(tokens) else {
             throw APIProblem(.forbidden, code: "csrf_invalid", message: "The request could not be verified.")
         }
         return try await next.respond(to: request)

@@ -42,7 +42,7 @@ struct DatasetRoutes: Sendable {
         }
         let definitions = routes.grouped("workspaces", ":workspaceId", "dataset-definitions", ":sourceId")
         definitions.get(use: publication)
-        definitions.grouped(RequireCSRF()).on(.PUT, body: .collect(maxSize: "16kb"), use: publish)
+        definitions.on(.PUT, body: .collect(maxSize: "16kb"), use: publish)
         JoinReviewRoutes(datasets: datasets).register(on: definitions)
     }
 

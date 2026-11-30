@@ -41,8 +41,9 @@ enum FixtureRole: String, Codable, Sendable {
 struct WorkspaceAccess: Authenticatable, Sendable {
     let workspace: FixtureWorkspace
     let identity: OIDCIdentity
-    let account: FixtureAccount
+    let displayName: String
     let role: FixtureRole
+    let summary: WorkspaceSummary
 
     var canManageConnection: Bool { role == .administrator }
 }
@@ -58,11 +59,16 @@ enum FixtureWorkspace: String, CaseIterable, Sendable {
         }
     }
 
-    var provider: DevelopmentOIDC.Provider {
+    var provider: BrowserOIDC.Provider {
+        let port: Int
+        let clientID: String
         switch self {
-        case .development: .init(port: 8444, clientID: "rowframe-local")
-        case .test: .init(port: 8445, clientID: "rowframe-test")
+        case .development: (port, clientID) = (8444, "rowframe-local")
+        case .test: (port, clientID) = (8445, "rowframe-test")
         }
+        let issuer = "https://127.0.0.1:\(port)"
+        return .init(issuer: issuer, clientID: clientID, authorizationEndpoint: issuer + "/auth",
+                     tokenEndpoint: issuer + "/token", jwksURI: issuer + "/jwks", requireCallbackIssuer: true)
     }
 
     func access(for identity: OIDCIdentity) -> WorkspaceAccess? {
@@ -75,7 +81,7 @@ enum FixtureWorkspace: String, CaseIterable, Sendable {
         case (.development, .viewer): role = .viewer
         default: return nil
         }
-        return WorkspaceAccess(workspace: self, identity: identity, account: account, role: role)
+        return WorkspaceAccess(workspace: self, identity: identity, displayName: account.displayName, role: role, summary: summary)
     }
 }
 

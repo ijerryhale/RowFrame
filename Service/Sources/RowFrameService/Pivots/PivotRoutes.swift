@@ -25,11 +25,10 @@ struct PivotRoutes: Sendable {
     func register(on signedIn: any RoutesBuilder) {
         signedIn.get("datasets", ":datasetId", "fields", ":fieldId", "members", use: members)
         signedIn.get("pivots", ":queryId", use: state)
-        let writable = signedIn.grouped(RequireCSRF())
-        writable.on(.POST, "pivots", body: .collect(maxSize: "32kb"), use: start)
-        writable.on(.POST, "datasets", ":datasetId", "field-profile", body: .collect(maxSize: "32kb"), use: profile)
-        writable.on(.POST, "datasets", ":datasetId", "fields", ":fieldId", "members", body: .collect(maxSize: "32kb"), use: filterMembers)
-        writable.delete("pivots", ":queryId", use: cancel)
+        signedIn.on(.POST, "pivots", body: .collect(maxSize: "32kb"), use: start)
+        signedIn.on(.POST, "datasets", ":datasetId", "field-profile", body: .collect(maxSize: "32kb"), use: profile)
+        signedIn.on(.POST, "datasets", ":datasetId", "fields", ":fieldId", "members", body: .collect(maxSize: "32kb"), use: filterMembers)
+        signedIn.delete("pivots", ":queryId", use: cancel)
     }
 
     private func start(_ request: Request) async throws -> Response {

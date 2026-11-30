@@ -13,16 +13,10 @@
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:https";
+import { pathToFileURL } from "node:url";
 import Provider from "oidc-provider";
 
-const appOrigin = "https://127.0.0.1:8443";
-const secretFile = process.env.ROWFRAME_OIDC_SECRET_FILE ?? new URL("../.tls/oidc-client-secret", import.meta.url);
-const clientSecret = readFileSync(secretFile, "utf8").trim();
-if (!/^[0-9a-f]{64}$/.test(clientSecret)) {
-  throw new Error("Create the development OIDC client secret using the README instructions.");
-}
-
-const accounts = new Map([
+const fixtureAccounts = new Map([
   ["fixture-admin", "Fixture Development administrator"],
   ["fixture-test-admin", "Fixture Test administrator"],
   ["fixture-analyst", "Fixture analyst"],
@@ -31,12 +25,7 @@ const accounts = new Map([
   ["fixture-viewer", "Workspace member without dataset access"],
   ["fixture-outsider", "Account outside the workspace"],
 ]);
-const tls = {
-  cert: readFileSync(process.env.ROWFRAME_TLS_CERT ?? new URL("../.tls/localhost.pem", import.meta.url)),
-  key: readFileSync(process.env.ROWFRAME_TLS_KEY ?? new URL("../.tls/localhost-key.pem", import.meta.url)),
-};
-
-function renderInteraction(res, isLogin, environment) {
+function renderInteraction(res, isLogin, environment, accounts) {
   const buttons = isLogin
     ? [...accounts].map(([id, label]) => `<button name="account" value="${id}">${label}</button>`).join("")
     : '<button name="action" value="consent">Continue to RowFrame</button>';
@@ -51,7 +40,7 @@ button { display: block; margin: .75rem 0; padding: .6rem .9rem; font: inherit; 
 <form method="post">${buttons}<button name="action" value="cancel">Cancel</button></form></main></body></html>`);
 }
 
-async function interact(req, res, uid, provider, clientId, environment) {
+async function interact(req, res, uid, { provider, clientId, environment, accounts, appOrigin }) {
   res.setHeader("Cache-Control", "no-store");
   // Preserve the Origin on same-origin form submissions without sending referrers across origins.
   res.setHeader("Referrer-Policy", "same-origin");
@@ -68,7 +57,7 @@ async function interact(req, res, uid, provider, clientId, environment) {
     return;
   }
   if (req.method === "GET") {
-    renderInteraction(res, details.prompt.name === "login", environment);
+    renderInteraction(res, details.prompt.name === "login", environment, accounts);
     return;
   }
 
@@ -95,7 +84,7 @@ async function interact(req, res, uid, provider, clientId, environment) {
   }
 }
 
-function startProvider(port, clientId, environment) {
+export function startProvider({ port, clientId, environment, clientSecret, tls, appOrigin, accounts, configure }) {
   const issuer = `https://127.0.0.1:${port}`;
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const signingKey = { ...privateKey.export({ format: "jwk" }), alg: "RS256", use: "sig", kid: randomUUID() };
@@ -128,19 +117,33 @@ function startProvider(port, clientId, environment) {
     interactions: { url: (_ctx, interaction) => `/interaction/${interaction.uid}` },
     findAccount: (_ctx, id) => accounts.has(id) ? { accountId: id, claims: () => ({ sub: id }) } : undefined,
   });
+  configure?.(provider, privateKey);
   const oidc = provider.callback();
-  createServer(tls, (req, res) => {
+  const interactions = { provider, clientId, environment, accounts, appOrigin };
+  return createServer(tls, (req, res) => {
     const interaction = /^\/interaction\/([\w-]+)$/.exec(req.url);
     if (!interaction) {
       oidc(req, res);
       return;
     }
-    void interact(req, res, interaction[1], provider, clientId, environment).catch(() => {
+    void interact(req, res, interaction[1], interactions).catch(() => {
       if (!res.headersSent) res.writeHead(400);
       res.end("Sign-in interaction expired or failed. Return to RowFrame to try again.");
     });
   }).listen(port, "127.0.0.1", () => console.log(`${environment} fixture identity provider at ${issuer}`));
 }
 
-startProvider(8444, "rowframe-local", "Development");
-startProvider(8445, "rowframe-test", "Test");
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const secretFile = process.env.ROWFRAME_OIDC_SECRET_FILE ?? new URL("../.tls/oidc-client-secret", import.meta.url);
+  const clientSecret = readFileSync(secretFile, "utf8").trim();
+  if (!/^[0-9a-f]{64}$/.test(clientSecret)) {
+    throw new Error("Create the development OIDC client secret using the README instructions.");
+  }
+  const tls = {
+    cert: readFileSync(process.env.ROWFRAME_TLS_CERT ?? new URL("../.tls/localhost.pem", import.meta.url)),
+    key: readFileSync(process.env.ROWFRAME_TLS_KEY ?? new URL("../.tls/localhost-key.pem", import.meta.url)),
+  };
+  const shared = { appOrigin: "https://127.0.0.1:8443", accounts: fixtureAccounts, clientSecret, tls };
+  startProvider({ ...shared, port: 8444, clientId: "rowframe-local", environment: "Development" });
+  startProvider({ ...shared, port: 8445, clientId: "rowframe-test", environment: "Test" });
+}

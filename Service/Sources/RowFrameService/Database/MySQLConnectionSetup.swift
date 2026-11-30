@@ -31,9 +31,8 @@ actor MySQLConnectionSetup {
         workspace.get("catalog", use: catalog)
         let routes = workspace.grouped("connection")
         routes.get(use: read)
-        let writable = routes.grouped(RequireCSRF())
-        writable.on(.POST, "test", body: .collect(maxSize: "16kb"), use: test)
-        writable.on(.PUT, body: .collect(maxSize: "16kb"), use: save)
+        routes.on(.POST, "test", body: .collect(maxSize: "16kb"), use: test)
+        routes.on(.PUT, body: .collect(maxSize: "16kb"), use: save)
     }
 
     private func catalog(_ request: Request) async throws -> MySQLCatalogDiscovery.Page {

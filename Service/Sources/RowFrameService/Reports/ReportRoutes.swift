@@ -102,13 +102,12 @@ struct ReportRoutes: Sendable {
         let reports = signedIn.grouped("reports")
         reports.get(use: list)
         reports.get(":reportId", use: read)
-        let writable = reports.grouped(RequireCSRF())
-        writable.on(.POST, body: .collect(maxSize: "32kb"), use: create)
-        writable.on(.PUT, ":reportId", body: .collect(maxSize: "32kb"), use: update)
-        writable.on(.PATCH, ":reportId", body: .collect(maxSize: "2kb"), use: rename)
-        writable.on(.POST, ":reportId", "duplicate", body: .collect(maxSize: "2kb"), use: duplicate)
-        writable.delete(":reportId", use: delete)
-        writable.post(":reportId", "refresh", use: refresh)
+        reports.on(.POST, body: .collect(maxSize: "32kb"), use: create)
+        reports.on(.PUT, ":reportId", body: .collect(maxSize: "32kb"), use: update)
+        reports.on(.PATCH, ":reportId", body: .collect(maxSize: "2kb"), use: rename)
+        reports.on(.POST, ":reportId", "duplicate", body: .collect(maxSize: "2kb"), use: duplicate)
+        reports.delete(":reportId", use: delete)
+        reports.post(":reportId", "refresh", use: refresh)
     }
 
     private func list(_ request: Request) async throws -> ReportList {

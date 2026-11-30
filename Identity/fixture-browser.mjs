@@ -24,13 +24,19 @@ const sessionCookie = "__Host-rowframe-session";
 export class FixtureBrowser {
   #cookies = new Map();
 
+  constructor({ origin = app, workspaces = providers } = {}) {
+    this.origin = origin;
+    this.workspaces = workspaces;
+  }
+
   async request(target, init = {}) {
-    const url = new URL(target, app);
-    assert.ok([app, issuer, testIssuer].includes(url.origin), "Unexpected redirect origin");
+    const url = new URL(target, this.origin);
+    assert.ok(url.origin === this.origin || [...this.workspaces.values()].some(({ origin }) => origin === url.origin),
+      "Unexpected redirect origin");
     const headers = new Headers(init.headers);
     if (!headers.has("Cookie")) {
-      const cookies = [...this.#cookies.values()].filter(({ path }) =>
-        url.pathname === path || url.pathname.startsWith(path.endsWith("/") ? path : path + "/"),
+      const cookies = [...this.#cookies.values()].filter(({ host, path }) =>
+        host === url.hostname && (url.pathname === path || url.pathname.startsWith(path.endsWith("/") ? path : path + "/")),
       );
       if (cookies.length) headers.set("Cookie", cookies.map(({ pair }) => pair).join("; "));
     }
@@ -39,11 +45,11 @@ export class FixtureBrowser {
       const [pair, ...attributes] = cookie.split(";").map((part) => part.trim());
       const name = pair.slice(0, pair.indexOf("="));
       const path = attributes.find((attr) => attr.toLowerCase().startsWith("path="))?.slice(5) ?? "/";
-      const key = `${name} ${path}`;
+      const key = `${url.hostname} ${name} ${path}`;
       if (attributes.some((attr) => attr.toLowerCase() === "max-age=0") || pair.endsWith("=")) {
         this.#cookies.delete(key);
       } else {
-        this.#cookies.set(key, { pair, path });
+        this.#cookies.set(key, { pair, host: url.hostname, path });
       }
     }
     return response;
@@ -69,12 +75,13 @@ function assertSessionCookie(response) {
 }
 
 export async function authorize(browser, { account, workspace = "fixture" }) {
-  const provider = providers.get(workspace);
+  const provider = browser.workspaces.get(workspace);
   assert.ok(provider, "Unknown fixture workspace");
   const start = await browser.request(`/auth/sign-in?${new URLSearchParams({ workspace })}`);
   let target = redirectTarget(start);
   assert.equal(target.origin, provider.origin);
   assert.equal(target.searchParams.get("client_id"), provider.clientId);
+  assert.equal(target.searchParams.get("redirect_uri"), browser.origin + "/auth/callback");
   assert.equal(target.searchParams.get("response_type"), "code");
   assert.equal(target.searchParams.get("code_challenge_method"), "S256");
   for (const parameter of ["state", "nonce", "code_challenge"]) {
@@ -83,7 +90,7 @@ export async function authorize(browser, { account, workspace = "fixture" }) {
   assert.ok(!target.searchParams.has("code_verifier"));
 
   for (let redirects = 0; redirects < 12; redirects++) {
-    if (target.origin === app && target.pathname === "/auth/callback") {
+    if (target.origin === browser.origin && target.pathname === "/auth/callback") {
       assert.equal(target.searchParams.get("iss"), provider.origin);
       return target;
     }
@@ -107,7 +114,7 @@ export async function authorize(browser, { account, workspace = "fixture" }) {
 export async function finishSignIn(browser, target) {
   assert.ok(target.searchParams.has("code"), `Provider rejected the code flow: ${target.searchParams.get("error")}`);
   const callback = await browser.request(target);
-  assert.equal(redirectTarget(callback).href, app + "/", "Sign-in callback failed");
+  assert.equal(redirectTarget(callback).href, browser.origin + "/", "Sign-in callback failed");
   return assertSessionCookie(callback);
 }
 
