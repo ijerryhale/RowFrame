@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -58,9 +58,9 @@ async function until(check, timeout, description) {
   assert.fail(description);
 }
 
-async function client(account) {
+async function client(account, workspace) {
   const browser = new FixtureBrowser();
-  await signIn(browser, account);
+  await signIn(browser, account, workspace);
   const session = await (await browser.request("/api/v1/session")).json();
   const headers = { Origin: app, "X-CSRF-Token": session.csrfToken };
   return {
@@ -70,6 +70,10 @@ async function client(account) {
       body: JSON.stringify(body),
     }),
     state: (id) => browser.request(`${queryPath}/${id}`),
+    verify: (id, proof, body = definition) => browser.request(`${queryPath}/${id}/verify-result`, {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ proof, definition: body }),
+    }),
     cancel: (id) => browser.request(`${queryPath}/${id}`, { method: "DELETE", headers }),
     signOut: () => browser.request("/api/v1/session/sign-out", { method: "POST", headers }),
   };
@@ -261,6 +265,78 @@ async function verifyInterruption(owner, adminConfig, expected) {
   console.log("Verified sign-out stops the session's blocked read.");
 }
 
+async function verifyResultProof(adminConfig) {
+  const owner = await client("fixture-analyst");
+  const anotherSession = await client("fixture-analyst");
+  const peer = await client("fixture-peer");
+  const anotherWorkspace = await client("fixture-analyst", "fixture-test");
+  const id = await start(owner);
+  const completed = await finalState(owner, id);
+  assert.equal(completed.status, "completed");
+  const proof = completed.resultProof;
+  assert.ok(proof);
+  assert.equal((await state(owner, id)).resultProof, proof);
+  const verify = () => owner.verify(id, proof);
+  const denied = async (response) => {
+    assert.equal(response.status, 404);
+    assert.equal((await response.json()).code, "result_proof_unavailable");
+  };
+
+  for (const caller of [anotherSession, peer, anotherWorkspace]) {
+    await denied(await caller.verify(id, proof));
+  }
+  await denied(await owner.verify(randomUUID(), proof));
+  await denied(await owner.verify(id, proof, { ...definition, measures: ["row-count"] }));
+  await denied(await owner.verify(id, "invalid"));
+  const csrfDenied = await owner.browser.request(`${queryPath}/${id}/verify-result`, {
+    method: "POST", headers: { Origin: app, "Content-Type": "application/json" },
+    body: JSON.stringify({ proof, definition }),
+  });
+  assert.equal(csrfDenied.status, 403);
+  assert.equal((await csrfDenied.json()).code, "csrf_invalid");
+
+  const filler = { ...definition, rows: [], columns: [], measures: ["row-count"] };
+  for (let entry = 0; entry < 64; entry++) {
+    const query = await start(owner, filler);
+    assert.equal((await finalState(owner, query)).status, "completed");
+  }
+  assert.equal((await owner.state(id)).status, 404);
+  const verified = await verify();
+  assert.equal(verified.status, 204);
+  assert.equal(verified.headers.get("cache-control"), "no-store");
+  assert.equal(await verified.text(), "");
+
+  const runAdmin = (statement) => execFileSync(mysql, [
+    `--defaults-file=${adminConfig}`, "--protocol=SOCKET", "--execute", statement,
+  ], { timeout: 5000 });
+  const target = "ON rowframe_fixture.approved_order_details";
+  const reader = "'rowframe_query'@'127.0.0.1'";
+  const selection = "SELECT (customer_number, customer_name, product_line_id, product_line)";
+  runAdmin(`REVOKE SELECT ${target} FROM ${reader}; GRANT ${selection} ${target} TO ${reader};`);
+  try {
+    await denied(await verify());
+  } finally {
+    runAdmin(`REVOKE ${selection} ${target} FROM ${reader}; GRANT SELECT ${target} TO ${reader};`);
+  }
+
+  const policyFile = process.env.ROWFRAME_FIXTURE_ROW_POLICY_FILE;
+  const previous = readFileSync(policyFile);
+  const writePolicy = (data) => {
+    const temporary = policyFile + ".next";
+    writeFileSync(temporary, data, { mode: 0o600 });
+    renameSync(temporary, policyFile);
+  };
+  try {
+    writePolicy(JSON.stringify({ fixture: { "fixture-analyst": ["124"] } }));
+    await denied(await verify());
+  } finally {
+    writePolicy(previous);
+  }
+  assert.equal((await owner.signOut()).status, 204);
+  assert.equal((await verify()).status, 401);
+  console.log("Verified completed-result proof after live cache eviction and denial on scope, session, and SQL grant changes.");
+}
+
 try {
   const password = readFileSync(process.env.ROWFRAME_MYSQL_QUERY_PASSWORD_FILE ?? ".mysql/query-password", "utf8").trim();
   assert.ok(/^[a-f0-9]{64}$/.test(password), "Expected a generated local fixture password");
@@ -318,6 +394,7 @@ try {
 
   const adminConfig = process.env.ROWFRAME_MYSQL_TEST_ADMIN_CNF;
   if (adminConfig) await verifyInterruption(owner, adminConfig, expected);
+  if (adminConfig && process.env.ROWFRAME_FIXTURE_ROW_POLICY_FILE) await verifyResultProof(adminConfig);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

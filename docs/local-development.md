@@ -721,6 +721,22 @@ remain active if interruption fails or arrives before the statement starts.
 The service also applies a six-second pivot deadline and discards any later
 completion.
 
+### Verify a completed pivot result
+
+When the job response first reports `completed`, keep its `resultProof` with
+the query ID and the exact pivot definition used for that run. Send the proof
+and definition to `POST /api/v1/pivots/{queryId}/verify-result` with the
+original session cookie and CSRF token. A `204` confirms that the same session
+still has access to the result it already holds. The service checks current
+dataset, connection, and row permissions. It returns no rows and leaves query
+execution and the completed-job cache untouched.
+
+The proof lasts for up to 30 minutes from completion, bounded by the active
+browser session. Verification requires the original definition and session,
+the current dataset and connection revisions, and the same effective access.
+Saved reports also require a current report-access check. The browser
+integration for retaining a verified grid after refresh failure is part of RF49.
+
 ### Pivot diagnostics
 
 Each accepted Run or Refresh writes a `Pivot diagnostics` JSON record with

@@ -76,7 +76,7 @@ async function run(caller, pivot, path = pivots) {
   const { queryId } = await json(await caller.write("POST", path, pivot), 202);
   for (let attempt = 0; attempt < 45; attempt++) {
     const state = await json(await caller.get(`${pivots}/${queryId}`), 200);
-    if (state.status === "completed") return { ...state.result, queryId };
+    if (state.status === "completed") return { ...state.result, queryId, resultProof: state.resultProof };
     assert.ok(["queued", "running"].includes(state.status), JSON.stringify(state));
     await pause(75);
   }
@@ -263,9 +263,15 @@ try {
   assert.equal((await run(analyst, undefined, sharedPath + "/refresh")).totals.at(-1).values[0].value,
     sql("SELECT SUM(reading) FROM rowframe_catalog.inspections"));
 
+  const verifyRefresh = () => analyst.write("POST", `${pivots}/${refreshed.queryId}/verify-result`, {
+    proof: refreshed.resultProof, definition: saved.definition.pivot,
+  });
+  assert.equal((await verifyRefresh()).status, 204);
   sql("ALTER TABLE rowframe_catalog.inspections ADD COLUMN rf18_group INT");
   extraColumn = true;
   await json(await analyst.get(`${pivots}/${refreshed.queryId}`), 404, "query_not_found");
+  await json(await verifyRefresh(), 404, "result_proof_unavailable");
+  console.log("Verified a saved-refresh result proof is denied after its source metadata changes.");
   await json(await analyst.get(members(source, field) + "?limit=1&cursor=" + encodeURIComponent(numericPage.nextCursor)),
     400, "invalid_member_search");
   assert.deepEqual(await json(await analyst.get(`${reports}/${saved.id}`), 200), saved);

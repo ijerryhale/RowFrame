@@ -422,6 +422,7 @@ struct MySQLPivotPlan: Sendable {
 
     let execution: Execution
     let permissions: PivotPermissions
+    let fixtureReadColumns: [String]?
     private let rows: [MySQLPivotSQL.Dimension]
     private let columns: [MySQLPivotSQL.Dimension]
     private let metrics: [PivotResult.Measure]
@@ -539,7 +540,9 @@ struct MySQLPivotPlan: Sendable {
 
         var predicates = try MySQLPivotSQL.predicates(for: dataset, inputs: definition.inputs)
         try MySQLPivotSQL.addFilters(definition.filters, dataset: dataset, to: &predicates)
-        let source = MySQLJoinedSource(dataset: dataset, columns: readColumns.union(predicates.columns))
+        let sourceColumns = readColumns.union(predicates.columns)
+        fixtureReadColumns = dataset.isDiscovered ? nil : sourceColumns.sorted()
+        let source = MySQLJoinedSource(dataset: dataset, columns: sourceColumns)
         joined = source
         // Check structural limits after validating permissions, inputs, and filters. A saved
         // definition is still readable and editable when its query is over budget.

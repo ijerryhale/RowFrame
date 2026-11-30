@@ -26,6 +26,7 @@ struct PivotRoutes: Sendable {
         signedIn.get("datasets", ":datasetId", "fields", ":fieldId", "members", use: members)
         signedIn.get("pivots", ":queryId", use: state)
         signedIn.on(.POST, "pivots", body: .collect(maxSize: "32kb"), use: start)
+        signedIn.on(.POST, "pivots", ":queryId", "verify-result", body: .collect(maxSize: "40kb"), use: verifyResult)
         signedIn.on(.POST, "datasets", ":datasetId", "field-profile", body: .collect(maxSize: "32kb"), use: profile)
         signedIn.on(.POST, "datasets", ":datasetId", "fields", ":fieldId", "members", body: .collect(maxSize: "32kb"), use: filterMembers)
         signedIn.delete("pivots", ":queryId", use: cancel)
@@ -64,7 +65,7 @@ struct PivotRoutes: Sendable {
             throw APIProblem(.unprocessableEntity, code: error.code, message: error.message, budget: failure)
         }
         let session = try request.auth.require(BrowserSession.self)
-        return try await jobs.start(plan, session: session, reportScope: reportScope, access: access,
+        return try await jobs.start(plan, definition: input, session: session, reportScope: reportScope, access: access,
                                     database: requireDatabase(dataset.source),
                                     on: request.eventLoop, diagnostics: .init(requestID: RequestCorrelation.id(for: request),
                                                                               operation: operation, planningStarted: planningStarted))
@@ -134,6 +135,19 @@ struct PivotRoutes: Sendable {
     private func state(_ request: Request) async throws -> PivotJobStatus {
         let (id, session, access) = try queryIdentity(request)
         return try await jobs.state(id, session: session, access: access, on: request.eventLoop)
+    }
+
+    private struct ResultVerification: Content {
+        let proof: String
+        let definition: PivotRequest
+    }
+
+    private func verifyResult(_ request: Request) async throws -> HTTPStatus {
+        let (id, session, access) = try queryIdentity(request)
+        guard let input = try? request.content.decode(ResultVerification.self) else { throw PivotJobs.proofUnavailable }
+        try await jobs.verifyResult(id, proof: input.proof, definition: input.definition,
+                                    session: session, access: access, on: request.eventLoop)
+        return .noContent
     }
 
     private func cancel(_ request: Request) async throws -> HTTPStatus {

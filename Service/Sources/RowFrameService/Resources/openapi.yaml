@@ -727,6 +727,7 @@ paths:
                   value:
                     queryId: query-1
                     status: completed
+                    resultProof: AQIDBA==
                     result:
                       rows:
                         - members: [{ fieldId: warehouse, memberId: '9007199254740993', label: West }]
@@ -754,6 +755,7 @@ paths:
                   value:
                     queryId: query-3
                     status: completed
+                    resultProof: AQIDBA==
                     result:
                       rows:
                         - members:
@@ -810,6 +812,45 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
               example: { code: query_finished, message: The query already finished. }
+        default: { $ref: '#/components/responses/Error' }
+
+  /api/v1/pivots/{queryId}/verify-result:
+    post:
+      operationId: verifyPivotResult
+      summary: Verify access to a completed result already held by the browser
+      description: Rechecks the original session and current dataset permissions independently of the query job cache. The proof expires 30 minutes after completion or when the session ends, whichever comes first. Check current saved-report access separately when applicable.
+      security: [{ SessionCookie: [] }]
+      parameters:
+        - name: queryId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/Identifier' }
+        - { $ref: '#/components/parameters/CSRFHeader' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PivotResultVerification' }
+            example:
+              proof: AQIDBA==
+              definition:
+                datasetId: inventory
+                rows: [warehouse]
+                columns: [stock-state]
+                measures: [sum-quantity-on-hand, row-count]
+                filters: []
+                inputs: []
+      responses:
+        '204':
+          description: The original session remains authorized for the completed result.
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/PivotWriteDenied' }
+        '404':
+          description: The proof is invalid, expired, or unavailable under current permissions.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+              example: { code: result_proof_unavailable, message: The completed result can no longer be verified. }
         default: { $ref: '#/components/responses/Error' }
 
   /api/v1/reports:
@@ -2183,11 +2224,24 @@ components:
             error: { $ref: '#/components/schemas/ApiError' }
         - type: object
           additionalProperties: false
-          required: [queryId, status, result]
+          required: [queryId, status, result, resultProof]
           properties:
             queryId: { $ref: '#/components/schemas/Identifier' }
             status: { type: string, const: completed }
             result: { $ref: '#/components/schemas/PivotResult' }
+            resultProof: { $ref: '#/components/schemas/PivotResultProof' }
+    PivotResultProof:
+      description: Opaque proof for the completed query and original session.
+      type: string
+      minLength: 1
+      maxLength: 4096
+    PivotResultVerification:
+      type: object
+      additionalProperties: false
+      required: [proof, definition]
+      properties:
+        proof: { $ref: '#/components/schemas/PivotResultProof' }
+        definition: { $ref: '#/components/schemas/PivotDefinition' }
     AxisMember:
       type: object
       additionalProperties: false

@@ -341,6 +341,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/pivots/{queryId}/verify-result": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify access to a completed result already held by the browser
+         * @description Rechecks the original session and current dataset permissions independently of the query job cache. The proof expires 30 minutes after completion or when the session ends, whichever comes first. Check current saved-report access separately when applicable.
+         */
+        post: operations["verifyPivotResult"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/reports": {
         parameters: {
             query?: never;
@@ -1002,6 +1022,13 @@ export interface components {
             /** @constant */
             status: "completed";
             result: components["schemas"]["PivotResult"];
+            resultProof: components["schemas"]["PivotResultProof"];
+        };
+        /** @description Opaque proof for the completed query and original session. */
+        PivotResultProof: string;
+        PivotResultVerification: {
+            proof: components["schemas"]["PivotResultProof"];
+            definition: components["schemas"]["PivotDefinition"];
         };
         AxisMember: {
             fieldId: components["schemas"]["Identifier"];
@@ -2773,6 +2800,71 @@ export interface operations {
                      * @example {
                      *       "code": "query_finished",
                      *       "message": "The query already finished."
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    verifyPivotResult: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @example abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG */
+                "X-CSRF-Token": components["parameters"]["CSRFHeader"];
+            };
+            path: {
+                queryId: components["schemas"]["Identifier"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "proof": "AQIDBA==",
+                 *       "definition": {
+                 *         "datasetId": "inventory",
+                 *         "rows": [
+                 *           "warehouse"
+                 *         ],
+                 *         "columns": [
+                 *           "stock-state"
+                 *         ],
+                 *         "measures": [
+                 *           "sum-quantity-on-hand",
+                 *           "row-count"
+                 *         ],
+                 *         "filters": [],
+                 *         "inputs": []
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["PivotResultVerification"];
+            };
+        };
+        responses: {
+            /** @description The original session remains authorized for the completed result. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["PivotWriteDenied"];
+            /** @description The proof is invalid, expired, or unavailable under current permissions. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "code": "result_proof_unavailable",
+                     *       "message": "The completed result can no longer be verified."
                      *     }
                      */
                     "application/json": components["schemas"]["ApiError"];
