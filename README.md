@@ -4,6 +4,9 @@ RowFrame is a browser-based pivot analysis app for MySQL. Explore an authorized
 table or view, arrange a pivot, and save it as a report you can refresh against
 live data.
 
+See the [project overview and walkthrough](docs/project-overview.md) for the
+architecture, delivery milestones, and public release plan.
+
 ## What you can do
 
 - Browse approved MySQL sources and search fields and members.

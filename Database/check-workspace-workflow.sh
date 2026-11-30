@@ -18,12 +18,12 @@ umask 077
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 unset ROWFRAME_OIDC_CONFIG_FILE
 if [[ $# -gt 1 ]]; then
-    printf 'Usage: bash Database/check-workspace-workflow.sh [--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql]\n' >&2
+    printf 'Usage: bash Database/check-workspace-workflow.sh [--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql|--qualify]\n' >&2
     exit 2
 fi
 verification_mode=${1:-}
 case "$verification_mode" in
-    ''|--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql) ;;
+    ''|--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql|--qualify) ;;
     *) printf 'Unknown verification mode: %s\n' "$verification_mode" >&2; exit 2 ;;
 esac
 
@@ -48,7 +48,7 @@ export ROWFRAME_MYSQL_PORT=${ROWFRAME_RF15_MYSQL_PORT:-33306}
 export MYSQLDUMP_BIN=${MYSQLDUMP_BIN:-"$(dirname "$(command -v "$mysqld_bin")")/mysqldump"}
 node --input-type=module - "$verification_mode" <<'JS'
 import { createServer } from "node:net";
-const httpsPorts = ["--staging", "--pilot-sql"].includes(process.argv[2]) ? [8446, 8447] : [8443, 8444, 8445];
+const httpsPorts = ["--staging", "--pilot-sql", "--qualify"].includes(process.argv[2]) ? [8446, 8447] : [8443, 8444, 8445];
 const ports = [...httpsPorts, Number(process.env.ROWFRAME_MYSQL_PORT)];
 for (const port of ports) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid fixture port.");
@@ -177,12 +177,15 @@ SQL
 rm "$work/init.sql" "$work/root-password"
 
 case "$verification_mode" in
-    --staging|--pilot-sql)
+    --staging|--pilot-sql|--qualify)
         bash Service/package-release.sh "$work/releases/initial"
         if [[ "$verification_mode" == --staging ]]; then
             bash Service/package-release.sh "$work/releases/candidate"
-        else
+        elif [[ "$verification_mode" == --pilot-sql ]]; then
             "${mysql[@]}" < Database/pilot-currency-fixture.sql
+        else
+            "${mysql[@]}" < Database/grid-benchmark-fixture.sql
+            "${mysql[@]}" < Database/grouping-benchmark-fixture.sql
         fi
         node Identity/check-staging.mjs "$work" "$verification_mode"
         exit

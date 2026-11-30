@@ -67,9 +67,8 @@ browser qualification and the VoiceOver follow-up are deferred.
 | Large sparse pivot | RF37 renderer fixture, 55 rows × 165 columns and 9,075 logical cells. Use two nested fields per axis and the same three measures. | The same timings and memory metric, with scrolling on both axes and off-screen selection. |
 | SQL fetch baselines | RF43 wide report over 48,000 source rows and sparse nested report over 36,000 source rows. | End-to-end query fetch time and exact group totals. Use the fixture as the comparison baseline and record the equivalent layouts and sizes on the pilot dataset. |
 
-Use the [RF37 renderer method](rf37-verification.md#renderer-measurement) and
-[RF43 grouping method](rf43-grouping-benchmark.md#method). RF53 sets release
-budgets after the staging hardware and pilot workloads are known.
+RF53 establishes budgets and checks the RF37 and RF43 workloads on the local
+staging hardware. [Browser qualification](rf53-browser-qualification.md)
 
 ## Dependencies for later slices
 
@@ -81,5 +80,7 @@ budgets after the staging hardware and pilot workloads are known.
 - RF52 reconciles the approved rehearsal source against independent SQL. The
   real-data comparison requires the approved pilot dataset and its grain,
   keys, grants, currency, and measure rules. [Pilot SQL reconciliation](rf52-pilot-sql-reconciliation.md)
-- RF53 requires the staging deployment and target hardware. RF54 requires the
-  confirmed pilot participants.
+- RF53 qualifies Safari and Edge on the local rehearsal Mac. Hosted performance
+  qualification needs the hosted deployment and its workloads.
+- The release plan now follows a maintainer walkthrough and public source
+  release. [RF54 and the public release](project-overview.md#rf54-and-the-public-release)

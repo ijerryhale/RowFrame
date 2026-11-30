@@ -63,7 +63,51 @@ export async function benchmarkGrid({ browser, app, wideRow, evaluate, navigate,
   }
 }
 
-async function measureScrolling(evaluate, waitFor) {
+export async function measureLayout(evaluate, waitFor, run, columnDepth = 2) {
+  await waitFor(() => !!document.querySelector(".pivot-results"));
+  await evaluate((headerRows) => {
+    window.rf32Paint = null;
+    let decoded, submitted;
+    document.querySelector(".report-builder").addEventListener("submit", () => { submitted = performance.now(); }, { once: true });
+    const isPivot = (response) => /\/api\/v1\/pivots\/[^/]+$/.test(new URL(response.url).pathname);
+    const originalJson = Response.prototype.json;
+    const originalText = Response.prototype.text;
+    Response.prototype.json = async function () {
+      const body = await originalJson.call(this);
+      if (isPivot(this) && body.status === "completed") decoded = performance.now();
+      return body;
+    };
+    Response.prototype.text = async function () {
+      const body = await originalText.call(this);
+      if (isPivot(this) && body.includes('"completed"')) decoded = performance.now();
+      return body;
+    };
+    const observer = new MutationObserver(() => {
+      const grid = document.querySelector(".pivot-results [data-pivot-renderer]");
+      if (decoded === undefined || !grid?.querySelector("[data-cell-row]")) return;
+      observer.disconnect();
+      Response.prototype.json = originalJson;
+      Response.prototype.text = originalText;
+      requestAnimationFrame(() => {
+        const role = grid.querySelector('[role="grid"]');
+        role.getBoundingClientRect();
+        window.rf32Paint = {
+          mode: grid.dataset.pivotRenderer, ms: Math.round((performance.now() - decoded) * 10) / 10,
+          queryMs: submitted === undefined ? null : Math.round((decoded - submitted) * 10) / 10,
+          mounted: grid.querySelectorAll("[data-cell-row]").length,
+          elements: grid.querySelectorAll("*").length,
+          logicalRows: Number(role.getAttribute("aria-rowcount")) - headerRows,
+          logicalColumns: Number(role.getAttribute("aria-colcount")) - 1,
+        };
+      });
+    });
+    observer.observe(document.querySelector(".pivot-results"), { childList: true, subtree: true });
+  }, columnDepth + 1);
+  await run();
+  return waitFor(() => window.rf32Paint);
+}
+
+export async function measureScrolling(evaluate, waitFor) {
   await evaluate(() => {
     window.rf37Scroll = null;
     const grid = document.querySelector(".pivot-results [data-pivot-renderer]");

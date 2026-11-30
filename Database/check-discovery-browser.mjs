@@ -16,7 +16,7 @@ import { once } from "node:events";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { app } from "../Identity/fixture-browser.mjs";
 import { until, withDesktop } from "./fixture-desktop.mjs";
-import { benchmarkGrid } from "./grid-benchmark.mjs";
+import { benchmarkGrid, measureLayout } from "./grid-benchmark.mjs";
 import { compareHierarchy } from "./check-pivot-hierarchy.mjs";
 import { calculationTSV, orderLines, orderLinesReference, restrictedOrders, restrictedOrdersReference } from "./query-calculation-fixture.mjs";
 
@@ -726,67 +726,15 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     const position = (row, column) => `${dataCell}[data-cell-row="${row}"][data-cell-column="${column}"]`;
     const exactMeasures = "SUM(sample_value), MIN(sample_value), COUNT(DISTINCT customer_id)";
     const metricIDs = ["sum." + encode("sample_value"), "min." + encode("sample_value"), "distinctCount." + encode("customer_id")];
-    sql(`CREATE TABLE ${fixture} (
-      id INT PRIMARY KEY, row_group INT, row_item CHAR(2), column_group INT, column_item CHAR(2),
-      sample_value DECIMAL(21, 2), customer_id INT, wide_row INT
-    )`);
+    sql(readFileSync(new URL("./grid-benchmark-fixture.sql", import.meta.url), "utf8"));
     try {
-      sql(`INSERT INTO ${fixture}
-        WITH RECURSIVE items (id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM items WHERE id < 48)
-        SELECT id, (id - 1) DIV 8 + 1, LPAD(id, 2, '0'), (id - 1) DIV 8 + 1, LPAD(id, 2, '0'),
-          IF(id = 1, 9007199254740993.01, IF(id = 48, NULL, id)), id MOD 4, (id - 1) MOD 11 + 1
-        FROM items;
-        GRANT SELECT ON ${fixture} TO 'rowframe_query'@'127.0.0.1'`);
       await navigate(app + "/");
       await keyboardOpen("rf32_navigation", fixture);
       for (const id of [rowGroup, field("row_item")]) await addRow(id);
       for (const id of [columnGroup, field("column_item")]) await addColumn(id);
       for (const id of metricIDs) await addMeasure(id);
 
-      async function measureGrid() {
-        await waitFor(() => !!document.querySelector(".pivot-results"));
-        await evaluate(() => {
-          window.rf32Paint = null;
-          let start;
-          let submitted;
-          document.querySelector(".report-builder").addEventListener("submit", () => { submitted = performance.now(); }, { once: true });
-          const isPivot = (response) => /\/api\/v1\/pivots\/[^/]+$/.test(new URL(response.url).pathname);
-          const originalJson = Response.prototype.json;
-          const originalText = Response.prototype.text;
-          Response.prototype.json = async function () {
-            const body = await originalJson.call(this);
-            if (isPivot(this) && body.status === "completed") start = performance.now();
-            return body;
-          };
-          Response.prototype.text = async function () {
-            const body = await originalText.call(this);
-            if (isPivot(this) && body.includes('"completed"')) start = performance.now();
-            return body;
-          };
-          const observer = new MutationObserver(() => {
-            const grid = document.querySelector(".pivot-results [data-pivot-renderer]");
-            if (start === undefined || !grid?.querySelector("[data-cell-row]")) return;
-            observer.disconnect();
-            Response.prototype.json = originalJson;
-            Response.prototype.text = originalText;
-            requestAnimationFrame(() => {
-              const role = grid.querySelector('[role="grid"]');
-              role.getBoundingClientRect();
-              window.rf32Paint = {
-                mode: grid.dataset.pivotRenderer, ms: Math.round((performance.now() - start) * 10) / 10,
-                queryMs: submitted === undefined ? null : Math.round((start - submitted) * 10) / 10,
-                mounted: grid.querySelectorAll("[data-cell-row]").length,
-                elements: grid.querySelectorAll("*").length,
-                logicalRows: Number(role.getAttribute("aria-rowcount")) - 3,
-                logicalColumns: Number(role.getAttribute("aria-colcount")) - 1,
-              };
-            });
-          });
-          observer.observe(document.querySelector(".pivot-results"), { childList: true, subtree: true });
-        });
-        await run();
-        return waitFor(() => window.rf32Paint);
-      }
+      const measureGrid = () => measureLayout(evaluate, waitFor, run);
 
       async function cellFocus(row, column) {
         const selector = position(row, column);

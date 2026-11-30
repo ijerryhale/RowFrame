@@ -20,12 +20,14 @@ import { setTimeout as pause } from "node:timers/promises";
 import { configureWorkspaceDatabases } from "../Database/check-configured-workspaces.mjs";
 import { until, withDesktop } from "../Database/fixture-desktop.mjs";
 import { checkPilotSQL, pilotOperators, pilotRestriction } from "../Database/check-pilot-sql.mjs";
+import { qualifyBrowsers } from "../Database/check-staging-browsers.mjs";
 import { savedDefinition } from "../Database/report-fixture.mjs";
 import { FixtureBrowser, signIn } from "./fixture-browser.mjs";
 import { startProvider } from "./provider.mjs";
 
 const [, , work, mode] = process.argv;
 const pilot = mode === "--pilot-sql";
+const qualification = mode === "--qualify";
 const { ROWFRAME_MYSQL_TEST_ADMIN_CNF: adminConfig, ROWFRAME_TLS_CERT: certificate } = process.env;
 assert.ok(work && adminConfig && certificate, "Run the disposable staging rehearsal through Database/check-release.sh.");
 const workspace = "sales-staging";
@@ -39,7 +41,8 @@ const roster = [
   [workspace, "sales-peer", "Staging peer", "broadAnalyst"],
   [review, "sales-peer", "Staging peer", "broadAnalyst"],
 ].map(([workspace, subject, displayName, role]) => ({ workspace, issuer, subject, displayName, role }));
-if (pilot) roster.push(...pilotOperators.map((member) => ({ ...member, workspace, issuer })));
+const operators = pilot ? pilotOperators : qualification ? pilotOperators.filter(({ role }) => role === "administrator") : [];
+roster.push(...operators.map((member) => ({ ...member, workspace, issuer })));
 const workspaces = [{ id: workspace, label: "Sales staging", environment: "test",
   ...(pilot ? { restrictedSources: [pilotRestriction] } : {}) },
   { id: review, label: "Sales review", environment: "test" }];
@@ -76,7 +79,8 @@ write(config, JSON.stringify({ appOrigin: app, clientSecretFile, membershipsFile
   provider: { issuer, clientID: clientId, authorizationEndpoint: issuer + "/auth",
     tokenEndpoint: issuer + "/token", jwksURI: issuer + "/jwks" },
 }));
-const env = { ...process.env, ...configureWorkspaceDatabases(state, workspaces.map(({ id }) => id)),
+const schemas = qualification ? ["rowframe_catalog", "rowframe_grouping"] : undefined;
+const env = { ...process.env, ...configureWorkspaceDatabases(state, workspaces.map(({ id }) => id), schemas),
   ROWFRAME_OIDC_CONFIG_FILE: config };
 delete env.ROWFRAME_FIXTURE_ROW_POLICY_FILE;
 const release = (name) => join(work, "releases", name);
@@ -315,6 +319,9 @@ try {
   if (pilot) {
     await startRelease("initial");
     await checkPilotSQL({ browser, workspace });
+  } else if (qualification) {
+    await startRelease("initial");
+    await qualifyBrowsers({ browser, app, workspace, certificate });
   } else {
     await checkDeployment();
   }

@@ -15,8 +15,9 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --staging && "$1" != --pilot-sql ) ]]; then
-    printf 'Usage: bash Database/check-release.sh [--staging|--pilot-sql]\n' >&2
+mode=${1:-}
+if [[ $# -gt 1 || ( -n "$mode" && "$mode" != --staging && "$mode" != --pilot-sql && "$mode" != --qualify ) ]]; then
+    printf 'Usage: bash Database/check-release.sh [--staging|--pilot-sql|--qualify]\n' >&2
     exit 2
 fi
 export ROWFRAME_TEST_MYSQL_VERSION=26.10.0.1
@@ -27,16 +28,22 @@ if [[ ! -x "$ROWFRAME_MYSQL_VERIFIER" ]]; then
     exit 1
 fi
 
-tls_dir=$(mktemp -d "${TMPDIR:-/tmp}/rowframe-release-tls.XXXXXX")
-trap 'rm -rf "$tls_dir"' EXIT
-bash Database/make-local-tls.sh "$tls_dir" > "$tls_dir/setup.log" 2>&1 || { cat "$tls_dir/setup.log" >&2; exit 1; }
-export ROWFRAME_TLS_CERT="$tls_dir/server-cert.pem"
-export ROWFRAME_TLS_KEY="$tls_dir/server-key.pem"
-export ROWFRAME_OIDC_TRUST_FILE="$tls_dir/ca.pem"
+if [[ "$mode" == --qualify ]]; then
+    : "${ROWFRAME_OIDC_TRUST_FILE:?Use the PEM CA already trusted by Safari for the loopback certificate.}"
+    export ROWFRAME_TLS_CERT="${ROWFRAME_TLS_CERT:-$PWD/.tls/localhost.pem}"
+    export ROWFRAME_TLS_KEY="${ROWFRAME_TLS_KEY:-$PWD/.tls/localhost-key.pem}"
+else
+    tls_dir=$(mktemp -d "${TMPDIR:-/tmp}/rowframe-release-tls.XXXXXX")
+    trap 'rm -rf "$tls_dir"' EXIT
+    bash Database/make-local-tls.sh "$tls_dir" > "$tls_dir/setup.log" 2>&1 || { cat "$tls_dir/setup.log" >&2; exit 1; }
+    export ROWFRAME_TLS_CERT="$tls_dir/server-cert.pem"
+    export ROWFRAME_TLS_KEY="$tls_dir/server-key.pem"
+    export ROWFRAME_OIDC_TRUST_FILE="$tls_dir/ca.pem"
+fi
 export NODE_EXTRA_CA_CERTS="$ROWFRAME_OIDC_TRUST_FILE"
 
-if [[ $# -eq 1 ]]; then
-    bash Database/check-workspace-workflow.sh "$1"
+if [[ -n "$mode" ]]; then
+    bash Database/check-workspace-workflow.sh "$mode"
 else
     bash Database/check-workspace-workflow.sh
     bash Database/check-workspace-workflow.sh --report-migrations

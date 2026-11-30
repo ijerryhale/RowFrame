@@ -31,6 +31,9 @@ rolls back to the initial release directory, and restores a MySQL backup. Both
 release directories use the build under test. The database remains available
 across service restarts.
 
+For the Safari and Edge workflow and performance budgets, run the browser
+qualification after building the release. [Browser qualification](rf53-browser-qualification.md)
+
 ## Prepare the instance
 
 Package the binary, Swift resource bundles, and compiled web assets together.

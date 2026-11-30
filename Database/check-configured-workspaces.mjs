@@ -35,7 +35,7 @@ const pivot = {
   measures: ["sum." + encode("quantity_ordered"), "row-count"], filters: [], inputs: [],
 };
 
-export function configureWorkspaceDatabases(work, ids) {
+export function configureWorkspaceDatabases(work, ids, allowedSchemas = ["rowframe_catalog"]) {
   const { ROWFRAME_MYSQL_TEST_ADMIN_CNF, ROWFRAME_MYSQL_QUERY_PASSWORD_FILE, ROWFRAME_MYSQL_CA, ROWFRAME_MYSQL_PORT } = process.env;
   const port = Number(ROWFRAME_MYSQL_PORT);
   assert.ok(ROWFRAME_MYSQL_TEST_ADMIN_CNF && ROWFRAME_MYSQL_QUERY_PASSWORD_FILE && ROWFRAME_MYSQL_CA &&
@@ -57,7 +57,7 @@ export function configureWorkspaceDatabases(work, ids) {
   for (const id of ids) {
     write(join(directory, id + ".json"), {
       name: "Disposable sales", host: "127.0.0.1", port, database: "rowframe_fixture", ...references,
-      allowedSchemas: ["rowframe_catalog"],
+      allowedSchemas,
       allowedViews: [{ schema: "rowframe_fixture", view: "approved_order_details" }],
     });
   }

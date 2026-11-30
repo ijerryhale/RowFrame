@@ -51,11 +51,20 @@ function webContentMemory() {
   }));
 }
 
-export async function withDesktop(browser, certificate, exercise) {
+function safariAutomationProcesses() {
+  const processes = execFileSync("/bin/ps", ["-ww", "-axo", "pid=,command="], { encoding: "utf8" });
+  return processes.split("\n").flatMap((line) => {
+    const match = /^\s*(\d+)\s+\/\S*\/Safari\.app\/Contents\/MacOS\/Safari(?=\s|$)(.*)$/.exec(line);
+    return match?.[2].split(/\s+/).includes("--automation") ? [Number(match[1])] : [];
+  });
+}
+
+export async function withDesktop(browser, certificate, exercise, { measureMemory = process.env.ROWFRAME_RF37_BENCHMARK === "1" } = {}) {
   assert.equal(process.platform, "darwin", "The automated desktop fixture uses macOS.");
   assert.ok(["safari", "edge"].includes(browser), "Choose safari or edge.");
   let child, socket, profile, evaluate, navigate, pressKey, typeText, clickAt, dragBetween, focusedAccessibility, rendererMemory, endSession;
   let launchError;
+  let previousSafari, ownedSafari;
   function launch(command, args) {
     child = spawn(command, args, { stdio: "ignore" });
     child.once("error", (error) => { launchError = error; });
@@ -73,7 +82,11 @@ export async function withDesktop(browser, certificate, exercise) {
 
   try {
     if (browser === "safari") {
-      const existingWebContent = process.env.ROWFRAME_RF37_BENCHMARK === "1" ? webContentMemory() : new Map();
+      previousSafari = safariAutomationProcesses();
+      if (measureMemory) {
+        assert.equal(previousSafari.length, 0, "Finish the existing Safari automation instance before measuring renderer memory.");
+      }
+      const existingWebContent = measureMemory ? webContentMemory() : new Map();
       rendererMemory = () => {
         const processes = [...webContentMemory()].filter(([pid]) => !existingWebContent.has(pid));
         assert.ok(processes.length, "Safari Web Content processes are unavailable for RSS measurement.");
@@ -92,8 +105,9 @@ export async function withDesktop(browser, certificate, exercise) {
       await ready(() => driver("/status"), "SafariDriver did not start.");
       const session = await driver("/session", "POST", { capabilities: { alwaysMatch: { browserName: "Safari" } } });
       const path = "/session/" + session.sessionId;
-      console.log("Safari", session.capabilities.browserVersion);
       endSession = () => driver(path, "DELETE");
+      ownedSafari = safariAutomationProcesses().filter((pid) => !previousSafari.includes(pid));
+      console.log("Safari", session.capabilities.browserVersion);
       navigate = (url) => driver(path + "/url", "POST", { url });
       evaluate = (fn, ...args) => driver(path + "/execute/sync", "POST", {
         script: "return (" + fn.toString() + ").apply(null, arguments)", args,
@@ -226,6 +240,12 @@ export async function withDesktop(browser, certificate, exercise) {
       const exited = once(child, "exit");
       child.kill();
       await Promise.race([exited, pause(1500)]);
+    }
+    if (ownedSafari?.length) {
+      for (const pid of safariAutomationProcesses().filter((pid) => ownedSafari.includes(pid))) {
+        try { process.kill(pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+      }
+      await until(() => !safariAutomationProcesses().some((pid) => ownedSafari.includes(pid)), "Safari automation did not exit.", 5_000);
     }
     if (profile) rmSync(profile, { recursive: true, force: true });
   }
