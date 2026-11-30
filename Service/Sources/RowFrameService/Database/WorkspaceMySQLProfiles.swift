@@ -56,20 +56,25 @@ struct WorkspaceMySQLProfiles: Sendable {
         resourcesFile = Environment.get("ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE")
     }
 
-    func activeProfile(for workspace: FixtureWorkspace) throws -> MySQLConnectionProfile {
+    func activeProfile(for workspace: WorkspaceID) throws -> MySQLConnectionProfile {
+        let profile: MySQLConnectionProfile
         do {
-            return try readMySQLSettings(MySQLConnectionProfile.self, from: profileURL(workspace))
+            profile = try readMySQLSettings(MySQLConnectionProfile.self, from: profileURL(workspace))
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
-            return fixtureProfile(for: workspace)
+            guard let fixture = workspace.fixture else { throw MySQLProfileError.profileStorageUnavailable }
+            return fixtureProfile(for: fixture)
         } catch {
             throw MySQLProfileError.profileStorageUnavailable
         }
+        try requireConfiguredSelection(profile, for: workspace)
+        return profile
     }
 
-    func setupSelections(for workspace: FixtureWorkspace, current: MySQLConnectionProfile) -> [MySQLProfileSelection] {
+    func setupSelections(for workspace: WorkspaceID, current: MySQLConnectionProfile) -> [MySQLProfileSelection] {
         let configured = (try? network.setupSelections(for: workspace)) ?? []
         var unique: Set<MySQLProfileSelection> = []
-        return ([fixtureProfile(for: workspace).selection, current.selection] + configured).filter {
+        let fixture = workspace.fixture.map { [fixtureProfile(for: $0).selection, current.selection] } ?? []
+        return (fixture + configured).filter {
             Self.isReference($0.tlsTrust) && Self.isReference($0.secretRef) && unique.insert($0).inserted
         }
     }
@@ -77,10 +82,10 @@ struct WorkspaceMySQLProfiles: Sendable {
     private func fixtureProfile(for workspace: FixtureWorkspace) -> MySQLConnectionProfile {
         MySQLConnectionProfile(name: "\(workspace.summary.label) MySQL", host: fixtureHost, port: fixturePort,
             database: "rowframe_fixture", tlsTrust: "fixture-ca", secretRef: "fixture-reporting", allowedSchemas: [],
-            allowedViews: workspace.publishedDatasets.map { $0.view(in: "rowframe_fixture") })
+            allowedViews: workspace.id.publishedDatasets.map { $0.view(in: "rowframe_fixture") })
     }
 
-    func source(for workspace: FixtureWorkspace, dataset: DatasetBinding) throws -> WorkspaceMySQLSource {
+    func source(for workspace: WorkspaceID, dataset: DatasetBinding) throws -> WorkspaceMySQLSource {
         try source(for: activeProfile(for: workspace), dataset: dataset)
     }
 
@@ -126,11 +131,12 @@ struct WorkspaceMySQLProfiles: Sendable {
                           password: password, tls: tls, address: connection.address)
     }
 
-    func test(_ profile: MySQLConnectionProfile, for workspace: FixtureWorkspace, on loop: any EventLoop) async throws -> MySQLConnectionReading {
-        try await test(probeConnection(for: profile), for: workspace, on: loop)
+    func test(_ profile: MySQLConnectionProfile, for workspace: WorkspaceID, on loop: any EventLoop) async throws -> MySQLConnectionReading {
+        try requireConfiguredSelection(profile, for: workspace)
+        return try await test(probeConnection(for: profile), for: workspace, on: loop)
     }
 
-    func test(_ connection: WorkspaceMySQLConnection, for workspace: FixtureWorkspace, on loop: any EventLoop) async throws -> MySQLConnectionReading {
+    func test(_ connection: WorkspaceMySQLConnection, for workspace: WorkspaceID, on loop: any EventLoop) async throws -> MySQLConnectionReading {
         let profile = connection.profile
         let definitions = try await fixtureDatasets(for: workspace, connection: connection, on: loop)
         guard let first = definitions.first else {
@@ -140,14 +146,15 @@ struct WorkspaceMySQLProfiles: Sendable {
         return try await database(for: source).test(definitions, schema: profile.database, on: loop)
     }
 
-    func save(_ profile: MySQLConnectionProfile, for workspace: FixtureWorkspace, on loop: any EventLoop) async throws -> MySQLConnectionReading {
+    func save(_ profile: MySQLConnectionProfile, for workspace: WorkspaceID, on loop: any EventLoop) async throws -> MySQLConnectionReading {
         let reading = try await test(profile, for: workspace, on: loop)
         try persist(profile, for: workspace)
         return reading
     }
 
-    func setupCandidate(_ profile: MySQLConnectionProfile, for workspace: FixtureWorkspace,
+    func setupCandidate(_ profile: MySQLConnectionProfile, for workspace: WorkspaceID,
                         current: MySQLConnectionProfile) throws -> WorkspaceMySQLConnection {
+        try requireConfiguredSelection(profile, for: workspace)
         let connection = try probeConnection(for: profile)
         guard setupSelections(for: workspace, current: current).contains(profile.selection) else {
             throw MySQLProfileError.selectionNotAllowed
@@ -156,7 +163,7 @@ struct WorkspaceMySQLProfiles: Sendable {
     }
 
     func fixtureDatasets(
-        for workspace: FixtureWorkspace, connection: WorkspaceMySQLConnection, on loop: any EventLoop
+        for workspace: WorkspaceID, connection: WorkspaceMySQLConnection, on loop: any EventLoop
     ) async throws -> [DatasetBinding] {
         let profile = connection.profile
         let definitions = workspace.publishedDatasets
@@ -182,7 +189,8 @@ struct WorkspaceMySQLProfiles: Sendable {
         return try connection(for: profile)
     }
 
-    func persist(_ profile: MySQLConnectionProfile, for workspace: FixtureWorkspace) throws {
+    func persist(_ profile: MySQLConnectionProfile, for workspace: WorkspaceID) throws {
+        try requireConfiguredSelection(profile, for: workspace)
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -197,8 +205,16 @@ struct WorkspaceMySQLProfiles: Sendable {
         }
     }
 
-    private func profileURL(_ workspace: FixtureWorkspace) -> URL {
+    private func profileURL(_ workspace: WorkspaceID) -> URL {
         directory.appendingPathComponent(workspace.rawValue + ".json", isDirectory: false)
+    }
+
+    private func requireConfiguredSelection(_ profile: MySQLConnectionProfile, for workspace: WorkspaceID) throws {
+        guard workspace.fixture == nil else { return }
+        guard profile.secretRef != "fixture-reporting", profile.tlsTrust != "fixture-ca",
+              try network.setupSelections(for: workspace).contains(profile.selection) else {
+            throw MySQLProfileError.selectionNotAllowed
+        }
     }
 
     private static func validate(_ profile: MySQLConnectionProfile) throws {

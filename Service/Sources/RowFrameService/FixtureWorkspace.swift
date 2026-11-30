@@ -12,6 +12,18 @@
 
 import Vapor
 
+struct WorkspaceID: RawRepresentable, Hashable, Sendable {
+    let rawValue: String
+
+    init?(rawValue: String) {
+        guard (1...64).contains(rawValue.utf8.count), rawValue.utf8.first != 45,
+              rawValue.utf8.allSatisfy({ (48...57).contains($0) || (97...122).contains($0) || $0 == 45 }) else { return nil }
+        self.rawValue = rawValue
+    }
+
+    var fixture: FixtureWorkspace? { FixtureWorkspace(rawValue: rawValue) }
+}
+
 enum FixtureAccount: String, Sendable {
     case developmentAdmin = "fixture-admin"
     case testAdmin = "fixture-test-admin"
@@ -34,15 +46,15 @@ enum FixtureAccount: String, Sendable {
     }
 }
 
-enum FixtureRole: String, Codable, Sendable {
+enum WorkspaceRole: String, Codable, Sendable {
     case administrator, broadAnalyst, restrictedAnalyst, viewer
 }
 
 struct WorkspaceAccess: Authenticatable, Sendable {
-    let workspace: FixtureWorkspace
+    let workspace: WorkspaceID
     let identity: OIDCIdentity
     let displayName: String
-    let role: FixtureRole
+    let role: WorkspaceRole
     let summary: WorkspaceSummary
 
     var canManageConnection: Bool { role == .administrator }
@@ -51,6 +63,8 @@ struct WorkspaceAccess: Authenticatable, Sendable {
 enum FixtureWorkspace: String, CaseIterable, Sendable {
     case development = "fixture"
     case test = "fixture-test"
+
+    var id: WorkspaceID { WorkspaceID(rawValue: rawValue)! }
 
     var summary: WorkspaceSummary {
         switch self {
@@ -73,7 +87,7 @@ enum FixtureWorkspace: String, CaseIterable, Sendable {
 
     func access(for identity: OIDCIdentity) -> WorkspaceAccess? {
         guard identity.issuer == provider.issuer, let account = FixtureAccount(rawValue: identity.subject) else { return nil }
-        let role: FixtureRole
+        let role: WorkspaceRole
         switch (self, account) {
         case (.development, .developmentAdmin), (.test, .testAdmin): role = .administrator
         case (_, .analyst), (.development, .peer): role = .broadAnalyst
@@ -81,7 +95,7 @@ enum FixtureWorkspace: String, CaseIterable, Sendable {
         case (.development, .viewer): role = .viewer
         default: return nil
         }
-        return WorkspaceAccess(workspace: self, identity: identity, displayName: account.displayName, role: role, summary: summary)
+        return WorkspaceAccess(workspace: id, identity: identity, displayName: account.displayName, role: role, summary: summary)
     }
 }
 

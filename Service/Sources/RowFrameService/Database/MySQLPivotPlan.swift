@@ -129,8 +129,7 @@ enum MySQLPivotSQL {
         switch dataset.permissions.rows {
         case .all: return Predicates()
         case .customers(let ids):
-            guard case .customers(let field) = dataset.published.rowPolicy,
-                  case .unsignedMember(let idColumn, _) = dataset.published.fields[field] else {
+            guard let idColumn = dataset.published.customerColumn else {
                 throw MySQLReadFailure.invalidPlan
             }
             guard !ids.isEmpty else { return Predicates(conditions: ["FALSE"]) }
@@ -161,7 +160,13 @@ enum MySQLPivotSQL {
     static func addFilters(_ filters: [PivotFilter], dataset: AuthorizedDataset, to predicates: inout Predicates) throws {
         for filter in filters {
             guard let binding = dataset.published.fields[filter.fieldID] else { throw MySQLReadFailure.invalidPlan }
-            if filter.predicate.operands.compactMap(unsignedMember).contains(where: {
+            let customerIDs = filter.predicate.operands.compactMap { value -> UInt64? in
+                if case .integer(let id) = value, filter.predicate.operation == .equals || filter.predicate.operation == .oneOf {
+                    return UInt64(id)
+                }
+                return unsignedMember(value)
+            }
+            if customerIDs.contains(where: {
                 excludesMember($0, field: filter.fieldID, dataset: dataset)
             }) { throw MySQLReadFailure.deniedFilter(filter.fieldID) }
             try append(filter.predicate, binding: binding, failure: .invalidFilter(filter.fieldID), to: &predicates)

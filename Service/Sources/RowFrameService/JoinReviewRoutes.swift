@@ -44,7 +44,7 @@ actor JoinReviewStore {
         self.directory = directory
     }
 
-    func read(for workspace: FixtureWorkspace, base: DiscoveredDatasetID) throws -> [JoinApproval] {
+    func read(for workspace: WorkspaceID, base: DiscoveredDatasetID) throws -> [JoinApproval] {
         do {
             return try readMySQLSettings([JoinApproval].self, from: file(for: workspace, base: base))
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
@@ -54,7 +54,7 @@ actor JoinReviewStore {
         }
     }
 
-    func invalidate(_ revisions: Set<String>, for workspace: FixtureWorkspace, base: DiscoveredDatasetID,
+    func invalidate(_ revisions: Set<String>, for workspace: WorkspaceID, base: DiscoveredDatasetID,
                     authorize: @Sendable () throws -> Void) throws -> [JoinApproval] {
         try authorize()
         let current = try read(for: workspace, base: base)
@@ -68,7 +68,7 @@ actor JoinReviewStore {
         return updated
     }
 
-    func approve(_ approval: JoinApproval, replacing expectedRevision: String?, for workspace: FixtureWorkspace,
+    func approve(_ approval: JoinApproval, replacing expectedRevision: String?, for workspace: WorkspaceID,
                  base: DiscoveredDatasetID, authorize: @Sendable () throws -> Void) throws -> JoinApproval {
         try authorize()
         var approvals = try read(for: workspace, base: base)
@@ -85,7 +85,7 @@ actor JoinReviewStore {
         return approval
     }
 
-    private func write(_ approvals: [JoinApproval], for workspace: FixtureWorkspace, base: DiscoveredDatasetID) throws {
+    private func write(_ approvals: [JoinApproval], for workspace: WorkspaceID, base: DiscoveredDatasetID) throws {
         let path = file(for: workspace, base: base)
         let data = try JSONEncoder().encode(approvals)
         guard data.count <= 16_384 else {
@@ -100,7 +100,7 @@ actor JoinReviewStore {
         }
     }
 
-    private func file(for workspace: FixtureWorkspace, base: DiscoveredDatasetID) -> URL {
+    private func file(for workspace: WorkspaceID, base: DiscoveredDatasetID) -> URL {
         let key = SHA256.hash(data: Data(base.value.utf8)).map { String(format: "%02x", Int($0)) }.joined()
         return directory.appendingPathComponent(workspace.rawValue, isDirectory: true).appendingPathComponent(key + ".json")
     }

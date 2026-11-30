@@ -20,13 +20,14 @@ struct BrowserAuthentication: Sendable {
         let provider: BrowserOIDC.Provider
         let clientSecretFile: String
         let trustFile: String?
-        let rehearsalSubject: String
+        let workspaces: [WorkspaceMemberships.Workspace]
+        let membershipsFile: String
     }
 
     let origin: String
-    let providers: [FixtureWorkspace: BrowserOIDC]
+    let providers: [WorkspaceID: BrowserOIDC]
     let workspaces: [WorkspaceSummary]
-    private let rehearsalSubject: String?
+    let memberships: WorkspaceMemberships?
 
     static func configure(_ app: Application, certificatePath: String) throws -> Self {
         if let path = Environment.get("ROWFRAME_OIDC_CONFIG_FILE") {
@@ -38,19 +39,17 @@ struct BrowserAuthentication: Sendable {
         return try development(app, certificatePath: certificatePath)
     }
 
-    func access(for identity: OIDCIdentity, in workspace: FixtureWorkspace) -> WorkspaceAccess? {
+    func access(for identity: OIDCIdentity, in workspace: WorkspaceID) -> WorkspaceAccess? {
         guard let oidc = providers[workspace], identity.issuer.utf8.elementsEqual(oidc.provider.issuer.utf8) else {
             return nil
         }
-        if let rehearsalSubject {
-            guard identity.subject.utf8.elementsEqual(rehearsalSubject.utf8), let summary = workspaces.first else {
-                return nil
-            }
-            // RF46 verifies sign-in with one explicitly admitted identity. It grants no data access.
-            return WorkspaceAccess(workspace: workspace, identity: identity, displayName: "Rehearsal viewer",
-                                   role: .viewer, summary: summary)
+        if let memberships {
+            guard let member = try? memberships.membership(for: identity, in: workspace),
+                  let summary = memberships.workspaces[workspace]?.summary else { return nil }
+            return WorkspaceAccess(workspace: workspace, identity: identity, displayName: member.displayName,
+                                   role: member.role, summary: summary)
         }
-        return workspace.access(for: identity)
+        return workspace.fixture?.access(for: identity)
     }
 
     private static func configured(_ app: Application, path: String) throws -> Self {
@@ -61,16 +60,17 @@ struct BrowserAuthentication: Sendable {
               [settings.provider.issuer, settings.provider.authorizationEndpoint, settings.provider.tokenEndpoint,
                settings.provider.jwksURI].allSatisfy({ httpsURL($0) != nil }),
               !FixtureWorkspace.allCases.contains(where: { $0.provider.issuer == settings.provider.issuer }),
-              validText(settings.provider.clientID, limit: 255), validText(settings.rehearsalSubject, limit: 255) else {
+              settings.provider.issuer.utf8.count <= 255, validText(settings.provider.clientID, limit: 255) else {
             throw invalid
         }
         let secret = try readSecret(settings.clientSecretFile)
+        let memberships = try WorkspaceMemberships(workspaces: settings.workspaces, file: settings.membershipsFile,
+                                                  issuer: settings.provider.issuer)
         try configureHTTPClient(app, trustPath: settings.trustFile)
         let oidc = BrowserOIDC(provider: settings.provider, redirectURI: settings.appOrigin + "/auth/callback", clientSecret: secret)
-        let workspace = FixtureWorkspace.test
-        let summary = WorkspaceSummary(id: workspace.rawValue, label: "OIDC rehearsal workspace", environment: .test)
-        return Self(origin: settings.appOrigin, providers: [workspace: oidc], workspaces: [summary],
-                    rehearsalSubject: settings.rehearsalSubject)
+        let providers = memberships.workspaces.mapValues { _ in oidc }
+        return Self(origin: settings.appOrigin, providers: providers, workspaces: settings.workspaces.map(\.summary),
+                    memberships: memberships)
     }
 
     private static func development(_ app: Application, certificatePath: String) throws -> Self {
@@ -79,7 +79,7 @@ struct BrowserAuthentication: Sendable {
         let configuredPath = Environment.get("ROWFRAME_OIDC_SECRET_FILE")
         let secretPath = configuredPath ?? ".tls/oidc-client-secret"
         if configuredPath == nil && !FileManager.default.fileExists(atPath: secretPath) {
-            return Self(origin: origin, providers: [:], workspaces: workspaces.map(\.summary), rehearsalSubject: nil)
+            return Self(origin: origin, providers: [:], workspaces: workspaces.map(\.summary), memberships: nil)
         }
         let secret = try readSecret(secretPath)
         guard secret.utf8.count == 64, secret.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
@@ -87,9 +87,9 @@ struct BrowserAuthentication: Sendable {
         }
         try configureHTTPClient(app, trustPath: Environment.get("ROWFRAME_OIDC_TRUST_FILE") ?? certificatePath)
         let providers = Dictionary(uniqueKeysWithValues: workspaces.map { workspace in
-            (workspace, BrowserOIDC(provider: workspace.provider, redirectURI: origin + "/auth/callback", clientSecret: secret))
+            (workspace.id, BrowserOIDC(provider: workspace.provider, redirectURI: origin + "/auth/callback", clientSecret: secret))
         })
-        return Self(origin: origin, providers: providers, workspaces: workspaces.map(\.summary), rehearsalSubject: nil)
+        return Self(origin: origin, providers: providers, workspaces: workspaces.map(\.summary), memberships: nil)
     }
 
     private static func httpsURL(_ value: String) -> URLComponents? {

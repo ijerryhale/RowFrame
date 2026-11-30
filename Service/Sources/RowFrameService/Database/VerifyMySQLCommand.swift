@@ -22,7 +22,8 @@ struct VerifyMySQLCommand: AsyncCommand {
 
     func run(using context: CommandContext, signature: Signature) async throws {
         let application = context.application
-        guard let workspace = FixtureWorkspace(rawValue: signature.workspace ?? FixtureWorkspace.development.rawValue) else {
+        guard let workspace = WorkspaceID(rawValue: signature.workspace ?? FixtureWorkspace.development.rawValue),
+              workspace.fixture != nil else {
             throw StartupError("Choose a known fixture workspace.")
         }
         let profiles = WorkspaceMySQLProfiles()
@@ -34,7 +35,7 @@ struct VerifyMySQLCommand: AsyncCommand {
 
 struct ConfigureMySQLProfileCommand: AsyncCommand {
     struct Signature: CommandSignature {
-        @Argument(name: "workspace", help: "Fixture workspace ID.")
+        @Argument(name: "workspace", help: "Workspace ID.")
         var workspace: String
 
         @Argument(name: "profile", help: "Path to the proposed profile JSON file.")
@@ -53,8 +54,8 @@ struct ConfigureMySQLProfileCommand: AsyncCommand {
     let help = "Test a workspace MySQL profile and optionally save it."
 
     func run(using context: CommandContext, signature: Signature) async throws {
-        guard let workspace = FixtureWorkspace(rawValue: signature.workspace) else {
-            throw StartupError("Choose a known fixture workspace.")
+        guard let workspace = WorkspaceID(rawValue: signature.workspace) else {
+            throw StartupError("Choose a valid workspace ID.")
         }
         let url = URL(fileURLWithPath: signature.file)
         guard let profile = try? readMySQLSettings(MySQLConnectionProfile.self, from: url) else {

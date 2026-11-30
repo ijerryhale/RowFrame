@@ -16,7 +16,7 @@ struct BrowserAuthRoutes: Sendable {
     private enum SignInFailure: String {
         case workspaceRequired, unavailable, cancelled, denied, failed
 
-        func returnLocation(workspace: FixtureWorkspace?) -> String {
+        func returnLocation(workspace: WorkspaceID?) -> String {
             let location = "/?signIn=\(rawValue)"
             return workspace.map { location + "&workspace=\($0.rawValue)" } ?? location
         }
@@ -28,7 +28,7 @@ struct BrowserAuthRoutes: Sendable {
     private let connectionSetup: MySQLConnectionSetup
     private let sessionLifetime: Int
 
-    init(authentication: BrowserAuthentication, sessionLifetime: Int, rowPolicy: FixtureRowPolicy) {
+    init(authentication: BrowserAuthentication, sessionLifetime: Int, rowPolicy: WorkspaceRowPolicy) {
         let profiles = WorkspaceMySQLProfiles()
         let pivots = PivotRoutes(datasets: .init(rowPolicy: rowPolicy, profiles: profiles))
         self.authentication = authentication
@@ -64,7 +64,8 @@ struct BrowserAuthRoutes: Sendable {
     }
 
     private func signIn(_ request: Request) async -> Response {
-        guard let id = request.query[String.self, at: "workspace"], let workspace = FixtureWorkspace(rawValue: id) else {
+        guard let id = request.query[String.self, at: "workspace"], let workspace = WorkspaceID(rawValue: id),
+              authentication.workspaces.contains(where: { $0.id == id }) else {
             return redirect(request, to: SignInFailure.workspaceRequired.returnLocation(workspace: nil))
         }
         guard let oidc = authentication.providers[workspace] else {

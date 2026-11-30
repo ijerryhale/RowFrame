@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS rowframe_reports.saved_reports (
     id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
     workspace_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     owner_issuer VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-    owner_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    owner_id VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     dataset_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     name VARCHAR(120) NOT NULL,
     definition JSON NOT NULL,
@@ -84,7 +84,7 @@ INSERT INTO sales_customers (customer_number, customer_name, country) VALUES
     (145, 'Juniper Market', 'USA')
 ON DUPLICATE KEY UPDATE customer_number = sales_customers.customer_number;
 
--- Six recurring wholesale accounts in each market. Keep this ID range in sync with FixtureRowPolicy.
+-- Six recurring wholesale accounts in each market. Keep this ID range in sync with WorkspaceRowPolicy.
 INSERT INTO sales_customers (customer_number, customer_name, country)
 WITH markets AS (
     SELECT 0 AS market_id, 'Denver' AS city, 'USA' AS country

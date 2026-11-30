@@ -83,12 +83,20 @@ struct DatasetBinding: Sendable {
     let fields: [FieldID: MySQLFieldBinding]
     let inputs: [InputID: Input]
     let rowPolicy: RowPolicy
-    let fieldGrants: [FixtureRole: Set<FieldID>]
+    let fieldGrants: [WorkspaceRole: Set<FieldID>]
     var schema: String? = nil
     var suggestedMeasures: Set<MeasureID> = []
     var joinPaths: [AttachedJoin] = []
 
     var id: String { definition.id.rawValue }
+
+    var customerColumn: String? {
+        guard case .customers(let field) = rowPolicy, let binding = fields[field] else { return nil }
+        switch binding {
+        case .unsignedMember(let column, _), .integer(let column, true): return column
+        default: return nil
+        }
+    }
 
     struct MeasureScope {
         let sourceGrain: String
@@ -123,7 +131,7 @@ struct DatasetBinding: Sendable {
         .init(schema: self.schema ?? schema, view: viewName)
     }
 
-    func catalog(for role: FixtureRole) -> DatasetDefinition? {
+    func catalog(for role: WorkspaceRole) -> DatasetDefinition? {
         guard let granted = fieldGrants[role] else { return nil }
         let grantedInputs = definition.inputs.filter { input in
             inputs[input.id].map { granted.contains($0.field) } ?? false
@@ -232,7 +240,7 @@ struct DatasetBinding: Sendable {
             customerName: .text(column: "customer_name"),
             orderDate: .date(column: "order_date"),
         ],
-        inputs: [customerInput: .member(customer, approvedIDs: FixtureRowPolicy.fixtureCustomers)],
+        inputs: [customerInput: .member(customer, approvedIDs: WorkspaceRowPolicy.fixtureCustomers)],
         rowPolicy: .customers(customer),
         fieldGrants: [.administrator: [customer, status, orderNumber, customerName, orderDate],
                       .broadAnalyst: [customer, status, orderNumber, customerName, orderDate],
@@ -263,11 +271,9 @@ struct DatasetBinding: Sendable {
     }
 }
 
-extension FixtureWorkspace {
+extension WorkspaceID {
     var publishedDatasets: [DatasetBinding] {
-        switch self {
-        case .development, .test: [.orderDetails, .orders]
-        }
+        fixture == nil ? [] : [.orderDetails, .orders]
     }
 }
 
@@ -280,12 +286,12 @@ struct AuthorizedDataset: Sendable {
 }
 
 struct WorkspaceDatasets: Sendable {
-    let rowPolicy: FixtureRowPolicy
+    let rowPolicy: WorkspaceRowPolicy
     let profiles: WorkspaceMySQLProfiles
     let curated: CuratedDatasetStore
     let joins: JoinReviewStore
 
-    init(rowPolicy: FixtureRowPolicy, profiles: WorkspaceMySQLProfiles) {
+    init(rowPolicy: WorkspaceRowPolicy, profiles: WorkspaceMySQLProfiles) {
         self.rowPolicy = rowPolicy
         self.profiles = profiles
         curated = CuratedDatasetStore(directory: profiles.curatedDirectory)
@@ -293,11 +299,11 @@ struct WorkspaceDatasets: Sendable {
     }
 
     func hasDatasetGrant(_ access: WorkspaceAccess) -> Bool {
-        access.workspace.publishedDatasets.contains { $0.fieldGrants[access.role] != nil }
+        access.role != .viewer
     }
 
     func publishedList(for access: WorkspaceAccess, on loop: any EventLoop) async throws -> [AuthorizedDataset] {
-        guard hasDatasetGrant(access) else { return [] }
+        guard hasDatasetGrant(access), !access.workspace.publishedDatasets.isEmpty else { return [] }
         let profile = try activeProfile(for: access)
         let definitions = try await fixtureDatasets(for: access, profile: profile, on: loop)
         return try definitions.compactMap { published in
@@ -309,7 +315,11 @@ struct WorkspaceDatasets: Sendable {
 
     func list(for access: WorkspaceAccess, cursor: String?, on loop: any EventLoop) async throws -> DatasetList {
         var summaries = cursor == nil ? try await publishedList(for: access, on: loop).map(DatasetSummary.init) : []
-        guard hasDatasetGrant(access), try rowPolicy.scope(for: access).rows == .all else {
+        guard hasDatasetGrant(access) else { return DatasetList(datasets: [], nextCursor: nil) }
+        if try rowPolicy.scope(for: access).rows != .all {
+            if cursor == nil {
+                summaries += try await restrictedList(for: access, on: loop)
+            }
             return DatasetList(datasets: summaries, nextCursor: nil)
         }
         let profile = try activeProfile(for: access)
@@ -342,6 +352,8 @@ struct WorkspaceDatasets: Sendable {
         if let id, let dynamic = DiscoveredDatasetID(id) {
             let binding: DatasetBinding
             let connection: WorkspaceMySQLConnection
+            let scoped = access.role == .restrictedAnalyst
+                ? restrictedSources(for: access).first { $0.source == dynamic.name } : nil
             if dynamic.kind == .curated {
                 guard let record = try await curated.read(for: access.workspace, id: dynamic) else { throw Self.sourceUnavailable }
                 let (metadata, active) = try await discoveredSource(dynamic, for: access,
@@ -355,12 +367,12 @@ struct WorkspaceDatasets: Sendable {
                     throw DiscoveredDatasetFactory.changed
                 }
             } else {
-                let (metadata, active) = try await discoveredSource(dynamic, for: access, on: loop)
+                let (metadata, active) = try await discoveredSource(dynamic, for: access, scoped: scoped, on: loop)
                 connection = active
-                binding = try DiscoveredDatasetFactory.binding(for: metadata, id: dynamic)
+                binding = try DiscoveredDatasetFactory.binding(for: metadata, id: dynamic, scoped: scoped)
             }
             try await requireBucketTimeZone(for: binding, connection: connection, on: loop)
-            try requireCurrent(connection, access: access)
+            try requireCurrentConnection(connection, access: access)
             guard let catalog = binding.catalog(for: access.role) else { throw Self.sourceUnavailable }
             let source = WorkspaceMySQLSource(connection: connection, view: binding.view(in: connection.profile.database))
             let permissions = try rowPolicy.permissions(for: access, dataset: binding, sourceRevision: source.revision)
@@ -388,9 +400,11 @@ struct WorkspaceDatasets: Sendable {
     }
 
     func discoveredSource(
-        _ id: DiscoveredDatasetID, for access: WorkspaceAccess, includeKeys: Bool = false, on loop: any EventLoop
+        _ id: DiscoveredDatasetID, for access: WorkspaceAccess, includeKeys: Bool = false,
+        scoped: WorkspaceMemberships.RestrictedSource? = nil, on loop: any EventLoop
     ) async throws -> (MySQLCatalogDiscovery.Source, WorkspaceMySQLConnection) {
-        guard hasDatasetGrant(access), try rowPolicy.scope(for: access).rows == .all else {
+        let restrictedBinding = access.role == .restrictedAnalyst && id.kind == .discovered && scoped?.source == id.name
+        guard hasDatasetGrant(access), try rowPolicy.scope(for: access).rows == .all || restrictedBinding else {
             throw Self.sourceUnavailable
         }
         let profile = try activeProfile(for: access)
@@ -403,8 +417,29 @@ struct WorkspaceDatasets: Sendable {
               source.kind != .view || !access.workspace.publishedDatasets.contains(where: { $0.view(in: profile.database) == sourceName }) else {
             throw Self.sourceUnavailable
         }
-        try requireCurrent(connection, access: access)
+        try requireCurrentConnection(connection, access: access)
+        guard try rowPolicy.scope(for: access).rows == .all || restrictedBinding else { throw Self.sourceUnavailable }
         return (source, connection)
+    }
+
+    private func restrictedSources(for access: WorkspaceAccess) -> [WorkspaceMemberships.RestrictedSource] {
+        rowPolicy.memberships?.workspaces[access.workspace]?.restrictedSources ?? []
+    }
+
+    private func restrictedList(for access: WorkspaceAccess, on loop: any EventLoop) async throws -> [DatasetSummary] {
+        var summaries: [DatasetSummary] = []
+        for scoped in restrictedSources(for: access) {
+            let id = DiscoveredDatasetID(kind: .discovered, name: scoped.source)
+            do {
+                let (metadata, _) = try await discoveredSource(id, for: access, scoped: scoped, on: loop)
+                let binding = try DiscoveredDatasetFactory.binding(for: metadata, id: id, scoped: scoped)
+                let candidate = MySQLCatalogDiscovery.Candidate(name: scoped.source, kind: metadata.kind, description: nil)
+                summaries.append(.init(id: id, label: binding.definition.label, grain: binding.definition.grain, candidate: candidate))
+            } catch let problem as APIProblem where problem.status == .notFound {
+                continue
+            }
+        }
+        return summaries
     }
 
     private func fixtureDatasets(
@@ -426,6 +461,10 @@ struct WorkspaceDatasets: Sendable {
 
     func requireCurrent(_ connection: WorkspaceMySQLConnection, access: WorkspaceAccess) throws {
         guard try rowPolicy.scope(for: access).rows == .all else { throw Self.sourceUnavailable }
+        try requireCurrentConnection(connection, access: access)
+    }
+
+    private func requireCurrentConnection(_ connection: WorkspaceMySQLConnection, access: WorkspaceAccess) throws {
         let current = try databaseConnection(activeProfile(for: access))
         guard current.revision == connection.revision else {
             throw APIProblem(.conflict, code: "profile_changed", message: "The workspace connection changed. Reload and try again.")

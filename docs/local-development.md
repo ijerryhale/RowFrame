@@ -111,7 +111,21 @@ settings. `launch-local.sh` continues to run the development workflow.
     "jwksURI": "https://identity.example/rowframe/jwks"
   },
   "clientSecretFile": "/path/to/rowframe-oidc-client-secret",
-  "rehearsalSubject": "verified-provider-subject"
+  "membershipsFile": "/path/to/rowframe-memberships.json",
+  "workspaces": [
+    {
+      "id": "sales-pilot",
+      "label": "Sales pilot",
+      "environment": "test",
+      "restrictedSources": [
+        {
+          "source": { "schema": "sales", "name": "order_details" },
+          "customerColumn": "customer_number",
+          "restrictedColumns": ["customer_number", "product_line", "quantity_ordered"]
+        }
+      ]
+    }
+  ]
 }
 ```
 
@@ -132,17 +146,63 @@ session's CSRF token. [OpenID Connect Core](https://openid.net/specs/openid-conn
 · [OpenID Connect Discovery](https://openid.net/specs/openid-connect-discovery-1_0.html)
 · [Authorization response issuer](https://www.rfc-editor.org/rfc/rfc9207.html)
 
-In RF46, the configured workspace admits the one specified provider subject
-as a viewer with an empty dataset list. RF47 covers workspace membership and
-data grants. To exercise RF46 on this Mac, build the web app and service,
-install the Identity dependencies, and use the local HTTPS certificate for
-`localhost` and `127.0.0.1`. The check starts a disposable provider and runs
-the service in production mode on loopback ports 8446 and 8447.
+### Workspace memberships and source access
+
+Use lowercase workspace IDs of up to 64 characters with letters, digits,
+and hyphens. `fixture` and `fixture-test` are reserved for the development
+fixture. Configure the provider's exact issuer and verified subject for
+each membership. Role names are `administrator`, `broadAnalyst`,
+`restrictedAnalyst`, and `viewer`.
+
+```json
+[
+  {
+    "workspace": "sales-pilot",
+    "issuer": "https://identity.example/rowframe",
+    "subject": "verified-provider-subject",
+    "displayName": "Pilot analyst",
+    "role": "restrictedAnalyst",
+    "customerIDs": ["124", "141"]
+  }
+]
+```
+
+A restricted analyst needs an explicit list of customer IDs as exact unsigned
+integer strings. An empty list grants zero rows. A restricted analyst can open
+the workspace's configured `restrictedSources` that its connection profile also
+approves. Each binding names a readable unsigned MySQL column that contains
+the row's customer ID and the readable columns exposed to the role. The
+server applies the same row scope to member search, Run, totals, and saved
+report refresh. Broad analysts and administrators can discover approved
+sources under their workspace's MySQL grants. Viewers have an empty catalog.
+Saved reports are private to their workspace, issuer, and subject.
+
+Replace the membership file atomically when grants change. The service
+rechecks memberships for active sessions and compares effective permissions
+when serving a previous result. An invalid membership file disables
+configured workspace access. Restart the service after changing the OIDC
+settings or the `restrictedSources` bindings.
+
+Provision a read-only MySQL account for the approved sources and a separate
+write account for the report store. Add the workspace's host, address, TLS
+trust, and credential reference to the server's MySQL network policy. Supply
+the initial profile using the [workspace connection profile instructions](#workspace-connection-profiles)
+and `RowFrameService configure-mysql-profile sales-pilot /path/to/profile.json --save`.
+Apply the report-store migrations to support verified subjects up to 255
+characters.
+
+Build the web app and service, install the Identity dependencies, and use the
+local HTTPS certificate for `localhost` and `127.0.0.1`. The sign-in check
+starts a disposable provider and service in production mode on loopback
+ports 8446 and 8447. Run the live MySQL workspace workflow to compare the
+configured broad and restricted results with independent SQL and verify
+report isolation and grant changes.
 
 ```sh
 export ROWFRAME_OIDC_TRUST_FILE="$(mkcert -CAROOT)/rootCA.pem"
 export NODE_EXTRA_CA_CERTS="$ROWFRAME_OIDC_TRUST_FILE"
 node Identity/check-configured-sign-in.mjs
+bash Database/check-workspace-workflow.sh
 ```
 
 ## Local MySQL fixture

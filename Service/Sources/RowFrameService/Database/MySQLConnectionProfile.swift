@@ -123,7 +123,7 @@ struct MySQLNetworkPolicy: Sendable {
         return address
     }
 
-    func setupSelections(for workspace: FixtureWorkspace) throws -> [MySQLProfileSelection] {
+    func setupSelections(for workspace: WorkspaceID) throws -> [MySQLProfileSelection] {
         try targets().flatMap { target in
             (target.workspaceProfiles?[workspace.rawValue] ?? []).map {
                 MySQLProfileSelection(host: target.host.lowercased(), port: target.port, tlsTrust: $0.tlsTrust, secretRef: $0.secretRef)

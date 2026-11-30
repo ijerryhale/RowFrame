@@ -14,20 +14,24 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes, sign } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { FixtureBrowser, authorize, finishSignIn, redirectTarget } from "./fixture-browser.mjs";
 import { startProvider } from "./provider.mjs";
+import { configureWorkspaceDatabases, checkConfiguredWorkspaces } from "../Database/check-configured-workspaces.mjs";
 
 const port = 8447;
 const providerPort = 8446;
 const origin = `https://localhost:${port}`;
 const issuer = `https://127.0.0.1:${providerPort}`;
 const clientId = "rowframe+rf46";
-const workspace = "fixture-test";
+const workspace = "sales-pilot";
+const review = "sales-review";
 const subject = "rehearsal-viewer";
+const analyst = "analyst-" + "a".repeat(72);
+const restricted = "restricted-analyst";
 const sessionPath = "/api/v1/session";
 const certificate = resolve(process.env.ROWFRAME_TLS_CERT ?? ".tls/localhost.pem");
 const key = resolve(process.env.ROWFRAME_TLS_KEY ?? ".tls/localhost-key.pem");
@@ -70,7 +74,7 @@ async function expectStartupFailure(configPath, message) {
 }
 
 function browser() {
-  return new FixtureBrowser({ origin, workspaces: new Map([[workspace, { origin: issuer, clientId }]]) });
+  return new FixtureBrowser({ origin, workspaces: new Map([workspace, review].map((id) => [id, { origin: issuer, clientId }])) });
 }
 
 async function waitForService(service) {
@@ -101,14 +105,39 @@ try {
   const clientSecret = randomBytes(32).toString("hex") + ":/%";
   const secretFile = join(work, "client-secret");
   const configPath = join(work, "oidc.json");
+  const membershipsFile = join(work, "memberships.json");
   writeFileSync(secretFile, clientSecret + "\n", { mode: 0o600 });
+  const workspaces = [
+    { id: workspace, label: "Sales pilot", environment: "test", restrictedSources: [{
+      source: { schema: "rowframe_fixture", name: "approved_order_details" },
+      customerColumn: "customer_number", restrictedColumns: ["customer_number", "product_line", "quantity_ordered"],
+    }] },
+    { id: review, label: "Sales review", environment: "test" },
+  ];
+  const member = (workspace, subject, displayName, role) => ({ workspace, issuer, subject, displayName, role });
+  const roster = [
+    member(workspace, subject, "Rehearsal viewer", "viewer"),
+    member(workspace, analyst, "Sales analyst", "broadAnalyst"),
+    member(review, analyst, "Review analyst", "broadAnalyst"),
+    member(workspace, analyst.toUpperCase(), "Peer analyst", "broadAnalyst"),
+    member(workspace, "sales-admin", "Sales administrator", "administrator"),
+    { ...member(workspace, restricted, "Restricted analyst", "restrictedAnalyst"), customerIDs: ["124", "141"] },
+  ];
+  function writeRoster(members) {
+    const next = membershipsFile + ".next";
+    writeFileSync(next, JSON.stringify(members), { mode: 0o600 });
+    renameSync(next, membershipsFile);
+  }
+  writeRoster(roster);
+
   const configuration = {
     appOrigin: origin,
     provider: { issuer, clientID: clientId, authorizationEndpoint: issuer + "/auth",
       tokenEndpoint: issuer + "/token", jwksURI: issuer + "/jwks" },
     clientSecretFile: secretFile,
     trustFile,
-    rehearsalSubject: subject,
+    workspaces,
+    membershipsFile,
   };
   const writeSettings = (settings) => writeFileSync(configPath, JSON.stringify(settings), { mode: 0o600 });
 
@@ -117,12 +146,21 @@ try {
   await expectStartupFailure(configPath, /Invalid configured OIDC settings/);
   writeSettings({ ...configuration, clientSecretFile: join(work, "missing") });
   await expectStartupFailure(configPath, /Could not read the OIDC client secret file/);
+  writeSettings({ ...configuration, membershipsFile: join(work, "missing-memberships") });
+  await expectStartupFailure(configPath, /Invalid workspace or membership configuration/);
+  writeRoster([...roster, roster[0]]);
   writeSettings(configuration);
+  await expectStartupFailure(configPath, /Invalid workspace or membership configuration/);
+  writeRoster(roster);
+  writeSettings(configuration);
+  if (process.argv.includes("--mysql")) {
+    Object.assign(env, configureWorkspaceDatabases(work, [workspace, review]));
+  }
 
   let claimOverride, metadataOverride;
   providerServer = startProvider({
-    port: providerPort, clientId, appOrigin: origin, clientSecret, tls, environment: "RF46 rehearsal",
-    accounts: new Map([[subject, "Rehearsal viewer"], ["fixture-admin", "Unassigned account"]]),
+    port: providerPort, clientId, appOrigin: origin, clientSecret, tls, environment: "Configured rehearsal",
+    accounts: new Map([...roster.map(({ subject, displayName }) => [subject, displayName]), ["fixture-admin", "Unassigned account"]]),
     configure(provider, signingKey) {
       provider.use(async (context, next) => {
         await next();
@@ -143,9 +181,9 @@ try {
   const probe = await waitForService(service);
 
   assert.deepEqual(await (await probe.request("/api/v1/workspaces")).json(), {
-    workspaces: [{ id: workspace, label: "OIDC rehearsal workspace", environment: "test" }],
+    workspaces: workspaces.map(({ id, label, environment }) => ({ id, label, environment })),
   });
-  await expectFailure(probe, "/auth/sign-in?workspace=fixture", "unavailable", "fixture");
+  await expectFailure(probe, "/auth/sign-in?workspace=fixture", "workspaceRequired", null);
   metadataOverride = { token_endpoint: issuer + "/unexpected" };
   await expectFailure(probe, `/auth/sign-in?workspace=${workspace}`, "unavailable", workspace);
   metadataOverride = undefined;
@@ -170,6 +208,8 @@ try {
   claimOverride = undefined;
   const unassigned = browser();
   await expectFailure(unassigned, await authorize(unassigned, { account: "fixture-admin", workspace }), "denied", workspace);
+  const outsideReview = browser();
+  await expectFailure(outsideReview, await authorize(outsideReview, { account: restricted, workspace: review }), "denied", review);
 
   const viewer = browser();
   await finishSignIn(viewer, await authorize(viewer, { account: subject, workspace }));
@@ -195,6 +235,10 @@ try {
   assert.equal((await deniedPivot.json()).code, "dataset_forbidden");
   assert.equal((await write(sessionPath + "/sign-out", origin)).status, 204);
   assert.deepEqual(await (await viewer.request(sessionPath)).json(), { status: "signedOut" });
+
+  if (process.argv.includes("--mysql")) {
+    await checkConfiguredWorkspaces({ browser, workspace, review, analyst, restricted, roster, writeRoster });
+  }
 
   await stop(service);
   writeSettings({ ...configuration, provider: { ...configuration.provider, requireCallbackIssuer: false } });

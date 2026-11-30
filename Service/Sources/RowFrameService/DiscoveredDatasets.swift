@@ -134,7 +134,7 @@ actor CuratedDatasetStore {
         self.directory = directory
     }
 
-    func read(for workspace: FixtureWorkspace, id: DiscoveredDatasetID) throws -> CuratedDatasetRecord? {
+    func read(for workspace: WorkspaceID, id: DiscoveredDatasetID) throws -> CuratedDatasetRecord? {
         do {
             return try readMySQLSettings(CuratedDatasetRecord.self, from: file(for: workspace, id: id))
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
@@ -145,7 +145,7 @@ actor CuratedDatasetStore {
     }
 
     func publish(
-        _ definition: CuratedDatasetDraft, replacing revision: String?, for workspace: FixtureWorkspace,
+        _ definition: CuratedDatasetDraft, replacing revision: String?, for workspace: WorkspaceID,
         id: DiscoveredDatasetID, authorize: @Sendable () throws -> Void
     ) throws -> CuratedDatasetRecord {
         try authorize()
@@ -166,7 +166,7 @@ actor CuratedDatasetStore {
         return record
     }
 
-    private func file(for workspace: FixtureWorkspace, id: DiscoveredDatasetID) -> URL {
+    private func file(for workspace: WorkspaceID, id: DiscoveredDatasetID) -> URL {
         let key = SHA256.hash(data: Data(id.value.utf8)).map { String(format: "%02x", Int($0)) }.joined()
         return directory.appendingPathComponent(workspace.rawValue, isDirectory: true).appendingPathComponent(key + ".json")
     }
@@ -184,7 +184,8 @@ struct DiscoveredDatasetFactory {
 
     static func binding(
         for source: MySQLCatalogDiscovery.Source, id: DiscoveredDatasetID,
-        draft: CuratedDatasetDraft? = nil, revision: String? = nil
+        draft: CuratedDatasetDraft? = nil, revision: String? = nil,
+        scoped: WorkspaceMemberships.RestrictedSource? = nil
     ) throws -> DatasetBinding {
         let metadata = JSONEncoder()
         metadata.outputFormatting = .sortedKeys
@@ -296,14 +297,26 @@ struct DiscoveredDatasetFactory {
         let grain = draft?.grain ?? Self.grain
         let title = draft?.label ?? "\(source.schema).\(source.name)"
         let grants = Set(fields.keys)
+        var fieldGrants: [WorkspaceRole: Set<FieldID>] = [.administrator: grants, .broadAnalyst: grants]
+        var rowPolicy = DatasetBinding.RowPolicy.unrestricted
+        if let scoped {
+            let customerField = FieldID("field." + DiscoveredDatasetID.encode(scoped.customerColumn))
+            let allowed = Set(scoped.restrictedColumns)
+            guard case .integer(_, true) = fields[customerField],
+                  allowed.isSubset(of: Set(supported.map { $0.1.valueColumn })) else {
+                throw WorkspaceDatasets.sourceUnavailable
+            }
+            rowPolicy = .customers(customerField)
+            fieldGrants[.restrictedAnalyst] = Set(fields.compactMap { id, field in allowed.contains(field.valueColumn) ? id : nil })
+        }
         let definition = DatasetDefinition(id: DatasetID(id.value), label: title, grain: grain,
                                            fields: definitions, measures: measures, inputs: inputs)
         for measure in measures {
             do { try definition.validateMeasure(measure) } catch { throw invalidDefinition }
         }
         return DatasetBinding(definition: definition, revision: "rf22:\(revision ?? "discovered"):\(fingerprint)", viewName: source.name,
-                              fields: fields, inputs: inputBindings, rowPolicy: .unrestricted,
-                              fieldGrants: [.administrator: grants, .broadAnalyst: grants], schema: source.schema,
+                              fields: fields, inputs: inputBindings, rowPolicy: rowPolicy,
+                              fieldGrants: fieldGrants, schema: source.schema,
                               suggestedMeasures: draft == nil ? suggestions : Set(measures.map(\.id)))
     }
 

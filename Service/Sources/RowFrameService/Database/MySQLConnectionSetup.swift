@@ -108,11 +108,11 @@ actor MySQLConnectionSetup {
         }
     }
 
-    private func settings(for workspace: FixtureWorkspace, profile: MySQLConnectionProfile) -> Settings {
+    private func settings(for workspace: WorkspaceID, profile: MySQLConnectionProfile) -> Settings {
         Settings(profile: profile, selections: profiles.setupSelections(for: workspace, current: profile))
     }
 
-    private func authorize(_ request: Request) throws -> (FixtureWorkspace, BrowserSession) {
+    private func authorize(_ request: Request) throws -> (WorkspaceID, BrowserSession) {
         let access = try request.auth.require(WorkspaceAccess.self)
         let session = try request.auth.require(BrowserSession.self)
         try session.requireActive()

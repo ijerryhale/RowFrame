@@ -49,7 +49,7 @@ reports, and Refresh All. Use an approved nonmember test account to check
 workspace denial. The fixture identities and grants are defined in
 [FixtureWorkspace.swift](../Service/Sources/RowFrameService/FixtureWorkspace.swift),
 [DatasetBindings.swift](../Service/Sources/RowFrameService/DatasetBindings.swift),
-and [FixtureRowPolicy.swift](../Service/Sources/RowFrameService/FixtureRowPolicy.swift).
+and [WorkspaceRowPolicy.swift](../Service/Sources/RowFrameService/WorkspaceRowPolicy.swift).
 
 ## Desktop and performance targets
 

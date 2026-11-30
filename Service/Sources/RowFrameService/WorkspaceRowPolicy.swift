@@ -1,5 +1,5 @@
 //
-//  FixtureRowPolicy.swift
+//  WorkspaceRowPolicy.swift
 //  RowFrame
 //
 //  Copyright (c) 2026 Jerry Hale.
@@ -14,7 +14,7 @@ import Crypto
 import Foundation
 import Vapor
 
-enum FixtureRowScope: Codable, Equatable, Sendable {
+enum WorkspaceRowScope: Codable, Equatable, Sendable {
     case all
     case customers([UInt64])
 }
@@ -24,24 +24,35 @@ struct PivotPermissions: Codable, Equatable, Sendable {
     let dataset: String
     let definitionRevision: String
     let sourceRevision: String
-    let role: FixtureRole
-    let rows: FixtureRowScope
+    let role: WorkspaceRole
+    let rows: WorkspaceRowScope
     let policyRevision: String?
 }
 
-struct FixtureRowPolicy: Sendable {
+struct WorkspaceRowPolicy: Sendable {
     private static let restrictedCustomers: [UInt64] = [124, 141]
     // Fixed accounts and the generated retailer ID range in Database/fixture.sql.
     static let fixtureCustomers = Set<UInt64>(1000...1047).union([124, 141, 145])
 
     let file: String?
+    let memberships: WorkspaceMemberships?
 
     struct Scope: Sendable {
-        let rows: FixtureRowScope
+        let rows: WorkspaceRowScope
         let revision: String?
     }
 
     func scope(for access: WorkspaceAccess) throws -> Scope {
+        if let memberships {
+            let current: WorkspaceMemberships.Membership?
+            do {
+                current = try memberships.membership(for: access.identity, in: access.workspace)
+            } catch {
+                throw Self.unavailable
+            }
+            guard let current, current.role == access.role else { throw WorkspaceDatasets.sourceUnavailable }
+            return Scope(rows: current.scope, revision: nil)
+        }
         let assignedCustomers = access.role == .restrictedAnalyst ? Self.restrictedCustomers : nil
         var customers = assignedCustomers
         var revision: String?
@@ -67,14 +78,14 @@ struct FixtureRowPolicy: Sendable {
                 throw Self.unavailable
             }
         }
-        return Scope(rows: customers.map(FixtureRowScope.customers) ?? .all, revision: revision)
+        return Scope(rows: customers.map(WorkspaceRowScope.customers) ?? .all, revision: revision)
     }
 
     func permissions(for access: WorkspaceAccess, dataset: DatasetBinding, sourceRevision: String) throws -> PivotPermissions {
         let scope = try scope(for: access)
         switch dataset.rowPolicy {
-        case .customers(let field):
-            guard case .unsignedMember = dataset.fields[field] else { throw Self.unavailable }
+        case .customers:
+            guard dataset.customerColumn != nil else { throw Self.unavailable }
         case .unrestricted:
             guard scope.rows == .all else { throw WorkspaceDatasets.sourceUnavailable }
         }

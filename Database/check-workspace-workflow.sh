@@ -16,6 +16,7 @@ set -euo pipefail
 umask 077
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+unset ROWFRAME_OIDC_CONFIG_FILE
 if [[ $# -gt 1 ]]; then
     printf 'Usage: bash Database/check-workspace-workflow.sh [--browser|--browser=safari|--browser=edge|--browsers]\n' >&2
     exit 2
@@ -130,8 +131,9 @@ for ((attempt = 0; attempt < 80; attempt++)); do
     sleep 0.25
 done
 "${mysql[@]}" < Database/fixture.sql
-"${mysql[@]}" < Database/migrations/001-scope-saved-reports.sql
-"${mysql[@]}" < Database/migrations/002-expand-report-dataset-ids.sql
+for migration in Database/migrations/*.sql; do
+    "${mysql[@]}" < "$migration"
+done
 "${mysql[@]}" <<SQL
 CREATE USER 'rowframe_query'@'127.0.0.1' IDENTIFIED BY '$(< "$ROWFRAME_MYSQL_QUERY_PASSWORD_FILE")' REQUIRE SSL;
 CREATE USER 'rowframe_report_store'@'127.0.0.1' IDENTIFIED BY '$(< "$ROWFRAME_MYSQL_REPORT_PASSWORD_FILE")' REQUIRE SSL;
@@ -188,6 +190,7 @@ done
 kill -0 "$provider_pid" "$service_pid"
 
 node Identity/check-sign-in.mjs
+node Identity/check-configured-sign-in.mjs --mysql
 bash Database/check-local.sh
 node Database/check-sales-fixture.mjs
 "${mysql[@]}" < Database/report-test-fixture.sql

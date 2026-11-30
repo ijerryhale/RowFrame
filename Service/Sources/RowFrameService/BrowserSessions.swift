@@ -50,7 +50,7 @@ struct LoginAttempt: Sendable {
     let state = AuthToken.random()
     let nonce = AuthToken.random()
     let verifier = AuthToken.random()
-    let workspace: FixtureWorkspace
+    let workspace: WorkspaceID
     let issuer: String
     let expiresAt: Date
 }
@@ -59,7 +59,7 @@ struct BrowserSession: Authenticatable, Sendable {
     let id: String
     let csrfToken = AuthToken.random()
     let identity: OIDCIdentity
-    let workspace: FixtureWorkspace
+    let workspace: WorkspaceID
     let expiresAt: ContinuousClock.Instant
     let expiry: Task<Void, Never>
 
@@ -96,7 +96,7 @@ actor BrowserSessions {
         return seconds
     }
 
-    func beginLogin(workspace: FixtureWorkspace, issuer: String, replacing previous: String?) -> (String, LoginAttempt) {
+    func beginLogin(workspace: WorkspaceID, issuer: String, replacing previous: String?) -> (String, LoginAttempt) {
         let now = Date()
         logins = logins.filter { $0.value.expiresAt > now }
         if let previous { logins.removeValue(forKey: previous) }
@@ -116,7 +116,7 @@ actor BrowserSessions {
     }
 
     func startSession(
-        identity: OIDCIdentity, workspace: FixtureWorkspace, replacing previous: String?
+        identity: OIDCIdentity, workspace: WorkspaceID, replacing previous: String?
     ) async -> BrowserSession {
         let id = AuthToken.random()
         let expiresAt = ContinuousClock.now.advanced(by: .seconds(lifetime))
