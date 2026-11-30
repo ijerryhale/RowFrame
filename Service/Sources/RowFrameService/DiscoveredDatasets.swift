@@ -380,7 +380,9 @@ struct DiscoveredDatasetFactory {
         // An explicitly paired currency field also identifies money columns with business-specific names.
         let monetary: Set<Substring> = ["amount", "price", "cost", "revenue", "fee", "payment", "balance",
                                        "currency", "tax", "charge", "subtotal"]
-        guard !related.isEmpty || name.split(separator: "_").contains(where: monetary.contains) else { return nil }
+        let qualifiedName = "_" + name
+        let salesTotal = qualifiedName.hasSuffix("_gross_sales") || qualifiedName.hasSuffix("_net_sales")
+        guard !related.isEmpty || salesTotal || name.split(separator: "_").contains(where: monetary.contains) else { return nil }
         let global = markers.filter { ["currency", "currency_code"].contains($0.lowercased()) }
         let applicable = related.isEmpty ? global : related
         if applicable.count == 1, let marker = applicable.first {

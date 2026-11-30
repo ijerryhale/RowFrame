@@ -124,6 +124,39 @@ const readingSQL = ["SUM(line_amount)", "MIN(line_amount)", "MAX(line_amount)", 
   "SUM(wide_fraction)", "AVG(wide_fraction)"];
 const fixture = "rowframe_metrics.samples";
 
+async function checkSalesCurrency(analyst) {
+  const dataset = `source.${encode("rowframe_metrics")}.${encode("sales_currency")}`;
+  const sales = ["gross_sales", "net_sales"].map((column) => measure("sum", column));
+  const units = measure("sum", "unit_sales");
+  const definition = pivot(dataset, [], [field("currency_code")], [...sales, units]);
+
+  const mixed = await query(analyst, definition);
+  assert.equal(mixed.error?.code, "currency_scope_required", JSON.stringify(mixed));
+  assert.equal(mixed.result, undefined);
+
+  const catalog = await json(await analyst.get(catalogs + "/" + dataset), 200);
+  for (const id of sales) {
+    const option = catalog.measures.find((item) => item.id === id);
+    assert.equal(option?.format, "currency");
+    assert.equal(option.currencyFieldId, field("currency_code"));
+  }
+  const counts = await run(analyst, pivot(dataset, [], [], [units]));
+  assert.equal(counts.measures[0].format, "decimal");
+  assert.equal(counts.cells[0].values[0].value, "6");
+
+  const scoped = await run(analyst, { ...definition, columns: [], filters: [currency("USD")] });
+  const [expected] = sql("SELECT SUM(gross_sales), SUM(net_sales), SUM(unit_sales) " +
+    "FROM rowframe_metrics.sales_currency WHERE BINARY currency_code = 'USD'");
+  assert.deepEqual(scoped.cells[0].values.map(({ value }) => value), expected);
+  assert.deepEqual(scoped.measures.slice(0, 2).map(({ currencyCode }) => currencyCode), ["USD", "USD"]);
+
+  const saved = await save(analyst, "Sales by currency", definition);
+  const refreshed = await query(analyst, undefined, reports + "/" + saved.id + "/refresh");
+  assert.equal(refreshed.error?.code, "currency_scope_required", JSON.stringify(refreshed));
+  assert.equal(refreshed.result, undefined);
+  console.log("Verified gross and net sales reject mixed currencies on Run and refresh, and matched USD totals to MySQL.");
+}
+
 async function checkAverageTies(analyst) {
   const dataset = `source.${encode("rowframe_metrics")}.${encode("average_ties")}`;
   const definition = pivot(dataset, [field("polarity")], [], [measure("average", "reading"), "row-count"]);
@@ -439,6 +472,7 @@ try {
   const restricted = await session("fixture-restricted");
   const { profile } = await json(await operator.get(connection), 200);
   await json(await operator.put(connection, { ...profile, allowedSchemas: ["rowframe_metrics"] }), 200);
+  await checkSalesCurrency(analyst);
   await checkHierarchyBudgets(analyst);
 
   const fixturePivot = pivot("order-details", ["customer"], ["product-line"], lineMetrics);

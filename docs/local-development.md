@@ -320,10 +320,12 @@ An empty grouped pivot returns no detail cells and still includes a grand
 total in the API. The grid shows **No matching data** for that layout. An
 axis-free pivot displays the empty-scope aggregates in its single cell.
 
-Monetary operands use exact decimals. Order details declares USD. A shared
-measure can name a fixed currency when its source values are already normalized,
-or use a readable currency column. A scoped currency column must contain the
-same valid three-letter uppercase code on every row in the filtered scope.
+Monetary operands use exact decimals. Order details declares USD. Discovery
+recognizes columns such as `line_amount`, `gross_sales`, and `net_sales` as
+monetary. A shared measure can name a fixed currency when its source values are
+already normalized, or use a readable currency column. A scoped currency column
+must contain the same valid three-letter uppercase code on every row in the
+filtered scope.
 Mixed, missing, or malformed codes fail the pivot. An empty scope keeps its
 usual aggregate results and carries no resolved scoped currency code.
 

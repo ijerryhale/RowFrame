@@ -72,6 +72,21 @@ GRANT SELECT ON rowframe_metrics.samples TO 'rowframe_query'@'127.0.0.1';
 GRANT SELECT ON rowframe_metrics.average_ties TO 'rowframe_query'@'127.0.0.1';
 GRANT SELECT (id, amount) ON rowframe_metrics.column_scope TO 'rowframe_query'@'127.0.0.1';
 
+CREATE TABLE rowframe_metrics.sales_currency (
+    id INT PRIMARY KEY,
+    currency_code CHAR(3) NOT NULL,
+    gross_sales DECIMAL(12, 2) NOT NULL,
+    net_sales DECIMAL(12, 2) NOT NULL,
+    unit_sales INT NOT NULL
+) ENGINE = InnoDB;
+
+INSERT INTO rowframe_metrics.sales_currency VALUES
+    (1, 'USD', 120.25, 110.15, 3),
+    (2, 'EUR', 100.00, 92.50, 2),
+    (3, 'USD', 7.50, 7.00, 1);
+
+GRANT SELECT ON rowframe_metrics.sales_currency TO 'rowframe_query'@'127.0.0.1';
+
 CREATE TABLE rowframe_metrics.ratio_samples (
     id INT PRIMARY KEY,
     region VARCHAR(16) NOT NULL,
