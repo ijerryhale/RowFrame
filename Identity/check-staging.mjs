@@ -19,11 +19,13 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { configureWorkspaceDatabases } from "../Database/check-configured-workspaces.mjs";
 import { until, withDesktop } from "../Database/fixture-desktop.mjs";
+import { checkPilotSQL, pilotOperators, pilotRestriction } from "../Database/check-pilot-sql.mjs";
 import { savedDefinition } from "../Database/report-fixture.mjs";
 import { FixtureBrowser, signIn } from "./fixture-browser.mjs";
 import { startProvider } from "./provider.mjs";
 
-const work = process.argv[2];
+const [, , work, mode] = process.argv;
+const pilot = mode === "--pilot-sql";
 const { ROWFRAME_MYSQL_TEST_ADMIN_CNF: adminConfig, ROWFRAME_TLS_CERT: certificate } = process.env;
 assert.ok(work && adminConfig && certificate, "Run the disposable staging rehearsal through Database/check-release.sh.");
 const workspace = "sales-staging";
@@ -37,7 +39,9 @@ const roster = [
   [workspace, "sales-peer", "Staging peer", "broadAnalyst"],
   [review, "sales-peer", "Staging peer", "broadAnalyst"],
 ].map(([workspace, subject, displayName, role]) => ({ workspace, issuer, subject, displayName, role }));
-const workspaces = [{ id: workspace, label: "Sales staging", environment: "test" },
+if (pilot) roster.push(...pilotOperators.map((member) => ({ ...member, workspace, issuer })));
+const workspaces = [{ id: workspace, label: "Sales staging", environment: "test",
+  ...(pilot ? { restrictedSources: [pilotRestriction] } : {}) },
   { id: review, label: "Sales review", environment: "test" }];
 const name = "RF51 saved sales report";
 const input = {
@@ -262,12 +266,7 @@ async function checkBrowser(report, lifetime) {
   console.log("Verified browser expiry, same-account draft recovery, membership revocation, account and workspace isolation, and sign-out.");
 }
 
-try {
-  provider = startProvider({ port: providerPort, clientId, appOrigin: app, clientSecret, environment: "Staging rehearsal",
-    tls: { cert: readFileSync(certificate), key: readFileSync(process.env.ROWFRAME_TLS_KEY) },
-    accounts: new Map(roster.map(({ subject, displayName }) => [subject, displayName])),
-  });
-  await once(provider, "listening");
+async function checkDeployment() {
   const lifetime = 15;
   await startRelease("initial", String(lifetime));
   const first = await analyst();
@@ -305,6 +304,20 @@ try {
   assert.equal((await restored.write("POST", sessionPath + "/sign-out")).status, 204);
   assert.equal((await restored.get(path)).status, 401);
   console.log("Verified a saved report across release replacement, application rollback, and MySQL backup restore.");
+}
+
+try {
+  provider = startProvider({ port: providerPort, clientId, appOrigin: app, clientSecret, environment: "Staging rehearsal",
+    tls: { cert: readFileSync(certificate), key: readFileSync(process.env.ROWFRAME_TLS_KEY) },
+    accounts: new Map(roster.map(({ subject, displayName }) => [subject, displayName])),
+  });
+  await once(provider, "listening");
+  if (pilot) {
+    await startRelease("initial");
+    await checkPilotSQL({ browser, workspace });
+  } else {
+    await checkDeployment();
+  }
 } finally {
   await stopRelease();
   if (provider) await new Promise((done, reject) => provider.close((error) => error ? reject(error) : done()));

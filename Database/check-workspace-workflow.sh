@@ -18,12 +18,12 @@ umask 077
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 unset ROWFRAME_OIDC_CONFIG_FILE
 if [[ $# -gt 1 ]]; then
-    printf 'Usage: bash Database/check-workspace-workflow.sh [--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging]\n' >&2
+    printf 'Usage: bash Database/check-workspace-workflow.sh [--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql]\n' >&2
     exit 2
 fi
 verification_mode=${1:-}
 case "$verification_mode" in
-    ''|--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging) ;;
+    ''|--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql) ;;
     *) printf 'Unknown verification mode: %s\n' "$verification_mode" >&2; exit 2 ;;
 esac
 
@@ -48,7 +48,7 @@ export ROWFRAME_MYSQL_PORT=${ROWFRAME_RF15_MYSQL_PORT:-33306}
 export MYSQLDUMP_BIN=${MYSQLDUMP_BIN:-"$(dirname "$(command -v "$mysqld_bin")")/mysqldump"}
 node --input-type=module - "$verification_mode" <<'JS'
 import { createServer } from "node:net";
-const httpsPorts = process.argv[2] === "--staging" ? [8446, 8447] : [8443, 8444, 8445];
+const httpsPorts = ["--staging", "--pilot-sql"].includes(process.argv[2]) ? [8446, 8447] : [8443, 8444, 8445];
 const ports = [...httpsPorts, Number(process.env.ROWFRAME_MYSQL_PORT)];
 for (const port of ports) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid fixture port.");
@@ -176,12 +176,18 @@ SQL
 "${mysql[@]}" < Database/catalog-fixture.sql
 rm "$work/init.sql" "$work/root-password"
 
-if [[ "$verification_mode" == --staging ]]; then
-    bash Service/package-release.sh "$work/releases/initial"
-    bash Service/package-release.sh "$work/releases/candidate"
-    node Identity/check-staging.mjs "$work"
-    exit
-fi
+case "$verification_mode" in
+    --staging|--pilot-sql)
+        bash Service/package-release.sh "$work/releases/initial"
+        if [[ "$verification_mode" == --staging ]]; then
+            bash Service/package-release.sh "$work/releases/candidate"
+        else
+            "${mysql[@]}" < Database/pilot-currency-fixture.sql
+        fi
+        node Identity/check-staging.mjs "$work" "$verification_mode"
+        exit
+        ;;
+esac
 
 node --input-type=module - "$work" <<'JS'
 import { writeFileSync } from "node:fs";

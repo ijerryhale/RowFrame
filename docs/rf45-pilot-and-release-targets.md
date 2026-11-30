@@ -78,6 +78,8 @@ budgets after the staging hardware and pilot workloads are known.
   callback registration, and workspace access policy. [Staging deployment](staging-deployment.md)
 - RF50 pins the synthetic release gate to MySQL 26.10.0.1. A hosted deployment
   has its own MySQL version and release qualification. [Run the release checks](local-development.md#run-the-release-checks)
-- RF52 requires the approved pilot dataset and its grain, keys, grants, and
-  currency and other measure rules. RF53 requires the staging deployment and
-  target hardware. RF54 requires the confirmed pilot participants.
+- RF52 reconciles the approved rehearsal source against independent SQL. The
+  real-data comparison requires the approved pilot dataset and its grain,
+  keys, grants, currency, and measure rules. [Pilot SQL reconciliation](rf52-pilot-sql-reconciliation.md)
+- RF53 requires the staging deployment and target hardware. RF54 requires the
+  confirmed pilot participants.

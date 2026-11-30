@@ -15,8 +15,8 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --staging ) ]]; then
-    printf 'Usage: bash Database/check-release.sh [--staging]\n' >&2
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --staging && "$1" != --pilot-sql ) ]]; then
+    printf 'Usage: bash Database/check-release.sh [--staging|--pilot-sql]\n' >&2
     exit 2
 fi
 export ROWFRAME_TEST_MYSQL_VERSION=26.10.0.1
@@ -36,7 +36,7 @@ export ROWFRAME_OIDC_TRUST_FILE="$tls_dir/ca.pem"
 export NODE_EXTRA_CA_CERTS="$ROWFRAME_OIDC_TRUST_FILE"
 
 if [[ $# -eq 1 ]]; then
-    bash Database/check-workspace-workflow.sh --staging
+    bash Database/check-workspace-workflow.sh "$1"
 else
     bash Database/check-workspace-workflow.sh
     bash Database/check-workspace-workflow.sh --report-migrations
