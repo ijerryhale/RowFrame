@@ -80,6 +80,59 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     element.click();
     return true;
   }, text);
+  async function capturedRefresh() {
+    await evaluate(() => {
+      const original = window.fetch;
+      window.rf49RefreshQuery = undefined;
+      window.fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input, location.href);
+        if (!/^\/api\/v1\/reports\/[^/]+\/refresh$/.test(url.pathname)) return original(input, init);
+        window.fetch = original;
+        const response = await original(input, init);
+        window.rf49RefreshQuery = (await response.clone().json()).queryId;
+        return response;
+      };
+    });
+    await button("Refresh saved report");
+    return waitFor(() => window.rf49RefreshQuery);
+  }
+
+  async function evictCompletedQuery(queryId) {
+    await evaluate((queryId) => {
+      window.rf49Eviction = undefined;
+      const path = "/api/v1/pivots";
+      const state = (id) => fetch(`${path}/${id}`, { cache: "no-store" });
+      void (async () => {
+        if ((await state(queryId)).status !== 200) throw new Error("Previous query was already missing.");
+        const { csrfToken } = await fetch("/api/v1/session", { cache: "no-store" }).then((response) => response.json());
+        const definition = { datasetId: "order-details", rows: [], columns: [], measures: ["row-count"], filters: [], inputs: [] };
+        for (let i = 0; i < 64; i++) {
+          const response = await fetch(path, {
+            method: "POST", headers: { "X-CSRF-Token": csrfToken, "Content-Type": "application/json" },
+            body: JSON.stringify(definition),
+          });
+          if (response.status !== 202) {
+            throw new Error(`Could not start filler query (${response.status}): ${(await response.json()).message}`);
+          }
+          const { queryId: filler } = await response.json();
+          for (;;) {
+            const status = await state(filler);
+            if (!status.ok) throw new Error(`Could not read filler query (${status.status}).`);
+            const job = await status.json();
+            if (job.status === "completed") break;
+            if (!["queued", "running"].includes(job.status)) throw new Error(`Filler query ${job.status}.`);
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          }
+        }
+        const missing = await state(queryId);
+        if (missing.status !== 404 || (await missing.json()).code !== "query_not_found") {
+          throw new Error("The original job was not evicted.");
+        }
+        window.rf49Eviction = { evicted: true };
+      })().catch((error) => { window.rf49Eviction = { error: error.message }; });
+    }, queryId);
+    assert.deepEqual(await waitFor(() => window.rf49Eviction), { evicted: true });
+  }
   const select = (selector, value) => waitFor((selector, value) => {
     const control = document.querySelector(selector);
     if (!control || control.disabled || ![...control.options].some((option) => option.value === value)) return false;
@@ -1175,15 +1228,19 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
         "WHERE customer_number IN (124, 141) GROUP BY customer_number";
       await compareGrid(ordersSQL, 1, false);
       await openTab(lines);
-      await button("Refresh saved report");
+      const previousLinesQuery = await capturedRefresh();
       const freshLines = await resultTime(initialLines);
       const detailsSQL = "SELECT customer_number, COUNT(*) FROM rowframe_fixture.approved_order_details GROUP BY customer_number";
       await compareGrid(detailsSQL, 1, false);
+      const freshLinesGrid = await evaluate(() => document.querySelector(".pivot-results table").innerText);
+      await evictCompletedQuery(previousLinesQuery);
 
       await withLockedOrderDetails(async () => {
         await button("Refresh All");
         await status(lines, "The query timed out.");
+        await visible("Showing the previous result.");
         assert.equal(await resultTime(), freshLines);
+        assert.equal(await evaluate(() => document.querySelector(".pivot-results table").innerText), freshLinesGrid);
         await status(orders, "Succeeded", initialOrders);
         await status(copy, "Succeeded", initialCopy);
       });
@@ -1245,7 +1302,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
       sql("DELETE FROM rowframe_fixture_cases.orderdetails WHERE order_number=18446744073709551036;" +
         "DELETE FROM rowframe_fixture_cases.orders WHERE order_number=18446744073709551036");
     }
-    console.log("Verified independent refreshes and discarded queued work on sign-out and workspace switch.");
+    console.log("Verified Refresh All retains the verified grid after eviction and timeout, and drops queued work on sign-out or workspace switch.");
   }
 
   let pagingCreated = false;
@@ -1331,16 +1388,18 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     sql("INSERT INTO rowframe_fixture_cases.orderdetails VALUES (18446744073709551024, 124, 12, 0.05)");
     let previousRefresh, previousGrid;
     try {
-      await button("Refresh saved report");
+      const previousQuery = await capturedRefresh();
       await compareGrid(orderDetailsSQL, 2, true);
       previousRefresh = await resultTime();
       previousGrid = await evaluate(() => document.querySelector(".pivot-results table").innerText);
+      await evictCompletedQuery(previousQuery);
     } finally {
       sql("DELETE FROM rowframe_fixture_cases.orderdetails WHERE order_number=18446744073709551024");
     }
     await withLockedOrderDetails(async () => {
       await button("Refresh saved report");
       await visible("The query timed out.");
+      await visible("Showing the previous result.");
       assert.equal(await resultTime(), previousRefresh);
       assert.equal(await evaluate(() => document.querySelector(".pivot-results table").innerText), previousGrid);
     });
@@ -1348,6 +1407,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     const retriedAt = await resultTime(previousRefresh);
     await compareGrid(orderDetailsSQL, 2, true);
     assert.equal(await evaluate(() => !!document.querySelector(".pivot-results [role='alert']")), false);
+    console.log("Verified the same grid and timestamp after job eviction and a Refresh timeout, then a successful Retry.");
     await withLockedOrderDetails(async () => {
       await button("Refresh saved report");
       await button("Cancel");

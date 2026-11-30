@@ -36,6 +36,7 @@ export interface PivotTransport {
   start(definition: PivotDefinition): Promise<Schemas["PivotAccepted"]>;
   refresh(reportId: string): Promise<Schemas["ReportRefreshAccepted"]>;
   confirmReport(reportId: string, signal: AbortSignal): Promise<void>;
+  verifyResult(queryId: string, body: Schemas["PivotResultVerification"], signal: AbortSignal): Promise<number>;
   read(queryId: string, signal: AbortSignal): Promise<Schemas["PivotQuery"]>;
   cancel(queryId: string): Promise<void>;
 }
@@ -62,6 +63,9 @@ function failureKind(code?: string): PivotFailure["kind"] {
     case "currency_policy_required":
     case "currency_scope_required":
       return "invalid";
+    case "authentication_required":
+    case "csrf_invalid":
+    case "result_proof_unavailable":
     case "report_forbidden":
     case "report_not_found":
     case "dataset_forbidden":
@@ -72,7 +76,6 @@ function failureKind(code?: string): PivotFailure["kind"] {
     case "filter_forbidden":
     case "input_forbidden":
     case "profile_changed":
-    case "query_not_found":
     case "row_permissions_changed":
       return "access";
     case "query_timeout":
@@ -108,6 +111,7 @@ export function createPivotRunner(api: PivotTransport, publish: (state: PivotGri
   let lastSuccess: PivotSnapshot | undefined;
   let confirmed = false;
   let verification: AbortController | undefined;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
 
   function update(state: PivotGridState) {
     grid = state;
@@ -119,41 +123,57 @@ export function createPivotRunner(api: PivotTransport, publish: (state: PivotGri
     verification = undefined;
   }
 
-  async function verifyPrevious(state: PivotGridState, reportId?: string, unavailable?: PivotFailure) {
+  function forgetPrevious() {
+    clearTimeout(expiry);
+    expiry = undefined;
+    lastSuccess = undefined;
+    confirmed = false;
+  }
+
+  async function verifyPrevious(state: PivotGridState, reportId?: string) {
     const snapshot = lastSuccess;
     if (!snapshot) return;
 
-    // Job reads recheck the dataset, connection and row permissions used by that result.
+    const unavailable: PivotFailure = {
+      status: "error", operation: reportId ? "refresh" : "run", kind: "access",
+      message: "The previous result could not be verified. Run the report again.",
+    };
     const controller = new AbortController();
     verification = controller;
+    // Start the countdown before sending the request so network and report-check time cannot extend the proof.
+    const started = performance.now();
     try {
-      const [previous] = await Promise.all([
-        api.read(snapshot.queryId, controller.signal),
+      const [proof, report] = await Promise.allSettled([
+        api.verifyResult(snapshot.queryId, { proof: snapshot.resultProof, definition: snapshot.definition }, controller.signal),
         reportId && api.confirmReport(reportId, controller.signal),
       ]);
-      if (controller.signal.aborted) return;
-      if (previous.status === "completed") {
+      if (controller.signal.aborted || lastSuccess !== snapshot) return;
+      const denied = [proof, report].some((check) => check.status === "rejected" &&
+        check.reason instanceof PivotRequestError && failureKind(check.reason.code) === "access");
+      const remaining = proof.status === "fulfilled" ? proof.value - (performance.now() - started) : undefined;
+      if (denied || (remaining !== undefined && remaining <= 0)) {
+        forgetPrevious();
+      } else if (remaining !== undefined && report.status === "fulfilled") {
         confirmed = true;
+        clearTimeout(expiry);
+        expiry = setTimeout(() => {
+          forgetPrevious();
+          if (grid.status === "ready" || grid.status === "checking") update(unavailable);
+          else if (grid.snapshot) update({ ...grid, snapshot: undefined });
+        }, remaining);
         update({ ...state, snapshot });
+        return;
       }
-    } catch {
-      // An unavailable proof keeps the result hidden.
+      if (grid.status === "checking") update(unavailable);
     } finally {
-      if (!controller.signal.aborted) {
-        verification = undefined;
-        controller.abort();
-        if (!confirmed) {
-          lastSuccess = undefined;
-          if (unavailable) update(unavailable);
-        }
-      }
+      if (verification === controller) stopVerification();
     }
   }
 
   function settle(outcome: Outcome, reportId?: string) {
     stopVerification();
     confirmed = false;
-    if (outcome.status === "error" && outcome.kind === "access") lastSuccess = undefined;
+    if (outcome.status === "error" && outcome.kind === "access") forgetPrevious();
     update(outcome);
     void verifyPrevious(outcome, reportId);
   }
@@ -197,7 +217,8 @@ export function createPivotRunner(api: PivotTransport, publish: (state: PivotGri
           case "completed":
             active = undefined;
             stopVerification();
-            lastSuccess = { queryId, definition, result: query.result, completedAt: new Date().toISOString() };
+            forgetPrevious();
+            lastSuccess = { queryId, definition, result: query.result, completedAt: new Date().toISOString(), resultProof: query.resultProof };
             confirmed = true;
             if (report) run.onReport?.(report);
             update({ status: "ready", snapshot: lastSuccess });
@@ -262,26 +283,20 @@ export function createPivotRunner(api: PivotTransport, publish: (state: PivotGri
       confirmed = false;
       if (cached.status === "ready") {
         update({ status: "checking" });
-        void verifyPrevious(cached, reportId, {
-          status: "error", operation: reportId ? "refresh" : "run", kind: "access",
-          message: "The previous result could not be verified. Run the report again.",
-        });
       } else {
         update({ ...cached, snapshot: undefined });
-        void verifyPrevious(cached, reportId);
       }
+      void verifyPrevious(cached, reportId);
     },
     clear() {
       discard();
-      lastSuccess = undefined;
-      confirmed = false;
+      forgetPrevious();
       update({ status: "idle" });
     },
     dispose() {
       discard();
       grid = { status: "idle" };
-      lastSuccess = undefined;
-      confirmed = false;
+      forgetPrevious();
     },
   };
 }

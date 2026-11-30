@@ -727,15 +727,17 @@ When the job response first reports `completed`, keep its `resultProof` with
 the query ID and the exact pivot definition used for that run. Send the proof
 and definition to `POST /api/v1/pivots/{queryId}/verify-result` with the
 original session cookie and CSRF token. A `204` confirms that the same session
-still has access to the result it already holds. The service checks current
-dataset, connection, and row permissions. It returns no rows and leaves query
-execution and the completed-job cache untouched.
+still has access to the result it already holds. Its
+`X-RowFrame-Result-Proof-TTL-Ms` header gives the remaining proof lifetime.
+The service checks current dataset, connection, and row permissions. It
+returns no rows and leaves query execution and the completed-job cache untouched.
 
 The proof lasts for up to 30 minutes from completion, bounded by the active
 browser session. Verification requires the original definition and session,
 the current dataset and connection revisions, and the same effective access.
-Saved reports also require a current report-access check. The browser
-integration for retaining a verified grid after refresh failure is part of RF49.
+After a failed Refresh or Refresh All, the browser checks the proof and
+current saved-report access before showing the previous grid with its original
+timestamp. A retained grid clears when the proof expires.
 
 ### Pivot diagnostics
 

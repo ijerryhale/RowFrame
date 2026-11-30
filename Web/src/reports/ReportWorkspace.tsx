@@ -182,6 +182,7 @@ function Results({ state, fields, draft, measureLabels, measureRollups, disabled
       <p className="status" role="status">
         Last successful refresh <time dateTime={snapshot.completedAt}>{resultTimeFormat.format(new Date(snapshot.completedAt))}</time>.
         {stale && " Results are out of date. Run the report to apply your changes."}
+        {!stale && state.status === "error" && " Showing the previous result."}
       </p>
       <PivotTable result={snapshot.result} rowFields={axisFields(snapshot.definition.rows)} columnFields={axisFields(snapshot.definition.columns)}
         display={draft.display} measureLabels={measureLabels} measureRollups={measureRollups} layout={layout}

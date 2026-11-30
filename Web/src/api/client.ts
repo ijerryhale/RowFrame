@@ -174,7 +174,29 @@ export function createWorkspaceApi(
         return data;
       },
       async confirmReport(reportId, signal) {
-        await readReport(reportId, signal);
+        try {
+          const report = await readReport(reportId, signal);
+          if (report.repairIssues?.length) {
+            throw new PivotRequestError("The saved report needs repair.", report.repairIssues, "report_forbidden");
+          }
+        } catch (error) {
+          if (error instanceof ReportAccessError) throw new PivotRequestError(error.message, undefined, error.code);
+          throw error;
+        }
+      },
+      async verifyResult(queryId, body, signal) {
+        const { response, error } = await api.POST("/api/v1/pivots/{queryId}/verify-result", {
+          params: { path: { queryId }, header }, body, signal,
+        });
+        if (response.status !== 204) {
+          throw new PivotRequestError(error?.message ?? "Could not verify the previous result.", error?.details, error?.code);
+        }
+        const ttl = response.headers.get("X-RowFrame-Result-Proof-TTL-Ms");
+        const milliseconds = ttl === null || !/^\d+$/.test(ttl) ? NaN : Number(ttl);
+        if (!Number.isSafeInteger(milliseconds) || milliseconds > 1_800_000) {
+          throw new PivotRequestError("Could not determine when access to the previous result expires.");
+        }
+        return milliseconds;
       },
       async read(queryId, signal) {
         const { data, error } = await api.GET("/api/v1/pivots/{queryId}", {

@@ -188,6 +188,7 @@ export function matchesPivot(draft: ReportDraft, definition: Schemas["PivotDefin
 
 export type PivotSnapshot = {
   queryId: string;
+  resultProof: string;
   definition: Schemas["PivotDefinition"];
   result: PivotResult;
   completedAt: string;

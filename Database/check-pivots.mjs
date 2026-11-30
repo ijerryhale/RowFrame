@@ -304,6 +304,8 @@ async function verifyResultProof(adminConfig) {
   const verified = await verify();
   assert.equal(verified.status, 204);
   assert.equal(verified.headers.get("cache-control"), "no-store");
+  const remaining = Number(verified.headers.get("x-rowframe-result-proof-ttl-ms"));
+  assert.ok(Number.isSafeInteger(remaining) && remaining > 0 && remaining <= 1_800_000);
   assert.equal(await verified.text(), "");
 
   const runAdmin = (statement) => execFileSync(mysql, [

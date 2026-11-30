@@ -843,6 +843,11 @@ paths:
       responses:
         '204':
           description: The original session remains authorized for the completed result.
+          headers:
+            X-RowFrame-Result-Proof-TTL-Ms:
+              required: true
+              description: Remaining lifetime of this proof in milliseconds, rounded down. A verification does not extend it.
+              schema: { type: integer, minimum: 0, maximum: 1800000 }
         '401': { $ref: '#/components/responses/AuthenticationRequired' }
         '403': { $ref: '#/components/responses/PivotWriteDenied' }
         '404':

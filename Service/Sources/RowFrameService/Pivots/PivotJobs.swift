@@ -151,7 +151,7 @@ actor PivotJobs {
     }
 
     func verifyResult(_ id: String, proof: String, definition: PivotRequest, session: BrowserSession,
-                      access: WorkspaceAccess, on loop: any EventLoop) async throws {
+                      access: WorkspaceAccess, on loop: any EventLoop) async throws -> Int64 {
         try session.requireActive()
         let binding = try PivotResultProofs.binding(queryID: id, definition: definition, session: session)
         guard let authorization = proofs.open(proof, for: binding, now: .now),
@@ -172,7 +172,10 @@ actor PivotJobs {
             }
         }
         try session.requireActive()
-        guard proofs.isCurrent(authorization, now: .now) else { throw Self.proofUnavailable }
+        let remaining = proofs.remaining(authorization, now: .now)
+        guard remaining > .zero else { throw Self.proofUnavailable }
+        let (seconds, attoseconds) = remaining.components
+        return seconds * 1_000 + attoseconds / 1_000_000_000_000_000
     }
 
     func cancel(_ id: String, session: BrowserSession, access: WorkspaceAccess, on loop: any EventLoop, requestID: UUID) async throws {

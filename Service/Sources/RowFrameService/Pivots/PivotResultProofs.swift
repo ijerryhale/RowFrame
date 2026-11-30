@@ -70,6 +70,10 @@ struct PivotResultProofs: Sendable {
         origin.duration(to: now) < authorization.expiresAfter
     }
 
+    func remaining(_ authorization: Authorization, now: ContinuousClock.Instant) -> Duration {
+        authorization.expiresAfter - origin.duration(to: now)
+    }
+
     func matches(_ authorization: Authorization, permissions: PivotPermissions) throws -> Bool {
         try Self.digest(permissions) == authorization.permissionsDigest
     }

@@ -47,7 +47,7 @@ const definition = {
 
 const accepted = (queryId) => ({ queryId, status: "queued" });
 const completed = (queryId, result = { rows: [], columns: [], cells: [], measures: [] }) => ({
-  queryId, status: "completed", result,
+  queryId, status: "completed", result, resultProof: `proof-for-${queryId}`,
 });
 const savedReport = {
   id: "saved", name: "Example", updatedAt: "2026-11-27T12:00:00Z", definition: {
@@ -56,17 +56,23 @@ const savedReport = {
   },
 };
 
-function setup(overrides = {}) {
+function setup({ verifyResult, ...overrides } = {}) {
   const states = [];
   const cancellations = [];
+  const verifications = [];
   const runner = createPivotRunner({
     start: async () => accepted("first"),
     confirmReport: async () => {},
     read: async (id) => completed(id),
+    verifyResult: async (id, body, signal) => {
+      verifications.push({ id, body });
+      return verifyResult ? verifyResult(id, body, signal) : 10_000;
+    },
     cancel: async (id) => { cancellations.push(id); },
     ...overrides,
   }, (state) => { states.push(state); });
-  return { runner, states, cancellations };
+  test.after(() => runner.dispose());
+  return { runner, states, cancellations, verifications };
 }
 
 test("Cancel aborts polling and drops a completion already in flight", async () => {
@@ -196,7 +202,7 @@ test("a timed-out refresh retains the same result and timestamp after both acces
   const reads = [];
   const checkedReports = [];
   let attempt = 0;
-  const { runner, states } = setup({
+  const { runner, states, verifications } = setup({
     refresh: async () => ({ ...accepted(attempt++ === 0 ? "timeout" : "retry"), report: savedReport }),
     confirmReport: (id) => { checkedReports.push(id); return proof.promise; },
     read: async (id) => {
@@ -215,7 +221,8 @@ test("a timed-out refresh retains the same result and timestamp after both acces
   await setImmediate();
   assert.equal(states.at(-1).kind, "timeout");
   assert.equal(states.at(-1).snapshot, undefined);
-  assert.deepEqual(reads, ["first", "timeout", "first"]);
+  assert.deepEqual(reads, ["first", "timeout"]);
+  assert.deepEqual(verifications, [{ id: "first", body: { proof: "proof-for-first", definition } }]);
   assert.deepEqual(checkedReports, [savedReport.id]);
   proof.resolve();
   await setImmediate();
@@ -226,6 +233,84 @@ test("a timed-out refresh retains the same result and timestamp after both acces
   assert.equal(states.at(-1).status, "ready");
   assert.equal(states.at(-1).snapshot.queryId, "retry");
   assert.notEqual(states.at(-1).snapshot, previous);
+});
+
+test("a refresh proves the definition from its completed receipt even after the saved definition changes", async () => {
+  const edited = { ...definition, rows: ["other-row"] };
+  const updatedReport = { ...savedReport, definition: { ...savedReport.definition, pivot: edited } };
+  let attempts = 0;
+  const { runner, states, verifications } = setup({
+    refresh: async () => ++attempts === 1 ? { ...accepted("completed-refresh"), report: savedReport }
+      : { ...accepted("evicted-refresh"), report: updatedReport },
+    read: async (id) => {
+      if (id === "evicted-refresh") throw new PivotRequestError("Query not found.", undefined, "query_not_found");
+      return completed(id);
+    },
+  });
+  await runner.refresh(savedReport.id, () => {}, edited);
+  const previous = states.at(-1).snapshot;
+  await runner.refresh(savedReport.id, () => {}, edited);
+  await setImmediate();
+  assert.equal(states.at(-1).snapshot, previous);
+  assert.deepEqual(verifications, [{ id: "completed-refresh", body: { proof: "proof-for-completed-refresh", definition } }]);
+});
+
+test("an expired or revoked proof is discarded for subsequent retries", async () => {
+  const { runner, states, verifications } = setup({
+    refresh: async () => { throw new PivotRequestError("Database busy.", undefined, "query_busy"); },
+    verifyResult: async () => {
+      throw new PivotRequestError("Result unavailable.", undefined, "result_proof_unavailable");
+    },
+  });
+  runner.run(definition);
+  await setImmediate();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await runner.refresh(savedReport.id, () => {});
+    await setImmediate();
+    assert.equal(states.at(-1).snapshot, undefined);
+  }
+  assert.equal(verifications.length, 1);
+});
+
+test("a retained grid disappears when its proof expires without another refresh", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { runner, states, verifications } = setup({
+    refresh: async () => { throw new PivotRequestError("Query timed out.", undefined, "query_timeout"); },
+  });
+  runner.run(definition);
+  await setImmediate();
+  await runner.refresh(savedReport.id, () => {});
+  await setImmediate();
+  assert.ok(states.at(-1).snapshot);
+  t.mock.timers.tick(10_000);
+  assert.equal(states.at(-1).kind, "timeout");
+  assert.equal(states.at(-1).snapshot, undefined);
+  await runner.refresh(savedReport.id, () => {});
+  assert.equal(verifications.length, 1);
+});
+
+test("a late proof cannot replace a newer result or publish after session disposal", async () => {
+  for (const dispose of [false, true]) {
+    const pending = Promise.withResolvers();
+    let signal;
+    const { runner, states } = setup({
+      refresh: async () => { throw new PivotRequestError("Database busy.", undefined, "query_busy"); },
+      start: async ({ datasetId }) => accepted(datasetId),
+      verifyResult: (_id, _body, controllerSignal) => { signal = controllerSignal; return pending.promise; },
+    });
+    runner.run(definition);
+    await setImmediate();
+    await runner.refresh(savedReport.id, () => {});
+    if (dispose) runner.dispose();
+    else runner.run({ ...definition, datasetId: "newer" });
+    await setImmediate();
+    const latest = states.at(-1);
+    assert.ok(signal.aborted);
+    if (!dispose) assert.equal(latest.snapshot.queryId, "newer");
+    pending.resolve(10_000);
+    await setImmediate();
+    assert.equal(states.at(-1), latest);
+  }
 });
 
 test("budget failures retain their reason and show a prior result only after access checks", async () => {
@@ -257,9 +342,9 @@ test("budget failures retain their reason and show a prior result only after acc
   }
 });
 
-test("access loss clears a result even if its prior query could still be read", async () => {
+test("explicit refresh denial clears a result even if its prior proof could be verified", async () => {
   const reads = [];
-  const { runner, states } = setup({
+  const { runner, states, verifications } = setup({
     refresh: async () => { throw new PivotRequestError("Report not found.", undefined, "report_not_found"); },
     read: async (id) => { reads.push(id); return completed(id); },
   });
@@ -270,26 +355,32 @@ test("access loss clears a result even if its prior query could still be read", 
   assert.equal(states.at(-1).kind, "access");
   assert.equal(states.at(-1).snapshot, undefined);
   assert.deepEqual(reads, ["first"]);
+  assert.deepEqual(verifications, []);
   runner.run(definition);
   assert.equal(states.at(-1).snapshot, undefined);
 });
 
-test("lost connectivity shows a distinct state and hides a result whose access cannot be checked", async () => {
+test("lost verification hides a result until a retry can confirm access again", async () => {
   let disconnected = false;
   const { runner, states } = setup({
     refresh: async () => { throw new TypeError("Failed to fetch"); },
-    read: async (id) => {
+    verifyResult: async () => {
       if (disconnected) throw new TypeError("Failed to fetch");
-      return completed(id);
+      return 10_000;
     },
   });
   runner.run(definition);
   await setImmediate();
+  const previous = states.at(-1).snapshot;
   disconnected = true;
   runner.refresh(savedReport.id, () => {});
   await setImmediate();
   assert.equal(states.at(-1).kind, "connection");
   assert.equal(states.at(-1).snapshot, undefined);
+  disconnected = false;
+  await runner.refresh(savedReport.id, () => {});
+  await setImmediate();
+  assert.equal(states.at(-1).snapshot, previous);
 });
 
 test("changing reports aborts pending result verification even if the response still arrives", async () => {
@@ -297,7 +388,7 @@ test("changing reports aborts pending result verification even if the response s
   let proofSignal;
   const { runner, states } = setup({
     refresh: async () => ({ ...accepted("second"), report: savedReport }),
-    confirmReport: (_id, signal) => { proofSignal = signal; return pending.promise; },
+    verifyResult: (_id, _body, signal) => { proofSignal = signal; return pending.promise; },
     read: (id) => id === "second" ? new Promise(() => {}) : Promise.resolve(completed(id)),
   });
   runner.run(definition);
@@ -306,19 +397,20 @@ test("changing reports aborts pending result verification even if the response s
   await setImmediate();
   runner.cancel();
   runner.clear();
-  pending.resolve();
+  pending.resolve(10_000);
   await setImmediate();
   assert.equal(proofSignal.aborted, true);
   assert.deepEqual(states.at(-1), { status: "idle" });
 });
 
-test("reopening a report hides its cached result until the query and report are authorized", async () => {
+test("reopening a report hides its cached result until both the proof and report are authorized", async () => {
   const proof = Promise.withResolvers();
   let checks = 0;
   const { runner, states } = setup({
     confirmReport: (id) => {
       assert.equal(id, savedReport.id);
-      return ++checks === 1 ? proof.promise : Promise.reject(new Error("Report access changed"));
+      return ++checks === 1 ? proof.promise
+        : Promise.reject(new PivotRequestError("Report access changed", undefined, "report_forbidden"));
     },
   });
   runner.run(definition);

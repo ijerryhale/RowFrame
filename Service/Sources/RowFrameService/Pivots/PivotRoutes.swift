@@ -142,12 +142,12 @@ struct PivotRoutes: Sendable {
         let definition: PivotRequest
     }
 
-    private func verifyResult(_ request: Request) async throws -> HTTPStatus {
+    private func verifyResult(_ request: Request) async throws -> Response {
         let (id, session, access) = try queryIdentity(request)
         guard let input = try? request.content.decode(ResultVerification.self) else { throw PivotJobs.proofUnavailable }
-        try await jobs.verifyResult(id, proof: input.proof, definition: input.definition,
-                                    session: session, access: access, on: request.eventLoop)
-        return .noContent
+        let remaining = try await jobs.verifyResult(id, proof: input.proof, definition: input.definition,
+                                                    session: session, access: access, on: request.eventLoop)
+        return Response(status: .noContent, headers: ["X-RowFrame-Result-Proof-TTL-Ms": String(remaining)])
     }
 
     private func cancel(_ request: Request) async throws -> HTTPStatus {

@@ -2849,6 +2849,8 @@ export interface operations {
             /** @description The original session remains authorized for the completed result. */
             204: {
                 headers: {
+                    /** @description Remaining lifetime of this proof in milliseconds, rounded down. A verification does not extend it. */
+                    "X-RowFrame-Result-Proof-TTL-Ms": number;
                     [name: string]: unknown;
                 };
                 content?: never;
