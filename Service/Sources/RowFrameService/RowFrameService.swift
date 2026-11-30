@@ -91,7 +91,7 @@ enum RowFrameService {
 
         let v1 = app.grouped("api", "v1")
         let authentication = try BrowserAuthentication.configure(app, certificatePath: certificatePath)
-        let sessionLifetime = try BrowserSessions.configuredLifetime(for: app.environment)
+        let sessionLifetime = try BrowserSessions.configuredLifetime()
         let rowPolicy = WorkspaceRowPolicy(file: Environment.get("ROWFRAME_FIXTURE_ROW_POLICY_FILE"),
                                            memberships: authentication.memberships)
         BrowserAuthRoutes(authentication: authentication, sessionLifetime: sessionLifetime, rowPolicy: rowPolicy).register(on: app, v1: v1)

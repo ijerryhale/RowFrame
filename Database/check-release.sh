@@ -15,6 +15,10 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --staging ) ]]; then
+    printf 'Usage: bash Database/check-release.sh [--staging]\n' >&2
+    exit 2
+fi
 export ROWFRAME_TEST_MYSQL_VERSION=26.10.0.1
 ROWFRAME_MYSQL_VERIFIER="$(swift build --package-path Service --configuration release --show-bin-path)/RowFrameService"
 export ROWFRAME_MYSQL_VERIFIER
@@ -31,5 +35,9 @@ export ROWFRAME_TLS_KEY="$tls_dir/server-key.pem"
 export ROWFRAME_OIDC_TRUST_FILE="$tls_dir/ca.pem"
 export NODE_EXTRA_CA_CERTS="$ROWFRAME_OIDC_TRUST_FILE"
 
-bash Database/check-workspace-workflow.sh
-bash Database/check-workspace-workflow.sh --report-migrations
+if [[ $# -eq 1 ]]; then
+    bash Database/check-workspace-workflow.sh --staging
+else
+    bash Database/check-workspace-workflow.sh
+    bash Database/check-workspace-workflow.sh --report-migrations
+fi

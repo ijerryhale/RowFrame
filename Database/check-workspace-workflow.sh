@@ -18,12 +18,12 @@ umask 077
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 unset ROWFRAME_OIDC_CONFIG_FILE
 if [[ $# -gt 1 ]]; then
-    printf 'Usage: bash Database/check-workspace-workflow.sh [--browser|--browser=safari|--browser=edge|--browsers|--report-migrations]\n' >&2
+    printf 'Usage: bash Database/check-workspace-workflow.sh [--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging]\n' >&2
     exit 2
 fi
 verification_mode=${1:-}
 case "$verification_mode" in
-    ''|--browser|--browser=safari|--browser=edge|--browsers|--report-migrations) ;;
+    ''|--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging) ;;
     *) printf 'Unknown verification mode: %s\n' "$verification_mode" >&2; exit 2 ;;
 esac
 
@@ -45,9 +45,11 @@ npm --prefix API run check
 
 export ROWFRAME_MYSQL_HOST=127.0.0.1
 export ROWFRAME_MYSQL_PORT=${ROWFRAME_RF15_MYSQL_PORT:-33306}
-node --input-type=module <<'JS'
+export MYSQLDUMP_BIN=${MYSQLDUMP_BIN:-"$(dirname "$(command -v "$mysqld_bin")")/mysqldump"}
+node --input-type=module - "$verification_mode" <<'JS'
 import { createServer } from "node:net";
-const ports = [8443, 8444, 8445, Number(process.env.ROWFRAME_MYSQL_PORT)];
+const httpsPorts = process.argv[2] === "--staging" ? [8446, 8447] : [8443, 8444, 8445];
+const ports = [...httpsPorts, Number(process.env.ROWFRAME_MYSQL_PORT)];
 for (const port of ports) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid fixture port.");
   const server = createServer();
@@ -139,6 +141,7 @@ if [[ -n ${ROWFRAME_TEST_MYSQL_VERSION:-} ]]; then
     printf 'Verified MySQL %s.\n' "$actual_version"
 fi
 "${mysql[@]}" < Database/fixture.sql
+"${mysql[@]}" < Database/report-store.sql
 if [[ "$verification_mode" == --report-migrations ]]; then
     # Recreate the scoped store before its dataset and subject columns were widened.
     "${mysql[@]}" --execute='ALTER TABLE rowframe_reports.saved_reports
@@ -172,6 +175,13 @@ GRANT SELECT ON rowframe_fixture_rf15.approved_orders TO 'rowframe_query'@'127.0
 SQL
 "${mysql[@]}" < Database/catalog-fixture.sql
 rm "$work/init.sql" "$work/root-password"
+
+if [[ "$verification_mode" == --staging ]]; then
+    bash Service/package-release.sh "$work/releases/initial"
+    bash Service/package-release.sh "$work/releases/candidate"
+    node Identity/check-staging.mjs "$work"
+    exit
+fi
 
 node --input-type=module - "$work" <<'JS'
 import { writeFileSync } from "node:fs";

@@ -86,8 +86,8 @@ actor BrowserSessions {
         self.authentication = authentication
     }
 
-    static func configuredLifetime(for environment: Environment) throws -> Int {
-        guard environment == .development, let value = Environment.get("ROWFRAME_SESSION_LIFETIME_SECONDS") else {
+    static func configuredLifetime() throws -> Int {
+        guard let value = Environment.get("ROWFRAME_SESSION_LIFETIME_SECONDS") else {
             return defaultLifetime
         }
         guard let seconds = Int(value), (1 ... defaultLifetime).contains(seconds) else {

@@ -73,9 +73,9 @@ budgets after the staging hardware and pilot workloads are known.
 
 ## Dependencies for later slices
 
-- RF46 and RF47 can exercise configured identity and access against synthetic
-  accounts. The real issuer, callback registration, participant roster, and
-  data policy are required before RF51 can validate live staging access.
+- RF51 exercises configured OIDC sessions, restart, and recovery on the local
+  staging rehearsal. Hosted verification requires the actual host, issuer,
+  callback registration, and workspace access policy. [Staging deployment](staging-deployment.md)
 - RF50 pins the synthetic release gate to MySQL 26.10.0.1. A hosted deployment
   has its own MySQL version and release qualification. [Run the release checks](local-development.md#run-the-release-checks)
 - RF52 requires the approved pilot dataset and its grain, keys, grants, and

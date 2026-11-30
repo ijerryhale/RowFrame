@@ -137,6 +137,7 @@ macOS CI job.
 
 The gate uses the synthetic rehearsal data. Hosted staging and browser
 qualification use their own acceptance checks.
+[Staging rehearsal and deployment instructions](staging-deployment.md)
 
 ## Configured OIDC rehearsal
 
