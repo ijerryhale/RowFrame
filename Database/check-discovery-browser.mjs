@@ -10,6 +10,8 @@
 //  SPDX-License-Identifier: AGPL-3.0-only
 //
 
+// Drive the browser through dataset discovery and publication, including paging, keyboard focus, and draft recovery.
+
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";

@@ -12,6 +12,9 @@
 #  SPDX-License-Identifier: AGPL-3.0-only
 #
 
+# Start a disposable MySQL fixture and local services for end-to-end checks.
+# The selected mode determines which SQL, API, migration, or browser scenarios run.
+
 set -euo pipefail
 umask 077
 

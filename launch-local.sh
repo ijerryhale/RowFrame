@@ -12,6 +12,9 @@
 #  SPDX-License-Identifier: AGPL-3.0-only
 #
 
+# Build and start the development service and fixture sign-in providers over HTTPS.
+# Keep this launcher running during the browser session. Ctrl+C stops its child processes.
+
 set -euo pipefail
 
 fail() {

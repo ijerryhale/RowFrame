@@ -10,6 +10,8 @@
 //  SPDX-License-Identifier: AGPL-3.0-only
 //
 
+// Exercise reports built from discovered tables as their metadata, labels, or access grants change.
+
 import assert from "node:assert/strict";
 import { savedDefinition } from "./report-fixture.mjs";
 import { execFileSync } from "node:child_process";

@@ -10,6 +10,8 @@
 //  SPDX-License-Identifier: AGPL-3.0-only
 //
 
+// Check how composite keys, cardinality evidence, and administrator approval determine which joins are usable.
+
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";

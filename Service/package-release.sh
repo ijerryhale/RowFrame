@@ -12,6 +12,8 @@
 #  SPDX-License-Identifier: AGPL-3.0-only
 #
 
+# Collect the built release service and web assets in the new directory supplied by the caller.
+
 set -euo pipefail
 
 if [[ $# -ne 1 || -z "$1" ]]; then

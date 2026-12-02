@@ -10,6 +10,8 @@
 //  SPDX-License-Identifier: AGPL-3.0-only
 //
 
+// Compare pivot cells with SQL and exercise member paging and changes to session or source access.
+
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";

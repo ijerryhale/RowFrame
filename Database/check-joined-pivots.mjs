@@ -10,6 +10,8 @@
 //  SPDX-License-Identifier: AGPL-3.0-only
 //
 
+// Compare joined pivots and refreshed reports with SQL, including unmatched rows and changes to access.
+
 import assert from "node:assert/strict";
 import { savedDefinition } from "./report-fixture.mjs";
 import { execFileSync } from "node:child_process";

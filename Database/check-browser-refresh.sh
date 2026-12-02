@@ -12,6 +12,9 @@
 #  SPDX-License-Identifier: AGPL-3.0-only
 #
 
+# Temporarily insert fixture data so an operator can compare a browser refresh with SQL.
+# Keep the script open through the final prompt so its cleanup can remove the test data.
+
 set -euo pipefail
 
 : "${ROWFRAME_MYSQL_TEST_ADMIN_CNF:?Set ROWFRAME_MYSQL_TEST_ADMIN_CNF to a private local MySQL administrator option file.}"

@@ -10,6 +10,8 @@
 //  SPDX-License-Identifier: AGPL-3.0-only
 //
 
+// Shared assertions for pivot axis paths, hierarchy depth, and detail positions.
+
 import assert from "node:assert/strict";
 
 function pathMembers(members) {

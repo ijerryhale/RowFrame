@@ -10,6 +10,8 @@
 //  SPDX-License-Identifier: AGPL-3.0-only
 //
 
+// Compare grouped measures, shares, and refreshed report totals with independent SQL results.
+
 import assert from "node:assert/strict";
 import { savedDefinition } from "./report-fixture.mjs";
 import { execFileSync } from "node:child_process";

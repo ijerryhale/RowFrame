@@ -12,6 +12,9 @@
 #  SPDX-License-Identifier: AGPL-3.0-only
 #
 
+# Run release verification against the expected MySQL version. The default workflow
+# also checks report migrations. Optional modes select staging, pilot SQL, or qualification checks.
+
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."

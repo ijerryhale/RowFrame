@@ -12,6 +12,10 @@
 #  SPDX-License-Identifier: AGPL-3.0-only
 #
 
+# Prompt for MySQL root access over the local socket to seed the persistent fixture,
+# apply report migrations, and grant the two loopback accounts their runtime permissions.
+# Reuse the passwords in .mysql so the service can authenticate after provisioning.
+
 set -euo pipefail
 umask 077
 

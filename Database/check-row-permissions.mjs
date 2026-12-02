@@ -10,6 +10,8 @@
 //  SPDX-License-Identifier: AGPL-3.0-only
 //
 
+// Compare visible members and totals with SQL filtered to the rows each role can access.
+
 import assert from "node:assert/strict";
 import { savedDefinition } from "./report-fixture.mjs";
 import { execFileSync } from "node:child_process";

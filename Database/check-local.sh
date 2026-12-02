@@ -12,6 +12,9 @@
 #  SPDX-License-Identifier: AGPL-3.0-only
 #
 
+# Check a provisioned local fixture using the built Swift verifier and MySQL client.
+# Compare exact values, reject an unrelated CA, and exercise both runtime accounts’ grants.
+
 set -euo pipefail
 umask 077
 

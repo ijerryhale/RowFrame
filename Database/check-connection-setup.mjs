@@ -10,6 +10,8 @@
 //  SPDX-License-Identifier: AGPL-3.0-only
 //
 
+// Exercise the administrator setup flow from testing a candidate connection through saving it and running a pivot.
+
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";

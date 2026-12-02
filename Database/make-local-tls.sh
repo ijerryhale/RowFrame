@@ -12,6 +12,9 @@
 #  SPDX-License-Identifier: AGPL-3.0-only
 #
 
+# Generate the CA certificate, server certificate, and private key for local MySQL TLS.
+# The output directory is supplied by the caller. MySQL must be configured to use the files.
+
 set -euo pipefail
 umask 077
 

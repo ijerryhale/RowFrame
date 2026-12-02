@@ -10,6 +10,8 @@
 //  SPDX-License-Identifier: AGPL-3.0-only
 //
 
+// Drive staging sign-in and grid workflows in supported browsers and measure benchmark runs.
+
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { signIn } from "../Identity/fixture-browser.mjs";

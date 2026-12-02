@@ -10,6 +10,8 @@
 //  SPDX-License-Identifier: AGPL-3.0-only
 //
 
+// Check calendar and fiscal groupings, including daylight-saving boundaries and saved date selections.
+
 import assert from "node:assert/strict";
 import { savedDefinition } from "./report-fixture.mjs";
 import { execFileSync } from "node:child_process";

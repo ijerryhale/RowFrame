@@ -10,6 +10,8 @@
 //  SPDX-License-Identifier: AGPL-3.0-only
 //
 
+// Test whether connection profiles retain workspace routing and recover when a replacement profile fails.
+
 import assert from "node:assert/strict";
 import { savedDefinition } from "./report-fixture.mjs";
 import { execFile, execFileSync } from "node:child_process";
