@@ -16,6 +16,11 @@ set -euo pipefail
 umask 077
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --driver ) ]]; then
+    printf 'Usage: bash Database/check-postgres-fixture.sh [--driver]\n' >&2
+    exit 2
+fi
+
 bin=${POSTGRES_BIN_DIR:-}
 if [[ -z "$bin" ]]; then
     if ! initdb=$(command -v initdb); then
@@ -89,6 +94,7 @@ admin=("${psql[@]}" -h "$work" -p "$port" -U rowframe_fixture_admin)
 password=$(openssl rand -hex 32)
 printf "ALTER ROLE rowframe_query PASSWORD '%s';\n" "$password" | "${admin[@]}" -d rowframe_fixture
 printf 'localhost:%s:rowframe_fixture:rowframe_query:%s\n' "$port" "$password" > "$work/pgpass"
+printf '%s\n' "$password" > "$work/reporting-password"
 unset password
 
 connection="host=localhost hostaddr=127.0.0.1 port=$port dbname=rowframe_fixture user=rowframe_query"
@@ -114,3 +120,10 @@ fi
 printf 'Verified %s on loopback port %s.\n' "$server_version" "$port"
 printf 'Approved view over verified TLS: 5 rows totaling 734.35. Restricted SQL reference: 4 rows totaling 675.35.\n'
 printf 'Base-table reads, view writes, and plaintext connections denied.\n'
+
+if [[ ${1:-} == --driver ]]; then
+    bash Database/make-local-tls.sh "$work/other-tls" 'RowFrame Untrusted Fixture CA' > "$work/other-tls.log" 2>&1 ||
+        { cat "$work/other-tls.log" >&2; exit 1; }
+    ROWFRAME_TEST_POSTGRES_FIXTURE="$work" ROWFRAME_TEST_POSTGRES_PORT="$port" \
+        swift test --package-path Service --force-resolved-versions --filter PostgresNIOIntegrationTests
+fi

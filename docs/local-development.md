@@ -156,6 +156,24 @@ cluster. Set `ROWFRAME_TEST_POSTGRES_PORT` to an unused port if needed. The
 check uses `psql` and leaves the app's existing server and data directory
 alone. [RF55 targets and baseline](rf55-postgres-targets.md)
 
+Add `--driver` to run the PostgresNIO integration checks against the same
+disposable fixture. The check builds the Swift tests and covers typed binds,
+exact numeric results, certificate and hostname checks, startup deadlines,
+and live query cancellation and recovery.
+
+```sh
+POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
+  bash Database/check-postgres-fixture.sh --driver
+```
+
+For a copied checkout, set `SWIFTPM_BUILD_DIR` to a fresh local directory to
+build the test bundle there.
+
+The connector uses PostgreSQL's direct TLS negotiation with the `postgresql`
+ALPN. It dials the vetted address and completes certificate and endpoint
+verification before PostgresNIO starts authentication. Cancellation uses a
+separate verified connection under the same reporting role. [PostgreSQL direct TLS](https://www.postgresql.org/docs/19/libpq-connect.html#LIBPQ-CONNECT-SSLNEGOTIATION)
+
 ## Configured OIDC rehearsal
 
 Set `ROWFRAME_OIDC_CONFIG_FILE` to an operator-controlled JSON file to enable
