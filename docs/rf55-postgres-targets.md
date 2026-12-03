@@ -28,14 +28,14 @@ at that boundary and run the same API acceptance checks with its own fixture.
 ## MySQL release baseline
 
 The retained target is MySQL Community Server `26.10.0.1`, using the optimized
-RowFrame service and compiled web assets. The existing release gate starts two
+RowFrame service and compiled web assets. The MySQL release checks start two
 disposable MySQL clusters, one for the workspace workflow and one for the
 current-format report migration check. See the
 [build and release commands](local-development.md#run-the-release-checks).
 
 ```sh
 MYSQL_BIN=/usr/local/mysql/bin/mysql MYSQLD_BIN=/usr/local/mysql/bin/mysqld \
-  bash Database/check-release.sh
+  bash Database/check-release.sh --mysql-only
 ```
 
 On December 3, 2026, both workflows passed from revision `ebf46ef` on

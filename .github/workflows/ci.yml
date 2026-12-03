@@ -112,6 +112,12 @@ jobs:
           mkdir "$mysql_root"
           tar -xzf "$package" --strip-components 1 -C "$mysql_root"
           printf 'MYSQL_BIN=%s/bin/mysql\nMYSQLD_BIN=%s/bin/mysqld\n' "$mysql_root" "$mysql_root" >> "$GITHUB_ENV"
-      - name: Gate release on live MySQL and report migrations
+      - name: Install PostgreSQL 19 fixture tools
+        if: matrix.os == 'macos-26'
+        shell: bash
+        run: |
+          brew install postgresql@19
+          printf 'POSTGRES_BIN_DIR=%s/bin\n' "$(brew --prefix postgresql@19)" >> "$GITHUB_ENV"
+      - name: Gate release on both live database engines
         if: matrix.os == 'macos-26'
         run: bash Database/check-release.sh

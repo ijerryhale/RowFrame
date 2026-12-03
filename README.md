@@ -92,9 +92,9 @@ authorization, query cancellation, and saved-report refresh. On macOS, add
 [query and calculation verification](docs/rf44-query-verification.md) and the
 [accessibility and grid benchmark](docs/rf37-verification.md).
 
-The [release checks](docs/local-development.md#run-the-release-checks) run the
-live workflow and verify current-format report upgrades against the pinned
-MySQL version with an optimized service build.
+The release gate runs live MySQL and PostgreSQL checks, verifies MySQL report
+migrations, and exercises mixed workspaces through the optimized service.
+[Release check instructions](docs/local-development.md#run-the-release-checks)
 
 ## Repository guide
 

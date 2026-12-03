@@ -17,13 +17,17 @@ umask 077
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 if [[ $# -gt 1 ]]; then
-    printf 'Usage: bash Database/check-postgres-fixture.sh [--driver|--browser=safari|--browser=edge]\n' >&2
+    printf 'Usage: bash Database/check-postgres-fixture.sh [--driver|--mixed-smoke|--browser=safari|--browser=edge]\n' >&2
     exit 2
 fi
 case ${1:-} in
-    ''|--driver|--browser=safari|--browser=edge) ;;
-    *) printf 'Usage: bash Database/check-postgres-fixture.sh [--driver|--browser=safari|--browser=edge]\n' >&2; exit 2 ;;
+    ''|--driver|--mixed-smoke|--browser=safari|--browser=edge) ;;
+    *) printf 'Usage: bash Database/check-postgres-fixture.sh [--driver|--mixed-smoke|--browser=safari|--browser=edge]\n' >&2; exit 2 ;;
 esac
+with_report_store=false
+if [[ ${1:-} == --driver || ${1:-} == --mixed-smoke ]]; then
+    with_report_store=true
+fi
 
 bin=${POSTGRES_BIN_DIR:-}
 if [[ -z "$bin" ]]; then
@@ -87,7 +91,7 @@ cat > "$data/pg_hba.conf" <<'CONFIG'
 local   all               rowframe_fixture_admin                         trust
 hostssl rowframe_fixture  rowframe_query          127.0.0.1/32           scram-sha-256
 CONFIG
-if [[ ${1:-} == --driver ]]; then
+if "$with_report_store"; then
     printf 'hostssl rowframe_reports rowframe_report_store 127.0.0.1/32 scram-sha-256\n' >> "$data/pg_hba.conf"
 fi
 
@@ -130,12 +134,12 @@ printf 'Verified %s on loopback port %s.\n' "$server_version" "$port"
 printf 'Approved view over verified TLS: 5 rows totaling 734.35. Restricted SQL reference: 4 rows totaling 675.35.\n'
 printf 'Base-table reads, view writes, object creation, and plaintext connections denied.\n'
 
+export ROWFRAME_TEST_POSTGRES_FIXTURE="$work" ROWFRAME_TEST_POSTGRES_PORT="$port" ROWFRAME_TEST_POSTGRES_PSQL="$bin/psql"
 if [[ ${1:-} == --browser=* ]]; then
-    ROWFRAME_TEST_POSTGRES_FIXTURE="$work" ROWFRAME_TEST_POSTGRES_PORT="$port" ROWFRAME_TEST_POSTGRES_PSQL="$bin/psql" \
-        node Database/check-mixed-browser.mjs "${1#*=}"
+    node Database/check-mixed-browser.mjs "${1#*=}"
 fi
 
-if [[ ${1:-} == --driver ]]; then
+if "$with_report_store"; then
     "${admin[@]}" -d postgres -c 'CREATE DATABASE rowframe_reports;'
     writer_password=$(openssl rand -hex 32)
     printf "CREATE ROLE rowframe_report_store LOGIN PASSWORD '%s';\n" "$writer_password" | "${admin[@]}" -d postgres
@@ -157,6 +161,16 @@ SQL
         printf 'Unexpected reporting or report-store privileges: %s\n' "$store_privileges" >&2
         exit 1
     fi
+    export ROWFRAME_POSTGRES_REPORT_STORE_HOST=localhost ROWFRAME_POSTGRES_REPORT_STORE_ADDRESS=127.0.0.1
+    export ROWFRAME_POSTGRES_REPORT_STORE_PORT="$port" ROWFRAME_POSTGRES_REPORT_STORE_CA="$work/tls/ca.pem"
+    export ROWFRAME_POSTGRES_REPORT_STORE_PASSWORD_FILE="$work/report-store-password"
+fi
+
+if [[ ${1:-} == --mixed-smoke ]]; then
+    ROWFRAME_REPORT_STORE_ENGINE=postgresql node Database/check-mixed-workspaces.mjs
+fi
+
+if [[ ${1:-} == --driver ]]; then
     "${admin[@]}" -d rowframe_fixture -f Database/postgres-catalog-fixture.sql
     "${admin[@]}" -d rowframe_fixture -f Database/postgres-join-fixture.sql > "$work/join-fixture.log" 2>&1 ||
         { cat "$work/join-fixture.log" >&2; exit 1; }
@@ -176,11 +190,7 @@ SQL
     fi
     printf '[{"host":"127.0.0.1","port":%s,"address":"127.0.0.1"}]\n' "$mysql_port" > "$work/mysql-network.json"
     status=0
-    ROWFRAME_TEST_POSTGRES_FIXTURE="$work" ROWFRAME_TEST_POSTGRES_PORT="$port" ROWFRAME_TEST_POSTGRES_PSQL="$bin/psql" \
-        ROWFRAME_POSTGRES_REPORT_STORE_HOST=localhost ROWFRAME_POSTGRES_REPORT_STORE_ADDRESS=127.0.0.1 \
-        ROWFRAME_POSTGRES_REPORT_STORE_PORT="$port" ROWFRAME_POSTGRES_REPORT_STORE_CA="$work/tls/ca.pem" \
-        ROWFRAME_POSTGRES_REPORT_STORE_PASSWORD_FILE="$work/report-store-password" \
-        ROWFRAME_MYSQL_HOST=127.0.0.1 ROWFRAME_MYSQL_PORT="$mysql_port" \
+    ROWFRAME_MYSQL_HOST=127.0.0.1 ROWFRAME_MYSQL_PORT="$mysql_port" \
         ROWFRAME_MYSQL_PROFILE_DIR="$work/mysql-profiles" ROWFRAME_MYSQL_NETWORK_POLICY_FILE="$work/mysql-network.json" \
         swift test --package-path Service --force-resolved-versions --filter PostgresNIOIntegrationTests > "$work/driver.log" 2>&1 || status=$?
 

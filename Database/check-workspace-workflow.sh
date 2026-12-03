@@ -21,12 +21,12 @@ umask 077
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 unset ROWFRAME_OIDC_CONFIG_FILE
 if [[ $# -gt 1 ]]; then
-    printf 'Usage: bash Database/check-workspace-workflow.sh [--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql|--qualify|--postgres-driver|--postgres-browser=safari|--postgres-browser=edge]\n' >&2
+    printf 'Usage: bash Database/check-workspace-workflow.sh [--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql|--qualify|--postgres-driver|--mixed-smoke|--postgres-browser=safari|--postgres-browser=edge]\n' >&2
     exit 2
 fi
 verification_mode=${1:-}
 case "$verification_mode" in
-    ''|--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql|--qualify|--postgres-driver|--postgres-browser=safari|--postgres-browser=edge) ;;
+    ''|--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql|--qualify|--postgres-driver|--mixed-smoke|--postgres-browser=safari|--postgres-browser=edge) ;;
     *) printf 'Unknown verification mode: %s\n' "$verification_mode" >&2; exit 2 ;;
 esac
 
@@ -186,6 +186,10 @@ rm "$work/init.sql" "$work/root-password"
 case "$verification_mode" in
     --postgres-driver)
         ROWFRAME_TEST_MIXED_ENGINES=1 bash Database/check-postgres-fixture.sh --driver
+        exit
+        ;;
+    --mixed-smoke)
+        ROWFRAME_TEST_MIXED_ENGINES=1 ROWFRAME_MYSQL_VERIFIER="$verifier" bash Database/check-postgres-fixture.sh --mixed-smoke
         exit
         ;;
     --staging|--pilot-sql|--qualify)

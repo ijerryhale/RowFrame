@@ -12,18 +12,18 @@
 #  SPDX-License-Identifier: AGPL-3.0-only
 #
 
-# Run release verification against the expected MySQL version. The default workflow
-# also checks report migrations. Optional modes select staging, pilot SQL, or qualification checks.
+# Run the live database release gates, report migrations, and a mixed-workspace smoke test.
 
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 mode=${1:-}
-if [[ $# -gt 1 || ( -n "$mode" && "$mode" != --staging && "$mode" != --pilot-sql && "$mode" != --qualify ) ]]; then
-    printf 'Usage: bash Database/check-release.sh [--staging|--pilot-sql|--qualify]\n' >&2
+if [[ $# -gt 1 || ( -n "$mode" && "$mode" != --mysql-only && "$mode" != --staging && "$mode" != --pilot-sql && "$mode" != --qualify ) ]]; then
+    printf 'Usage: bash Database/check-release.sh [--mysql-only|--staging|--pilot-sql|--qualify]\n' >&2
     exit 2
 fi
 export ROWFRAME_TEST_MYSQL_VERSION=26.10.0.1
+export ROWFRAME_REPORT_STORE_ENGINE=mysql
 ROWFRAME_MYSQL_VERIFIER="$(swift build --package-path Service --configuration release --show-bin-path)/RowFrameService"
 export ROWFRAME_MYSQL_VERIFIER
 if [[ ! -x "$ROWFRAME_MYSQL_VERIFIER" ]]; then
@@ -45,9 +45,20 @@ else
 fi
 export NODE_EXTRA_CA_CERTS="$ROWFRAME_OIDC_TRUST_FILE"
 
-if [[ -n "$mode" ]]; then
-    bash Database/check-workspace-workflow.sh "$mode"
-else
-    bash Database/check-workspace-workflow.sh
-    bash Database/check-workspace-workflow.sh --report-migrations
-fi
+case "$mode" in
+    --staging|--pilot-sql|--qualify)
+        bash Database/check-workspace-workflow.sh "$mode"
+        ;;
+    ''|--mysql-only)
+        printf '\nMySQL workspace checks\n'
+        bash Database/check-workspace-workflow.sh
+        printf '\nMySQL report migrations\n'
+        bash Database/check-workspace-workflow.sh --report-migrations
+        if [[ -z "$mode" ]]; then
+            printf '\nPostgreSQL live driver checks\n'
+            bash Database/check-workspace-workflow.sh --postgres-driver
+            printf '\nMixed-workspace HTTPS smoke test\n'
+            bash Database/check-workspace-workflow.sh --mixed-smoke
+        fi
+        ;;
+esac

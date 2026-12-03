@@ -91,16 +91,18 @@ secret and TLS key are local ignored files.
 
 GitHub Actions builds the client and service, runs the core tests, and checks
 the HTTPS shell, published schema, fixture sign-in, dataset access, and CSRF
-protection on macOS and Linux. The macOS job also runs the live MySQL release
-checks with the optimized service.
+protection on macOS and Linux. The macOS job gates release on both live
+database engines and runs the HTTPS smoke test with the optimized service.
 
 ## Run the release checks
 
-Use MySQL Community Server `26.10.0.1`, the RF45 rehearsal target. Check the
-full version with `mysqld --version-with-update`. Install Swift, Node.js with
-npm, and OpenSSL. The commands use the MySQL binaries on `PATH` or the
-absolute paths in `MYSQL_BIN` and `MYSQLD_BIN`. GitHub Actions verifies the
-SHA-256 of the pinned Oracle archive before extracting it. [MySQL Community Server downloads](https://dev.mysql.com/downloads/mysql/)
+Use MySQL Community Server `26.10.0.1` and PostgreSQL major version `19`.
+Check the MySQL version with `mysqld --version-with-update`. Install Swift,
+Node.js with npm, and OpenSSL. Use binaries on `PATH` or set `MYSQL_BIN` and
+`MYSQLD_BIN` to absolute paths and `POSTGRES_BIN_DIR` to the directory
+containing `postgres`, `initdb`, `pg_ctl`, and `psql`. GitHub Actions checks
+the SHA-256 of the Oracle archive and installs PostgreSQL 19 with Homebrew.
+[MySQL downloads](https://dev.mysql.com/downloads/mysql/) · [Homebrew PostgreSQL 19](https://formulae.brew.sh/formula/postgresql@19)
 
 From the repository root, with the local RowFrame processes stopped, run:
 
@@ -113,18 +115,20 @@ swift build --package-path Service --configuration release --force-resolved-vers
 bash Database/check-release.sh
 ```
 
-For a default Oracle installation on macOS, you can point the last command at
-the installed binaries directly.
+On macOS with the Oracle installation and Postgres.app, point the last
+command at the installed binaries directly.
 
 ```sh
 MYSQL_BIN=/usr/local/mysql/bin/mysql MYSQLD_BIN=/usr/local/mysql/bin/mysqld \
+  POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
   bash Database/check-release.sh
 ```
 
-The gate runs two disposable workflows with fresh data directories. It uses
-temporary credentials, the optimized service, and a full version check on
-the running MySQL server. A failure in either check fails the command and the
-macOS CI job.
+For Homebrew PostgreSQL, use `POSTGRES_BIN_DIR="$(brew --prefix postgresql@19)/bin"`.
+Each check starts its own disposable fixture. If a local database already
+uses a fixture port, set `ROWFRAME_RF15_MYSQL_PORT` or
+`ROWFRAME_TEST_POSTGRES_PORT` to an unused port. Any failure stops the gate
+with a nonzero exit status.
 
 - The full workspace workflow provisions an empty report store with the
   checked-in schema and migrations, then exercises report creation and live
@@ -134,6 +138,19 @@ macOS CI job.
   schema, applies the SQL files in `Database/migrations` in order, and reapplies
   them. It checks that stored definitions, ownership, and revision timestamps
   survive, then reopens, edits, and refreshes the migrated report against MySQL.
+- The PostgreSQL driver workflow verifies TLS, read-only access, exact calculations,
+  catalog behavior, cancellation, and reports from both engines on each store.
+- The mixed-workspace smoke test starts the optimized HTTPS service with the
+  PostgreSQL report store. It activates PostgreSQL in one workspace, keeps
+  MySQL active in the other, and uses the same API checks to save, reopen,
+  isolate, and refresh both reports against each engine's reference SQL.
+
+Run `bash Database/check-release.sh --mysql-only` for the MySQL checks and
+migrations. To rerun an individual check with the normal local HTTPS setup,
+use `bash Database/check-workspace-workflow.sh --postgres-driver` or
+`bash Database/check-workspace-workflow.sh --mixed-smoke`. The smoke test
+uses the debug service by default in this mode. Set `ROWFRAME_MYSQL_VERIFIER`
+to select an already built optimized service.
 
 The gate uses the synthetic rehearsal data. Hosted staging and browser
 qualification use their own acceptance checks.
@@ -170,7 +187,6 @@ column privileges, unsupported types, pagination, required inputs, the
 active source, and revalidation after a grant or column type changes.
 The join check compares joined rows with independent SQL and introduces
 a duplicate target key after approval to exercise the runtime guard.
-Run the separate MySQL release gate to verify MySQL queries and migrations.
 
 ```sh
 POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
