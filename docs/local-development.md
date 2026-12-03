@@ -177,10 +177,13 @@ POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
   bash Database/check-postgres-fixture.sh --driver
 ```
 
-Use both disposable database fixtures to check switching between engines.
-The test uses matching schema and view names, saves reports in the MySQL
-report store, and checks that earlier jobs, result proofs, and cursors stay
-invalid after returning to a previous connection.
+Use both disposable database fixtures to verify mixed-engine workspaces
+and connection switching. One service runs a MySQL workspace and a PostgreSQL
+workspace and saves both reports in the MySQL report store. The check reopens
+the reports in new sessions, changes rows in each source, and compares the
+refreshed results with independent SQL. It also checks that earlier jobs,
+result proofs, and cursors stay invalid after returning to a previous
+connection.
 
 ```sh
 POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
@@ -1065,6 +1068,16 @@ owner's verified issuer and subject. Report operations check the current
 catalog and ownership. The API returns an `ETag` for the revision you opened.
 Updates, renames, duplicates, and deletes require that value in `If-Match`.
 If another tab changed the report, reopen it to get the current revision.
+
+A mixed-engine deployment uses one MySQL report store for both reporting
+engines. `ROWFRAME_MYSQL_HOST`, `ROWFRAME_MYSQL_PORT`, and
+`ROWFRAME_MYSQL_CA` configure the store's endpoint and TLS trust.
+`ROWFRAME_MYSQL_REPORT_PASSWORD_FILE` supplies the password for
+`rowframe_report_store`, which needs read and write access to
+`rowframe_reports.saved_reports`. Use approved read-only credentials for
+the data connections in **Connection setup**. Saving writes the definition
+to the store. Refresh runs that definition on the workspace's active
+reporting connection.
 
 The disposable workflow verifies report refresh against SQL, versioned
 settings, concurrent writes, report actions, and isolation across owners and

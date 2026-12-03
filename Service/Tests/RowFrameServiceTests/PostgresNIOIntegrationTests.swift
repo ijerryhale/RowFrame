@@ -11,6 +11,7 @@
 //
 
 import Foundation
+import MySQLKit
 import NIOCore
 import NIOPosix
 import NIOSSL
@@ -1503,6 +1504,336 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         XCTAssertEqual(result.measures.last?.currencyCode, "USD")
     }
 
+    func testMySQLAndPostgresReportsShareOneStoreAcrossWorkspaces() async throws {
+        let fixture = try Fixture()
+        guard ProcessInfo.processInfo.environment["ROWFRAME_TEST_MIXED_ENGINES"] == "1" else {
+            throw XCTSkip("Run Database/check-workspace-workflow.sh --postgres-driver.")
+        }
+        let mysqlWorkspace = FixtureWorkspace.development
+        let postgresWorkspace = FixtureWorkspace.test
+        let profiles = try fixture.savedPostgresProfile(for: postgresWorkspace)
+        let configured = try profiles.activeConnectionProfile(for: postgresWorkspace.id)
+        guard case .mysql = try profiles.activeConnectionProfile(for: mysqlWorkspace.id),
+              case .postgresql = configured else { return XCTFail("Expected two simultaneously active reporting engines.") }
+
+        let datasets = WorkspaceDatasets(rowPolicy: .init(file: nil, memberships: nil), profiles: profiles)
+        let pivots = PivotRoutes(datasets: datasets)
+        let origin = "https://rowframe.test"
+        let workspaces = [mysqlWorkspace, postgresWorkspace]
+        let providers = Dictionary(uniqueKeysWithValues: workspaces.map { workspace in
+            (workspace.id, BrowserOIDC(provider: workspace.provider, redirectURI: origin + "/auth/callback", clientSecret: "unused"))
+        })
+        let authentication = BrowserAuthentication(origin: origin, providers: providers, workspaces: workspaces.map(\.summary),
+                                                   memberships: nil)
+        let sessions = BrowserSessions(jobs: pivots.jobs, lifetime: 60, authentication: authentication)
+        func headers(_ workspace: FixtureWorkspace, _ account: FixtureAccount = .analyst) async -> HTTPHeaders {
+            let identity = OIDCIdentity(issuer: workspace.provider.issuer, subject: account.rawValue)
+            let session = await sessions.startSession(identity: identity, workspace: workspace.id, replacing: nil)
+            return ["Cookie": "\(AuthCookie.session)=\(session.id)", "Origin": origin, "X-CSRF-Token": session.csrfToken]
+        }
+
+        let app = try await Application.make(.testing)
+        do {
+            let routes = app.grouped("api", "v1").grouped(PrivateAPIResponses(), RequireBrowserSession(sessions: sessions),
+                                                         RequireCSRF(origin: origin))
+            DatasetRoutes(datasets: datasets).register(on: routes)
+            pivots.register(on: routes)
+            ReportRoutes(pivots: pivots).register(on: routes)
+
+            let mysql = await headers(mysqlWorkspace)
+            let postgres = await headers(postgresWorkspace)
+            let mysqlPage = try await datasetPage(app, headers: mysql)
+            XCTAssertTrue(mysqlPage.datasets.contains { $0.id == "order-details" })
+            XCTAssertTrue(mysqlPage.datasets.contains { $0.id == "orders" })
+            let pgPage = try await datasetPage(app, headers: postgres)
+            let pgDataset = try XCTUnwrap(pgPage.datasets.first { PostgresDatasetID($0.id)?.kind == .published }?.id)
+            let mysqlDefinition = try sharedStoreDefinition(dataset: "order-details", postgres: false)
+            let pgDefinition = try sharedStoreDefinition(dataset: pgDataset, postgres: true)
+
+            let initial = try await runAndSaveMixedReports(app, fixture: fixture, mysql: mysql, postgres: postgres,
+                                                           mysqlDefinition: mysqlDefinition, pgDefinition: pgDefinition)
+            try assertMixedReportsInMySQL(fixture, mysql: initial.mysql, postgres: initial.postgres)
+            try await assertReportCredentialsAreSeparated(fixture)
+
+            let reopenedMySQL = await headers(mysqlWorkspace)
+            let reopenedPostgres = await headers(postgresWorkspace)
+            try await assertMixedReportAccess(app, report: initial.mysql, headers: reopenedMySQL,
+                                              otherWorkspace: reopenedPostgres, otherOwner: headers(mysqlWorkspace, .peer))
+            try await assertMixedReportAccess(app, report: initial.postgres, headers: reopenedPostgres,
+                                              otherWorkspace: reopenedMySQL, otherOwner: headers(postgresWorkspace, .testAdmin))
+
+            try await refreshAfterFixtureChanges(app, fixture: fixture, mysql: reopenedMySQL, postgres: reopenedPostgres, initial: initial)
+            try assertMixedReportsInMySQL(fixture, mysql: initial.mysql, postgres: initial.postgres)
+            XCTAssertEqual(try profiles.activeConnectionProfile(for: postgresWorkspace.id), configured)
+            try await app.asyncShutdown()
+        } catch {
+            try? await app.asyncShutdown()
+            throw error
+        }
+    }
+
+    private struct MixedReportGroup: Hashable, Decodable {
+        let rowLevel: Int
+        let columnLevel: Int
+        let customer: String?
+        let dimension: String?
+        let amount: String?
+        let count: String
+    }
+
+    private struct MixedSavedReports {
+        let mysql: SavedReport
+        let postgres: SavedReport
+        let mysqlGroups: Set<MixedReportGroup>
+        let postgresGroups: Set<MixedReportGroup>
+    }
+
+    private func sharedStoreDefinition(dataset: String, postgres: Bool) throws -> ReportDefinition {
+        let column = postgres ? "sales-channel" : "product-line"
+        let reportInput = postgres ? """
+            [{"inputId":"order-period","lower":{"type":"date","value":"2024-02-12"},
+                                      "upper":{"type":"date","value":"2024-02-12"}}]
+            """ : "[]"
+        let dateFilter = postgres ? "" : """
+            ,{"fieldId":"order-date","operator":"equals","value":{"type":"date","value":"2024-02-12"}}
+            """
+        let pivot = try JSONDecoder().decode(PivotRequest.self, from: Data("""
+            {"datasetId":"\(dataset)","rows":["customer"],"columns":["\(column)"],
+             "measures":["sum-line-amount","row-count"],"inputs":\(reportInput),
+             "filters":[{"fieldId":"customer","operator":"equals","value":{"type":"member","value":"124"}}\(dateFilter)]}
+            """.utf8))
+        return .init(formatVersion: 2, pivot: pivot, display: .init(memberLabels: .both, measureAxis: .rows, excludeZeros: true),
+                     layout: .init(levels: [.init(fieldId: column, direction: .desc, measureId: "sum-line-amount", subtotal: false)],
+                                   showRowTotals: true, showColumnTotals: false, showGrandTotal: true))
+    }
+
+    private func runAndSaveMixedReports(_ app: Application, fixture: Fixture, mysql: HTTPHeaders, postgres: HTTPHeaders,
+                                         mysqlDefinition: ReportDefinition, pgDefinition: ReportDefinition) async throws -> MixedSavedReports {
+        func start(_ definition: ReportDefinition, _ headers: HTTPHeaders) async throws -> String {
+            let response = try await sendJoinFixture(.POST, "/api/v1/pivots", body: definition.pivot, app: app, headers: headers)
+            XCTAssertEqual(response.status, .accepted)
+            return try response.content.decode(PivotJobStatus.self).queryId
+        }
+        func save(_ definition: ReportDefinition, _ headers: HTTPHeaders) async throws -> SavedReport {
+            let request = SaveReportRequest(name: "February sales", definition: definition)
+            let response = try await sendJoinFixture(.POST, "/api/v1/reports", body: request, app: app, headers: headers)
+            XCTAssertEqual(response.status, .created)
+            let saved = try response.content.decode(SavedReport.self)
+            XCTAssertEqual(response.headers.first(name: "ETag"), saved.entityTag)
+            XCTAssertEqual(try encodedReport(saved.definition), try encodedReport(definition))
+            return saved
+        }
+        let mysqlID = try await start(mysqlDefinition, mysql)
+        let pgID = try await start(pgDefinition, postgres)
+        let mysqlJob = try await completedPivot(mysqlID, app: app, headers: mysql)
+        let pgJob = try await completedPivot(pgID, app: app, headers: postgres)
+        let mysqlExpected = try mysqlReportGroups(fixture)
+        let pgExpected = try await postgresReportGroups(fixture)
+        try assertMixedReportResult(mysqlJob, matches: mysqlExpected)
+        try assertMixedReportResult(pgJob, matches: pgExpected)
+        let mysqlReport = try await save(mysqlDefinition, mysql)
+        let pgReport = try await save(pgDefinition, postgres)
+        XCTAssertNotEqual(mysqlReport.id, pgReport.id)
+        return .init(mysql: mysqlReport, postgres: pgReport, mysqlGroups: Set(mysqlExpected), postgresGroups: Set(pgExpected))
+    }
+
+    private func assertMixedReportAccess(_ app: Application, report: SavedReport, headers: HTTPHeaders,
+                                         otherWorkspace: HTTPHeaders, otherOwner: HTTPHeaders) async throws {
+        let path = "/api/v1/reports/\(report.id)"
+        let response = try await app.sendRequest(.GET, path, headers: headers)
+        XCTAssertEqual(response.status, .ok)
+        XCTAssertEqual(response.headers.first(name: "ETag"), report.entityTag)
+        let reopened = try response.content.decode(SavedReport.self)
+        XCTAssertEqual(reopened.id, report.id)
+        XCTAssertEqual(try encodedReport(reopened.definition), try encodedReport(report.definition))
+        XCTAssertNil(reopened.repairIssues)
+
+        let list = try await app.sendRequest(.GET, "/api/v1/reports", headers: headers)
+        XCTAssertEqual(list.status, .ok)
+        let summaries = try list.content.decode(ReportList.self).reports
+        let entry = try XCTUnwrap(summaries.first { $0.id == report.id })
+        XCTAssertEqual(entry.datasetId, report.definition.pivot.datasetId)
+        XCTAssertNil(entry.sourceUnavailable)
+
+        for denied in [otherWorkspace, otherOwner] {
+            let deniedList = try await app.sendRequest(.GET, "/api/v1/reports", headers: denied)
+            XCTAssertEqual(deniedList.status, .ok)
+            XCTAssertFalse(try deniedList.content.decode(ReportList.self).reports.contains { $0.id == report.id })
+            for (method, path) in [(HTTPMethod.GET, path), (.POST, path + "/refresh")] {
+                let unavailable = try await app.sendRequest(method, path, headers: denied)
+                XCTAssertEqual(unavailable.status, .notFound)
+                XCTAssertEqual(try unavailable.content.decode(APIErrorBody.self).code, "report_not_found")
+            }
+        }
+    }
+
+    private func refreshAfterFixtureChanges(_ app: Application, fixture: Fixture, mysql: HTTPHeaders, postgres: HTTPHeaders,
+                                            initial: MixedSavedReports) async throws {
+        func refresh(_ report: SavedReport, _ headers: HTTPHeaders) async throws -> String {
+            let path = "/api/v1/reports/\(report.id)"
+            let reopened = try await app.sendRequest(.GET, path, headers: headers)
+            XCTAssertEqual(reopened.status, .ok)
+            XCTAssertEqual(reopened.headers.first(name: "ETag"), report.entityTag)
+            XCTAssertEqual(try encodedReport(reopened.content.decode(SavedReport.self).definition), try encodedReport(report.definition))
+            let response = try await app.sendRequest(.POST, path + "/refresh", headers: headers)
+            XCTAssertEqual(response.status, .accepted)
+            let stored = try response.content.get(SavedReport.self, at: "report")
+            XCTAssertEqual(stored.id, report.id)
+            XCTAssertEqual(stored.entityTag, report.entityTag)
+            XCTAssertEqual(try encodedReport(stored.definition), try encodedReport(report.definition))
+            return try response.content.get(String.self, at: "queryId")
+        }
+        func runBoth(mysqlExpected: [MixedReportGroup], pgExpected: [MixedReportGroup]) async throws {
+            let mysqlID = try await refresh(initial.mysql, mysql)
+            let pgID = try await refresh(initial.postgres, postgres)
+            let mysqlJob = try await completedPivot(mysqlID, app: app, headers: mysql)
+            let pgJob = try await completedPivot(pgID, app: app, headers: postgres)
+            try assertMixedReportResult(mysqlJob, matches: mysqlExpected)
+            try assertMixedReportResult(pgJob, matches: pgExpected)
+        }
+        _ = try fixture.mysqlSQL("""
+            INSERT INTO rowframe_fixture.sales_order_items (order_number, product_id, line_number, quantity_ordered, unit_price)
+            VALUES (10001, 9, 4, 3, 0.35)
+            """)
+        defer { _ = try? fixture.mysqlSQL("""
+            DELETE FROM rowframe_fixture.sales_order_items WHERE order_number = 10001 AND product_id = 9 AND line_number = 4
+            """) }
+        let currentMySQL = try mysqlReportGroups(fixture)
+        let unchangedPostgres = try await postgresReportGroups(fixture)
+        XCTAssertNotEqual(Set(currentMySQL), initial.mysqlGroups)
+        XCTAssertEqual(Set(unchangedPostgres), initial.postgresGroups)
+        try await runBoth(mysqlExpected: currentMySQL, pgExpected: unchangedPostgres)
+
+        try fixture.adminSQL("""
+            INSERT INTO rowframe_fixture.sales_order_items VALUES
+                (69001, 'RF69_REFRESH', 124, 'Cedar & Coast Outfitters', 'USA', 12, 'Camping & Shelter', '2024-02-12', 1, 12.35, 'store')
+            """)
+        defer { try? fixture.adminSQL("""
+            DELETE FROM rowframe_fixture.sales_order_items WHERE order_number = 69001 AND product_code = 'RF69_REFRESH'
+            """) }
+        let currentPostgres = try await postgresReportGroups(fixture)
+        XCTAssertNotEqual(Set(currentPostgres), initial.postgresGroups)
+        XCTAssertEqual(Set(try mysqlReportGroups(fixture)), Set(currentMySQL))
+        try await runBoth(mysqlExpected: currentMySQL, pgExpected: currentPostgres)
+    }
+
+    private func mysqlReportGroups(_ fixture: Fixture) throws -> [MixedReportGroup] {
+        let result = try fixture.mysqlSQL("""
+            WITH scoped AS (
+                SELECT customer_number, product_line_id, line_amount
+                FROM rowframe_fixture.approved_order_details
+                WHERE customer_number = 124 AND order_date = '2024-02-12'
+            ), grouped AS (
+                SELECT 1 - GROUPING(customer_number) AS row_level, 1 - GROUPING(product_line_id) AS column_level,
+                       customer_number, product_line_id, SUM(line_amount) AS amount, COUNT(*) AS n
+                FROM scoped GROUP BY customer_number, product_line_id WITH ROLLUP
+                UNION ALL
+                SELECT 0, 1, NULL, product_line_id, SUM(line_amount), COUNT(*)
+                FROM scoped GROUP BY product_line_id
+            )
+            SELECT JSON_ARRAYAGG(JSON_OBJECT('rowLevel', row_level, 'columnLevel', column_level,
+                'customer', CAST(customer_number AS CHAR), 'dimension', CAST(product_line_id AS CHAR),
+                'amount', CAST(amount AS CHAR), 'count', CAST(n AS CHAR))) FROM grouped
+            """)
+        return try JSONDecoder().decode([MixedReportGroup].self, from: result)
+    }
+
+    private func postgresReportGroups(_ fixture: Fixture) async throws -> [MixedReportGroup] {
+        try await fixture.connection().withReadOnlyTransaction(on: loop) { connection in
+            let result = try await self.scalar("""
+                SELECT jsonb_agg(jsonb_build_object('rowLevel', row_level, 'columnLevel', column_level,
+                    'customer', customer, 'dimension', channel, 'amount', amount, 'count', n))::text
+                FROM (
+                    SELECT 1 - grouping(customer_number) AS row_level, 1 - grouping(sales_channel) AS column_level,
+                           customer_number::text AS customer, sales_channel AS channel,
+                           sum(line_amount)::text AS amount, count(*)::text AS n
+                    FROM rowframe_fixture.approved_order_details
+                    WHERE customer_number = 124 AND order_date = DATE '2024-02-12'
+                    GROUP BY GROUPING SETS ((customer_number, sales_channel), (customer_number), (sales_channel), ())
+                ) AS grouped
+                """, as: String.self, on: connection)
+            return try JSONDecoder().decode([MixedReportGroup].self, from: Data(result.utf8))
+        }
+    }
+
+    private func assertMixedReportResult(_ job: PivotJobStatus, matches expected: [MixedReportGroup]) throws {
+        XCTAssertEqual(job.status, .completed)
+        let result = try XCTUnwrap(job.result)
+        XCTAssertEqual(result.measures.map(\.id), ["sum-line-amount", "row-count"])
+        func group(rowLevel: Int, columnLevel: Int, row: Int?, column: Int?, values: [PivotResult.Value?]) throws -> MixedReportGroup {
+            let member = column.flatMap { result.columns[$0].members.first?.memberId }
+            let dimension = member.flatMap { id in
+                id.hasPrefix("text.") ? DiscoveredDatasetID.decode(String(id.dropFirst(5))) : id
+            }
+            return try .init(rowLevel: rowLevel, columnLevel: columnLevel,
+                             customer: row.flatMap { result.rows[$0].members.first?.memberId }, dimension: dimension,
+                             amount: values.first.flatMap { $0?.value }, count: XCTUnwrap(values.last.flatMap { $0?.value }))
+        }
+        let actual = try result.cells.map { try group(rowLevel: 1, columnLevel: 1, row: $0.row, column: $0.column, values: $0.values) } +
+            result.totals.map { try group(rowLevel: $0.rowLevel, columnLevel: $0.columnLevel, row: $0.row, column: $0.column, values: $0.values) }
+        XCTAssertEqual(actual.count, expected.count)
+        XCTAssertEqual(Set(actual), Set(expected))
+    }
+
+    private struct StoredReportScope: Decodable, Equatable {
+        let id: String
+        let workspace: String
+        let issuer: String
+        let owner: String
+        let dataset: String
+        let storedDataset: String
+    }
+
+    private func assertMixedReportsInMySQL(_ fixture: Fixture, mysql: SavedReport, postgres: SavedReport) throws {
+        let ids = try [mysql.id, postgres.id].map { try XCTUnwrap(UUID(uuidString: $0)).uuidString.lowercased() }
+        let result = try fixture.mysqlSQL("""
+            SELECT JSON_ARRAYAGG(JSON_OBJECT('id', id, 'workspace', workspace_id, 'issuer', owner_issuer, 'owner', owner_id,
+                'dataset', dataset_id, 'storedDataset', JSON_UNQUOTE(JSON_EXTRACT(definition, '$.pivot.datasetId'))))
+            FROM rowframe_reports.saved_reports WHERE id IN ('\(ids[0])', '\(ids[1])')
+            """)
+        let stored = try JSONDecoder().decode([StoredReportScope].self, from: result)
+        XCTAssertEqual(stored.count, 2)
+        for (report, workspace) in [(mysql, FixtureWorkspace.development), (postgres, .test)] {
+            let expected = StoredReportScope(id: report.id, workspace: workspace.rawValue, issuer: workspace.provider.issuer,
+                                             owner: FixtureAccount.analyst.rawValue, dataset: report.definition.pivot.datasetId,
+                                             storedDataset: report.definition.pivot.datasetId)
+            XCTAssertEqual(stored.first { $0.id == report.id }, expected)
+        }
+        XCTAssertEqual(mysql.definition.pivot.datasetId, "order-details")
+    }
+
+    private func encodedReport(_ definition: ReportDefinition) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try encoder.encode(definition)
+    }
+
+    private func assertReportCredentialsAreSeparated(_ fixture: Fixture) async throws {
+        let reader = try LocalMySQL(username: "rowframe_query", database: "rowframe_fixture",
+                                    passwordKey: "ROWFRAME_MYSQL_QUERY_PASSWORD_FILE", defaultPasswordPath: ".mysql/query-password")
+        let writer = try LocalMySQL(username: MySQLReportStore.username, database: "rowframe_reports",
+                                    passwordKey: "ROWFRAME_MYSQL_REPORT_PASSWORD_FILE", defaultPasswordPath: ".mysql/report-password")
+        func requireDenied(_ query: String, using account: LocalMySQL) async throws {
+            let connection = try await account.open(on: loop)
+            do {
+                _ = try await connection.query(query).get()
+                try await connection.close().get()
+                XCTFail("The MySQL account can access the other account's data.")
+            } catch {
+                _ = try? await connection.close().get()
+                guard case MySQLError.server(let packet) = error else { throw error }
+                XCTAssertEqual(packet.errorCode, .TABLEACCESS_DENIED_ERROR)
+            }
+        }
+        try await requireDenied("SELECT count(*) FROM rowframe_reports.saved_reports", using: reader)
+        try await requireDenied("DELETE FROM rowframe_reports.saved_reports WHERE FALSE", using: reader)
+        try await requireDenied("SELECT count(*) FROM rowframe_fixture.approved_order_details", using: writer)
+        let postgresRole = try await fixture.connection().withReadOnlyTransaction(on: loop) { connection in
+            try await self.scalar("SELECT current_user::text", as: String.self, on: connection)
+        }
+        XCTAssertEqual(postgresRole, "rowframe_query")
+    }
+
     func testMixedEngineActivationRestoresSourcesAndInvalidatesRetainedWork() async throws {
         let fixture = try Fixture()
         guard ProcessInfo.processInfo.environment["ROWFRAME_TEST_MIXED_ENGINES"] == "1" else {
@@ -2101,7 +2432,7 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         return try XCTUnwrap(rows.first).decode(type)
     }
 
-    private enum FixtureFailure: Error { case unexpectedConnection, sleepDidNotStart, pivotDidNotComplete, probeDidNotPause, backendDidNotExit }
+    private enum FixtureFailure: Error { case unexpectedConnection, sleepDidNotStart, pivotDidNotComplete, probeDidNotPause, backendDidNotExit, mysqlAdminQueryFailed }
 
     private typealias RowCounts = (broad: String, restricted: String, narrowed: String, empty: String)
 
@@ -2137,6 +2468,22 @@ final class PostgresNIOIntegrationTests: XCTestCase {
             XCTAssertEqual(process.terminationStatus, 0, String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
         }
 
+        func mysqlSQL(_ sql: String) throws -> Data {
+            let environment = ProcessInfo.processInfo.environment
+            let binary = try XCTUnwrap(environment["MYSQL_BIN"])
+            let credentials = try XCTUnwrap(environment["ROWFRAME_MYSQL_TEST_ADMIN_CNF"])
+            let process = Process()
+            let output = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = [binary, "--defaults-file=\(credentials)", "--batch", "--skip-column-names", "--raw", "--execute", sql]
+            process.standardOutput = output
+            try process.run()
+            let bytes = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { throw FixtureFailure.mysqlAdminQueryFailed }
+            return bytes
+        }
+
         func withLimitTableLock(_ run: () async throws -> Void) async throws {
             let binary = try XCTUnwrap(ProcessInfo.processInfo.environment["ROWFRAME_TEST_POSTGRES_PSQL"])
             let process = Process()
@@ -2147,19 +2494,26 @@ final class PostgresNIOIntegrationTests: XCTestCase {
             process.standardInput = commands
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
+            let exited = MultiThreadedEventLoopGroup.singleton.next().makePromise(of: Void.self)
+            process.terminationHandler = { _ in exited.succeed(()) }
             try process.run()
-            defer {
-                try? commands.fileHandleForWriting.close()
-                process.waitUntilExit()
-            }
-            try commands.fileHandleForWriting.write(contentsOf: Data("""
-                BEGIN;
-                SET LOCAL lock_timeout = '2s';
-                LOCK TABLE rf68_limits.lock_target IN ACCESS EXCLUSIVE MODE;
+            let result: Result<Void, any Error>
+            do {
+                try commands.fileHandleForWriting.write(contentsOf: Data("""
+                    BEGIN;
+                    SET LOCAL lock_timeout = '2s';
+                    LOCK TABLE rf68_limits.lock_target IN ACCESS EXCLUSIVE MODE;
 
-                """.utf8))
-            // EOF closes psql and rolls back the transaction, including on a failed assertion.
-            try await run()
+                    """.utf8))
+                try await run()
+                result = .success(())
+            } catch {
+                result = .failure(error)
+            }
+            // EOF rolls back the transaction. Await exit without blocking the Swift executor.
+            try? commands.fileHandleForWriting.close()
+            try await exited.futureResult.get()
+            try result.get()
         }
 
         func rowCounts() throws -> RowCounts {
