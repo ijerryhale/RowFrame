@@ -142,8 +142,38 @@ if [[ ${1:-} == --driver ]]; then
         mysql_port=$ROWFRAME_MYSQL_PORT
     fi
     printf '[{"host":"127.0.0.1","port":%s,"address":"127.0.0.1"}]\n' "$mysql_port" > "$work/mysql-network.json"
+    status=0
     ROWFRAME_TEST_POSTGRES_FIXTURE="$work" ROWFRAME_TEST_POSTGRES_PORT="$port" ROWFRAME_TEST_POSTGRES_PSQL="$bin/psql" \
         ROWFRAME_MYSQL_HOST=127.0.0.1 ROWFRAME_MYSQL_PORT="$mysql_port" \
         ROWFRAME_MYSQL_PROFILE_DIR="$work/mysql-profiles" ROWFRAME_MYSQL_NETWORK_POLICY_FILE="$work/mysql-network.json" \
-        swift test --package-path Service --force-resolved-versions --filter PostgresNIOIntegrationTests
+        swift test --package-path Service --force-resolved-versions --filter PostgresNIOIntegrationTests > "$work/driver.log" 2>&1 || status=$?
+
+    if grep -Fq -f "$work/reporting-password" -e 'rf68-private-filter-e42d' -e 'rf68-private-result-78a2' \
+        -e 'rf68-private-server-error-1c79' "$work/driver.log"; then
+        printf 'PostgreSQL driver diagnostics exposed a protected fixture value.\n' >&2
+        exit 1
+    fi
+    cat "$work/driver.log"
+    if (( status != 0 )); then exit "$status"; fi
+    awk '
+        /^RF68 source-change query / { stale = $NF }
+        /^RF68 service-deadline query / { deadline = $NF }
+        /Pivot diagnostics/ && /"event":"terminal"/ {
+            if (match($0, /"query_id":"[a-f0-9-]+"/)) {
+                id = substr($0, RSTART + 12, RLENGTH - 13)
+                records[id]++
+                if ($0 ~ /"reason":"accessChanged"/ && $0 ~ /"status":"cancelled"/) access_changed[id]++
+                if ($0 ~ /"reason":"serviceDeadline"/ && $0 ~ /"status":"failed"/) exceeded_deadline[id]++
+            }
+        }
+        END {
+            if (stale == "" || deadline == "" || records[stale] != 1 || records[deadline] != 1 ||
+                access_changed[stale] != 1 || exceeded_deadline[deadline] != 1) exit 1
+        }
+    ' "$work/driver.log" || {
+        printf 'Expected a service-deadline failure and a discarded late PostgreSQL result in pivot diagnostics.\n' >&2
+        exit 1
+    }
+    printf 'Verified PostgreSQL diagnostic redaction and terminal reasons for a service deadline and replaced connection.\n'
+
 fi

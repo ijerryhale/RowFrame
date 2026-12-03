@@ -27,7 +27,9 @@ struct PostgresWorkspaceQuery: WorkspaceQueries {
         return .init(permissions: dataset.permissions, budgetFailure: plan.budgetFailure,
                      proofColumns: verifyColumns ? plan.readColumns : nil) {
             { control, loop, _ in
-                try await read(on: loop, control: control, run: plan.read)
+                try await read(on: loop, control: control) { connection in
+                    try await plan.read(using: connection, control: control)
+                }
             }
         }
     }
@@ -62,7 +64,7 @@ struct PostgresWorkspaceQuery: WorkspaceQueries {
         let query = PostgresQuery(unsafeSQL: "SELECT \(selected) FROM \(PostgresJoinedSource.qualified(source)) LIMIT 0")
         do {
             return try await database.withReadOnlyTransaction(on: loop) { connection in
-                _ = try await connection.query(query, logger: LocalPostgres.driverLogger).collect()
+                _ = try await connection.reportingRows(query)
                 return true
             }
         } catch {
@@ -72,36 +74,50 @@ struct PostgresWorkspaceQuery: WorkspaceQueries {
     }
 
     private func read<Result: Sendable>(on loop: any EventLoop, control: DatasetReadControl,
-                                        milliseconds: Int = 2_000, run: (PostgresConnection) async throws -> Result) async throws -> Result {
-        try await control.check()
-        do {
-            return try await database.withReadOnlyTransaction(on: loop, milliseconds: milliseconds) { connection in
-                do {
-                    _ = try await connection.query("SET LOCAL search_path TO pg_catalog", logger: LocalPostgres.driverLogger).collect()
-                    _ = try await connection.query("SET LOCAL DateStyle TO 'ISO, YMD'", logger: LocalPostgres.driverLogger).collect()
+                                        milliseconds: Int = LocalPostgres.statementMilliseconds,
+                                        run: (PostgresConnection) async throws -> Result) async throws -> Result {
+        try await withTaskCancellationHandler {
+            try await control.check()
+            do {
+                let result = try await database.withReadOnlyTransaction(on: loop, milliseconds: milliseconds) { connection in
+                    _ = try await connection.reportingRows("SET LOCAL search_path TO pg_catalog")
+                    _ = try await connection.reportingRows("SET LOCAL DateStyle TO 'ISO, YMD'")
+                    _ = try await connection.reportingRows("SET LOCAL application_name TO 'rowframe-report-read'")
                     let identity = try await LocalPostgres.backendIdentity(on: connection)
-                    try await control.install { _ = try? await database.cancelQuery(identity, on: loop) }
-                    try await control.check()
-                    let result = try await run(connection)
-                    await control.finish()
-                    return result
-                } catch {
-                    await control.finish()
-                    throw error
+                    try await control.install {
+                        if (try? await database.terminateRead(identity, on: loop)) != true {
+                            try? await connection.close()
+                        }
+                    }
+                    do {
+                        try await control.check()
+                        let result = try await run(connection)
+                        try await control.check()
+                        await control.finish()
+                        try await control.check()
+                        return result
+                    } catch {
+                        await control.finish()
+                        throw error
+                    }
                 }
+                try await control.check()
+                return result
+            } catch {
+                try await control.check()
+                throw Self.failure(error)
             }
-        } catch {
-            throw Self.failure(error)
+        } onCancel: {
+            Task { await control.cancel() }
         }
     }
 
     private static func failure(_ error: any Error) -> any Error {
-        switch (error as? PSQLError)?.serverInfo?[.sqlState] {
-        case "57014", "55P03": return DatasetReadFailure.timedOut
-        case "42P01", "42703", "42501": return DatasetReadFailure.sourceChanged
-        default:
-            if let channelError = error as? ChannelError, case .connectTimeout = channelError { return DatasetReadFailure.timedOut }
-            return error
+        if error is DatasetReadFailure || error is PivotBudgetFailure || error is CancellationError { return error }
+        switch PostgresReadError(error) {
+        case .timeout: return DatasetReadFailure.timedOut
+        case .sourceChanged: return DatasetReadFailure.sourceChanged
+        case .unavailable: return DatasetReadFailure.queryFailed
         }
     }
 }

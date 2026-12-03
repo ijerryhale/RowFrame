@@ -140,7 +140,7 @@ struct PostgresMemberSearch: Sendable {
     }
 
     func read(using connection: PostgresConnection) async throws -> MemberPage {
-        let rows = try await connection.query(statement, logger: LocalPostgres.driverLogger).collect()
+        let rows = try await connection.reportingRows(statement)
         typealias SearchRow = (String?, String?, Bool, Bool)
         guard let first = try rows.first?.decode(SearchRow.self) else { throw DatasetReadFailure.invalidPlan }
         guard first.3 else { throw DatasetReadFailure.joinFanOut }

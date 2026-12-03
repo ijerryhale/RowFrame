@@ -38,7 +38,6 @@ struct PostgresCatalogDiscovery: Sendable {
 
     private static let pageSize = 50
     private static let columnLimit = 256
-    private static let logger = LocalPostgres.driverLogger
     private static let unavailable = APIProblem(.serviceUnavailable, code: "database_unavailable",
                                                 message: "The workspace PostgreSQL connection is unavailable.")
     private static let timedOut = APIProblem(.gatewayTimeout, code: "catalog_timeout",
@@ -75,7 +74,7 @@ struct PostgresCatalogDiscovery: Sendable {
         }
         return try await readCatalog(on: loop) { connection in
             let query = sources(after: after, excluding: excluding, limit: Self.pageSize + 1)
-            let rows = try await connection.query(query, logger: Self.logger).collect()
+            let rows = try await connection.reportingRows(query)
             let candidates = try rows.prefix(Self.pageSize).map { try Self.candidate($0).0 }
             let next = rows.count > Self.pageSize
                 ? candidates.last.map { encodeCursor($0.name) } : nil
@@ -90,10 +89,10 @@ struct PostgresCatalogDiscovery: Sendable {
     }
 
     func read(_ name: DatasetSourceName, excluding: DatasetSourceName?, using connection: PostgresConnection) async throws -> Source {
-        let rows = try await connection.query(sources(exact: name, excluding: excluding, limit: 1), logger: Self.logger).collect()
+        let rows = try await connection.reportingRows(sources(exact: name, excluding: excluding, limit: 1))
         guard let row = rows.first else { throw WorkspaceDatasets.sourceUnavailable }
         let (candidate, relation) = try Self.candidate(row)
-        let columnRows = try await connection.query("""
+        let columnRows = try await connection.reportingRows("""
             SELECT a.attname::text, pg_catalog.left(pg_catalog.format_type(a.atttypid, a.atttypmod), 256),
                    NOT (a.attnotnull OR (t.typtype = 'd' AND t.typnotnull)), a.attnum,
                    pg_catalog.left(pg_catalog.col_description(a.attrelid, a.attnum), 512),
@@ -104,7 +103,7 @@ struct PostgresCatalogDiscovery: Sendable {
             WHERE a.attrelid = (\(relation)::bigint)::pg_catalog.oid AND a.attnum > 0 AND NOT a.attisdropped
               AND pg_catalog.has_column_privilege(a.attrelid, a.attnum, 'SELECT')
             ORDER BY a.attnum LIMIT \(Int64(Self.columnLimit + 1))
-            """, logger: Self.logger).collect()
+            """)
         guard !columnRows.isEmpty else { throw WorkspaceDatasets.sourceUnavailable }
         guard columnRows.count <= Self.columnLimit else { throw Self.columnLimitExceeded }
         let columns = try columnRows.map { row in
@@ -130,24 +129,19 @@ struct PostgresCatalogDiscovery: Sendable {
     ) async throws -> Result {
         do {
             let result = try await active.database.withReadOnlyTransaction(on: loop) { connection in
-                _ = try await connection.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", logger: Self.logger).collect()
+                _ = try await connection.reportingRows("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 return try await read(connection)
             }
             try requireCurrent()
             return result
         } catch let problem as APIProblem {
             throw problem
-        } catch let error as PSQLError {
-            switch error.serverInfo?[.sqlState] {
-            case "57014", "55P03": throw Self.timedOut
-            case "42P01", "42703", "42501": throw WorkspaceDatasets.sourceUnavailable
-            default: throw Self.unavailable
-            }
-        } catch let error as ChannelError {
-            if case .connectTimeout = error { throw Self.timedOut }
-            throw Self.unavailable
         } catch {
-            throw Self.unavailable
+            switch PostgresReadError(error) {
+            case .timeout: throw Self.timedOut
+            case .sourceChanged: throw WorkspaceDatasets.sourceUnavailable
+            case .unavailable: throw Self.unavailable
+            }
         }
     }
 

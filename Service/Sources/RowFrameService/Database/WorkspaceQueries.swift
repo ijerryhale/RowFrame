@@ -112,6 +112,7 @@ enum DatasetReadFailure: Error {
     case joinFanOut
     case sourceChanged
     case timedOut
+    case queryFailed
 }
 
 struct FieldProfileResponse: Content {

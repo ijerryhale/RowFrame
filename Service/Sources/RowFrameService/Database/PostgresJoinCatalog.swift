@@ -31,7 +31,6 @@ struct PostgresJoinCatalog: Sendable {
     let keys: [Key]
     let foreignKeys: [ForeignKey]
 
-    private static let logger = LocalPostgres.driverLogger
     private static let keyLimit = 64
     private static let tooLarge = APIProblem(.unprocessableEntity, code: "catalog_too_large",
         message: "This source exceeds the join catalog key limit.")
@@ -45,7 +44,7 @@ struct PostgresJoinCatalog: Sendable {
     }
 
     private static func uniqueKeys(for relation: Int64, using connection: PostgresConnection) async throws -> [Key] {
-        let rows = try await connection.query("""
+        let rows = try await connection.reportingRows("""
             SELECT i.indexrelid::bigint, idx.relname::text, i.indisprimary,
                    pg_catalog.array_agg(a.attname::text ORDER BY k.position)
             FROM pg_catalog.pg_index AS i
@@ -71,7 +70,7 @@ struct PostgresJoinCatalog: Sendable {
             HAVING pg_catalog.count(*) = i.indnkeyatts
             ORDER BY i.indisprimary DESC, idx.relname::text COLLATE pg_catalog."C", i.indexrelid
             LIMIT \(Int64(keyLimit + 1))
-            """, logger: logger).collect()
+            """)
         guard rows.count <= keyLimit else { throw tooLarge }
         return try rows.map {
             let (id, name, primary, columns) = try $0.decode((Int64, String, Bool, [String]).self)
@@ -80,7 +79,7 @@ struct PostgresJoinCatalog: Sendable {
     }
 
     private static func readForeignKeys(for relation: Int64, using connection: PostgresConnection) async throws -> [ForeignKey] {
-        let rows = try await connection.query("""
+        let rows = try await connection.reportingRows("""
             SELECT f.oid::bigint, f.conname::text, n.nspname::text, target.relname::text,
                    pg_catalog.array_agg(base_column.attname::text ORDER BY k.position),
                    pg_catalog.array_agg(target_column.attname::text ORDER BY k.position)
@@ -100,7 +99,7 @@ struct PostgresJoinCatalog: Sendable {
             HAVING pg_catalog.count(*) = pg_catalog.cardinality(f.conkey)
             ORDER BY f.conname::text COLLATE pg_catalog."C", f.oid
             LIMIT \(Int64(keyLimit + 1))
-            """, logger: logger).collect()
+            """)
         guard rows.count <= keyLimit else { throw tooLarge }
         return try rows.map {
             let (id, name, schema, target, baseColumns, targetColumns) =

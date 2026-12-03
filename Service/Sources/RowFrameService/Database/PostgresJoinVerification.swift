@@ -129,7 +129,7 @@ struct PostgresJoinVerification: WorkspaceJoinVerifier {
                                pg_catalog.pg_get_viewdef((\(source.relation)::bigint)::pg_catalog.oid, false), 'UTF8')), 'hex'),
                            EXISTS (\(unescaped: duplicate))
                     """
-                let rows = try await connection.query(query, logger: LocalPostgres.driverLogger).collect()
+                let rows = try await connection.reportingRows(query)
                 guard let row = rows.first else { throw JoinVerification.viewUnverified }
                 let (signature, repeated) = try row.decode((String?, Bool).self)
                 guard let signature else { throw JoinVerification.viewUnverified }

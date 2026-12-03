@@ -24,7 +24,6 @@ struct PivotJobStatus: Content {
 
 actor PivotJobs {
     private static let maxConcurrentReads = 8
-    private static let pivotDeadline = Duration.seconds(6)
 
     private struct Entry: PivotJobCacheEntry {
         let owner: String
@@ -40,13 +39,15 @@ actor PivotJobs {
     }
 
     private let datasets: WorkspaceDatasets
+    private let pivotDeadline: Duration
     private let proofs = PivotResultProofs()
     private var cache = PivotJobCache<Entry>()
     private var directReads: [UUID: (owner: String, work: DatasetReadControl)] = [:]
     private var activeReads = 0
 
-    init(datasets: WorkspaceDatasets) {
+    init(datasets: WorkspaceDatasets, pivotDeadline: Duration = .seconds(6)) {
         self.datasets = datasets
+        self.pivotDeadline = pivotDeadline
     }
 
     func start(
@@ -71,7 +72,7 @@ actor PivotJobs {
                            proofBinding: proofBinding, sessionExpiresAt: session.expiresAt, work: work,
                            diagnostics: diagnostics, response: response), id: id)
         diagnostics.accepted(queryID: id)
-        Task { await run(id, work: work, proofColumns: plan.proofColumns, read: read, on: loop) }
+        Task { await run(id, work: work, proofColumns: plan.proofColumns, access: access, read: read, on: loop) }
         return response
     }
 
@@ -205,7 +206,7 @@ actor PivotJobs {
     }
 
     private func run(
-        _ id: String, work: DatasetReadControl, proofColumns: [String]?,
+        _ id: String, work: DatasetReadControl, proofColumns: [String]?, access: WorkspaceAccess,
         read: WorkspaceRead<PivotReading>, on loop: any EventLoop
     ) async {
         defer { activeReads -= 1 }
@@ -214,7 +215,7 @@ actor PivotJobs {
         let started = ContinuousClock.now
         cache[id]?.executionStarted = started
 
-        let expires = started.advanced(by: Self.pivotDeadline)
+        let expires = started.advanced(by: pivotDeadline)
         let deadline = Task {
             do {
                 try await Task.sleep(until: expires, clock: .continuous)
@@ -231,6 +232,21 @@ actor PivotJobs {
         do {
             let reading = try await read(work, loop, PivotDiagnostics.logger)
             guard let entry = cache[id], entry.response.status == .running else { return }
+            // Check the active connection and grants even if nobody polled while the statement was running.
+            let current = try await isCurrent(entry.permissions, access: access, on: loop)
+            guard cache[id]?.response.status == .running else { return }
+            guard current else {
+                invalidate(id, reason: .accessChanged)
+                return
+            }
+            guard ContinuousClock.now < entry.sessionExpiresAt else {
+                invalidate(id, reason: .sessionEnded)
+                return
+            }
+            guard ContinuousClock.now < expires else {
+                terminate(id, status: .failed, reason: .serviceDeadline, error: Self.timeout)
+                return
+            }
             counts = reading.counts
             guard let proof = try proofs.issue(for: entry.proofBinding, permissions: entry.permissions,
                                                fixtureColumns: proofColumns, completedAt: .now,
@@ -286,6 +302,11 @@ actor PivotJobs {
         Task { await entry.work.cancel() }
     }
 
+    private func invalidate(_ id: String, reason: PivotDiagnostics.Reason) {
+        terminate(id, status: .cancelled, reason: reason)
+        cache[id] = nil
+    }
+
     private func admit() throws {
         guard activeReads < Self.maxConcurrentReads else {
             throw APIProblem(.serviceUnavailable, code: "query_busy", message: "The database is busy. Try again.")
@@ -300,7 +321,8 @@ actor PivotJobs {
     private func currentDataset(_ id: String, access: WorkspaceAccess, on loop: any EventLoop) async throws -> AuthorizedDataset? {
         do {
             return try await datasets.resolve(id, for: access, on: loop)
-        } catch let problem as APIProblem where [.notFound, .forbidden, .unprocessableEntity].contains(problem.status) {
+        } catch let problem as APIProblem where [.notFound, .forbidden, .unprocessableEntity].contains(problem.status)
+            || problem.code == "profile_changed" {
             return nil
         }
     }
@@ -314,8 +336,7 @@ actor PivotJobs {
     private func entry(_ id: String, session: BrowserSession, access: WorkspaceAccess, on loop: any EventLoop) async throws -> Entry {
         guard let entry = cache[id], entry.owner == session.id else { throw Self.notFound }
         guard try await isCurrent(entry.permissions, access: access, on: loop) else {
-            terminate(id, status: .cancelled, reason: .accessChanged)
-            cache[id] = nil
+            invalidate(id, reason: .accessChanged)
             throw Self.notFound
         }
         try session.requireActive()

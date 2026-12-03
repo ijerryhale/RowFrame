@@ -132,4 +132,32 @@ INSERT INTO rf63_sales.measure_checks VALUES
     (124, 'malformed', 1, 'usd', 1, 2);
 GRANT SELECT ON rf63_sales.measure_checks TO rowframe_query;
 
+CREATE SCHEMA rf68_limits;
+GRANT USAGE ON SCHEMA rf68_limits TO rowframe_query;
+
+CREATE TABLE rf68_limits.lock_target (n INTEGER NOT NULL);
+INSERT INTO rf68_limits.lock_target VALUES (1);
+CREATE VIEW rf68_limits.slow_read AS
+    SELECT 1 AS n FROM pg_catalog.pg_sleep(20);
+CREATE VIEW rf68_limits.delayed_read AS
+    SELECT 1 AS n FROM pg_catalog.pg_sleep(0.8);
+CREATE VIEW rf68_limits.redaction AS
+    SELECT 'rf68-private-result-78a2'::text AS label, 'rf68-private-filter-e42d'::text AS scope;
+CREATE VIEW rf68_limits.bad_value AS
+    SELECT (pg_catalog.current_setting('application_name') || 'rf68-private-server-error-1c79')::integer AS n;
+CREATE TABLE rf68_limits.private_rows (n INTEGER NOT NULL);
+INSERT INTO rf68_limits.private_rows VALUES (1);
+CREATE VIEW rf68_limits.revoked_source WITH (security_invoker = true) AS SELECT n FROM rf68_limits.private_rows;
+
+DO $$
+BEGIN
+    EXECUTE 'CREATE VIEW rf68_limits.axes AS SELECT n, n AS lane, ' ||
+        (SELECT string_agg(pg_catalog.format('n AS dimension_%s', column_number), ', ' ORDER BY column_number)
+         FROM pg_catalog.generate_series(1, 44) AS column_number) ||
+        ' FROM pg_catalog.generate_series(1, 180) AS n';
+END $$;
+
+GRANT SELECT ON rf68_limits.lock_target, rf68_limits.slow_read, rf68_limits.delayed_read,
+    rf68_limits.redaction, rf68_limits.bad_value, rf68_limits.revoked_source, rf68_limits.axes TO rowframe_query;
+
 COMMIT;

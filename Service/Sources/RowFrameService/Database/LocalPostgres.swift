@@ -20,7 +20,7 @@ import X509
 
 struct LocalPostgres: Sendable {
     enum ConnectionError: Error, Equatable {
-        case invalidEndpoint, emptyTrustRoots, wrongServerIdentity, missingPostgresALPN, missingBackendIdentity
+        case invalidEndpoint, emptyTrustRoots, wrongServerIdentity, missingPostgresALPN, missingBackendIdentity, operationTimedOut
     }
 
     struct BackendIdentity: Sendable {
@@ -71,7 +71,8 @@ struct LocalPostgres: Sendable {
         self.connectTimeout = connectTimeout
     }
 
-    private func open(on loop: any EventLoop) async throws -> PostgresConnection {
+    private func open(on loop: any EventLoop, timeout connectTimeout: TimeAmount) async throws
+        -> (connection: PostgresConnection, channel: any Channel) {
         // PostgreSQL 17 and later support direct TLS. Authenticate only after the TLS peer and ALPN are verified.
         let deadline = NIODeadline.now() + connectTimeout
         let handshake = loop.makePromise(of: Void.self)
@@ -112,7 +113,7 @@ struct LocalPostgres: Sendable {
                 try Task.checkCancellation()
                 throw ChannelError.connectTimeout(connectTimeout)
             }
-            return connection
+            return (connection, channel)
         } catch {
             Self.abort(channel)
             try? await channel.closeFuture.get()
@@ -162,53 +163,109 @@ struct LocalPostgres: Sendable {
         return presented.dropFirst() == requested[separator...]
     }
 
-    func withConnection<Result: Sendable>(on loop: any EventLoop,
+    func withConnection<Result: Sendable>(on loop: any EventLoop, operationTimeout: TimeAmount? = nil,
                                           _ run: (PostgresConnection) async throws -> Result) async throws -> Result {
-        let connection = try await open(on: loop)
+        try await withConnection(on: loop, connectionTimeout: connectTimeout, operationTimeout: operationTimeout, run)
+    }
+
+    private func withConnection<Result: Sendable>(
+        on loop: any EventLoop, connectionTimeout: TimeAmount, operationTimeout: TimeAmount?,
+        _ run: (PostgresConnection) async throws -> Result
+    ) async throws -> Result {
+        let (connection, channel) = try await open(on: loop, timeout: connectionTimeout)
+        let deadline = operationTimeout.map { NIODeadline.now() + $0 }
+        let timer = deadline.map { deadline in
+            loop.scheduleTask(deadline: deadline) { Self.abort(channel) }
+        }
+        defer { timer?.cancel() }
         do {
             let result = try await run(connection)
             try await connection.close()
+            if let deadline, NIODeadline.now() >= deadline { throw ConnectionError.operationTimedOut }
             return result
         } catch {
-            try? await connection.close()
+            let timedOut = deadline.map { NIODeadline.now() >= $0 } ?? false
+            Self.abort(channel)
+            try? await connection.closeFuture.get()
+            if timedOut { throw ConnectionError.operationTimedOut }
             throw error
         }
     }
 
+    static let statementMilliseconds = 2_000
+
     func withReadOnlyTransaction<Result: Sendable>(
-        on loop: any EventLoop, milliseconds: Int = 2_000, _ run: (PostgresConnection) async throws -> Result
+        on loop: any EventLoop, milliseconds: Int = Self.statementMilliseconds, _ run: (PostgresConnection) async throws -> Result
     ) async throws -> Result {
-        try await withConnection(on: loop) { connection in
-            _ = try await connection.query("BEGIN READ ONLY", logger: Self.driverLogger).collect()
-            let timeout = PostgresQuery(unsafeSQL: "SET LOCAL statement_timeout = '\(milliseconds)ms'")
-            _ = try await connection.query(timeout, logger: Self.driverLogger).collect()
+        let transportBudget = TimeAmount.milliseconds(Int64(milliseconds) + 1_000)
+        return try await withConnection(on: loop, operationTimeout: transportBudget) { connection in
+            _ = try await connection.reportingRows("BEGIN READ ONLY")
+            let lockMilliseconds = max(1, milliseconds / 2)
+            let statementTimeout = PostgresQuery(unsafeSQL: "SET LOCAL statement_timeout = '\(milliseconds)ms'")
+            let lockTimeout = PostgresQuery(unsafeSQL: "SET LOCAL lock_timeout = '\(lockMilliseconds)ms'")
+            _ = try await connection.reportingRows(statementTimeout)
+            _ = try await connection.reportingRows(lockTimeout)
             let result = try await run(connection)
-            _ = try await connection.query("COMMIT", logger: Self.driverLogger).collect()
+            _ = try await connection.reportingRows("COMMIT")
             return result
         }
     }
 
     static func backendIdentity(on connection: PostgresConnection) async throws -> BackendIdentity {
-        let rows = try await connection.query("""
+        let rows = try await connection.reportingRows("""
             SELECT pid, EXTRACT(epoch FROM backend_start)::text
             FROM pg_catalog.pg_stat_activity WHERE pid = pg_catalog.pg_backend_pid()
-            """, logger: driverLogger).collect()
+            """)
         guard let row = rows.first else { throw ConnectionError.missingBackendIdentity }
         let (pid, startedAt) = try row.decode((Int32, String).self)
         return BackendIdentity(pid: pid, startedAt: startedAt)
     }
 
-    // Callers keep the target connection reserved for the query until cancellation has settled.
-    // The separate connection authenticates as the same reporting role.
-    func cancelQuery(_ backend: BackendIdentity, on loop: any EventLoop) async throws -> Bool {
-        try await withConnection(on: loop) { control in
-            let rows = try await control.query("""
-                SELECT pg_catalog.pg_cancel_backend(pid)
+    // The dedicated work backend is discarded on cancellation, even if it is between statements.
+    // The separate TLS connection authenticates as the same reporting role and checks the backend's identity.
+    func terminateRead(_ backend: BackendIdentity, on loop: any EventLoop) async throws -> Bool {
+        try await withConnection(on: loop, connectionTimeout: .seconds(1), operationTimeout: .seconds(1)) { control in
+            let rows = try await control.reportingRows("""
+                SELECT pg_catalog.pg_terminate_backend(pid)
                 FROM pg_catalog.pg_stat_activity
                 WHERE pid = \(backend.pid) AND EXTRACT(epoch FROM backend_start)::text = \(backend.startedAt)
-                    AND datname = pg_catalog.current_database() AND usename = current_user AND state = 'active'
-                """, logger: Self.driverLogger).collect()
+                    AND datname = pg_catalog.current_database() AND usename = current_user
+                    AND pid <> pg_catalog.pg_backend_pid()
+                """)
             return try rows.first?.decode(Bool.self) ?? false
+        }
+    }
+}
+
+extension PostgresConnection {
+    func reportingRows(_ query: PostgresQuery) async throws -> [PostgresRow] {
+        // Dispatch the closed check and the driver write on the same event loop.
+        // PostgresNIO can strand the query future if its channel has already closed before the write.
+        let result: EventLoopFuture<PostgresQueryResult> = eventLoop.flatSubmit {
+            guard !self.isClosed else { return self.eventLoop.makeFailedFuture(ChannelError.ioOnClosedChannel) }
+            return self.query(query, logger: LocalPostgres.driverLogger)
+        }
+        return try await result.get().rows
+    }
+}
+
+enum PostgresReadError: Error, Equatable {
+    case timeout, sourceChanged, unavailable
+
+    init(_ error: any Error) {
+        if let channelError = error as? ChannelError, case .connectTimeout = channelError {
+            self = .timeout
+            return
+        }
+        if error as? LocalPostgres.ConnectionError == .operationTimedOut {
+            self = .timeout
+            return
+        }
+        let postgresError = error as? PSQLError
+        switch postgresError?.serverInfo?[.sqlState] {
+        case "57014", "55P03": self = .timeout
+        case "42P01", "42703", "42501", "3F000": self = .sourceChanged
+        default: self = postgresError?.code == .queryCancelled ? .timeout : .unavailable
         }
     }
 }

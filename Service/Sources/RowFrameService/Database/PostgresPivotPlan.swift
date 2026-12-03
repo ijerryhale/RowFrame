@@ -376,9 +376,10 @@ struct PostgresPivotPlan: Sendable {
         return "(\(arrays.joined(separator: " || ")))"
     }
 
-    func read(using connection: PostgresConnection) async throws -> PivotReading {
+    func read(using connection: PostgresConnection, control: DatasetReadControl) async throws -> PivotReading {
         guard let query else { throw DatasetReadFailure.invalidPlan }
-        let groups = try await connection.query(query, logger: LocalPostgres.driverLogger).collect()
+        let groups = try await connection.reportingRows(query)
+        try await control.check()
         guard let first = groups.first else { throw DatasetReadFailure.invalidPlan }
         let decoder = JSONDecoder()
         let encoder = JSONEncoder()
@@ -402,6 +403,7 @@ struct PostgresPivotPlan: Sendable {
         var details: [PivotResultAssembly.Group] = []
         var rollups: [PivotResultAssembly.Group] = []
         for group in groups {
+            try await control.check()
             let (row, column, memberJSON, valueJSON, _, _) = try group.decode(GroupRow.self)
             guard (0...rows.count).contains(Int(row)), (0...columns.count).contains(Int(column)) else {
                 throw DatasetReadFailure.invalidPlan

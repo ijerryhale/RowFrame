@@ -48,7 +48,7 @@ struct PostgresFieldProfile: Sendable {
     }
 
     func read(using connection: PostgresConnection) async throws -> FieldProfileResponse {
-        let rows = try await connection.query(statement, logger: LocalPostgres.driverLogger).collect()
+        let rows = try await connection.reportingRows(statement)
         guard rows.count == 1, let row = rows.first else { throw DatasetReadFailure.invalidPlan }
         let (size, json, valid) = try row.decode((Int64, String, Bool).self)
         guard valid else { throw DatasetReadFailure.joinFanOut }

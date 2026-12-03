@@ -22,7 +22,7 @@ extension LocalPostgres {
                 let timeout = loop.scheduleTask(in: .seconds(2)) { connection.close().whenComplete { _ in } }
                 defer { timeout.cancel() }
                 do {
-                    let rows = try await connection.query("""
+                    let rows = try await connection.reportingRows("""
                         WITH requested_views AS (
                             SELECT * FROM ROWS FROM (pg_catalog.unnest(\(profile.allowedViews.map(\.schema))::text[]),
                                                      pg_catalog.unnest(\(profile.allowedViews.map(\.view))::text[])) AS v(schema_name, view_name)
@@ -45,7 +45,7 @@ extension LocalPostgres {
                                    SELECT 1 FROM readable_sources AS r WHERE r.relkind = 'v'
                                        AND r.schema_name = v.schema_name AND r.source_name = v.view_name))
                         FROM pg_catalog.pg_stat_ssl AS s WHERE s.pid = pg_catalog.pg_backend_pid() AND s.ssl
-                        """, logger: Self.driverLogger).collect()
+                        """)
                     guard ContinuousClock.now < deadline else { throw MySQLProfileError.connectionTimedOut }
                     guard let row = rows.first else { throw MySQLProfileError.sourceUnavailable }
                     let (version, cipher, catalogAvailable) = try row.decode((String, String, Bool).self)

@@ -680,10 +680,11 @@ final class PostgresNIOIntegrationTests: XCTestCase {
             result.totals.map { try group($0.rowLevel, $0.columnLevel, $0.row, $0.column, $0.values) }
     }
 
-    private func completedPivot(_ id: String, app: Application, headers: HTTPHeaders) async throws -> PivotJobStatus {
+    private func completedPivot(_ id: String, app: Application, headers: HTTPHeaders,
+                                route: String = "/api/v1/pivots") async throws -> PivotJobStatus {
         let deadline = ContinuousClock.now + .seconds(5)
         repeat {
-            let response = try await app.sendRequest(.GET, "/api/v1/pivots/\(id)", headers: headers)
+            let response = try await app.sendRequest(.GET, "\(route)/\(id)", headers: headers)
             XCTAssertEqual(response.status, .ok)
             let job = try response.content.decode(PivotJobStatus.self)
             if job.status != .queued && job.status != .running { return job }
@@ -1733,6 +1734,8 @@ final class PostgresNIOIntegrationTests: XCTestCase {
             let timeout = try await scalar("SHOW statement_timeout", as: String.self, on: connection)
             XCTAssertEqual(readOnly, "on")
             XCTAssertEqual(timeout, "2s")
+            let lockTimeout = try await scalar("SHOW lock_timeout", as: String.self, on: connection)
+            XCTAssertEqual(lockTimeout, "1s")
         }
     }
 
@@ -1809,46 +1812,277 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         XCTAssertEqual(error as? ChannelError, .connectTimeout(budget))
     }
 
-    func testCancelsAnActiveServerQueryAndConnectionRecovers() async throws {
+    func testCancellationDiscardsAnIdleBackendBeforeADelayedDispatch() async throws {
         let database = try Fixture().connection()
-        let logger = LocalPostgres.driverLogger
-        try await database.withConnection(on: loop) { query in
-            let backend = try await LocalPostgres.backendIdentity(on: query)
-            _ = try await query.query("SET statement_timeout = '8s'", logger: logger).collect()
-            async let sleeping: [PostgresRow] = query.query("SELECT pg_catalog.pg_sleep(20)", logger: logger).collect()
-
-            try await database.withConnection(on: loop) { observer in
-                let deadline = ContinuousClock.now + .seconds(3)
-                while true {
-                    let active = try await scalar("""
-                        SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity
-                            WHERE pid = \(backend.pid) AND state = 'active' AND wait_event = 'PgSleep')
-                        """, as: Bool.self, on: observer)
-                    if active { break }
-                    guard ContinuousClock.now < deadline else { throw FixtureFailure.sleepDidNotStart }
-                    try await Task.sleep(for: .milliseconds(20))
-                }
-            }
-
-            let start = ContinuousClock.now
-            let signalled = try await database.cancelQuery(backend, on: loop)
+        try await database.withConnection(on: loop) { work in
+            let backend = try await LocalPostgres.backendIdentity(on: work)
+            let signalled = try await database.terminateRead(backend, on: loop)
             XCTAssertTrue(signalled)
+            try await waitForBackendExit(backend.pid, database: database)
             do {
-                _ = try await sleeping
-                XCTFail("The sleeping query returned instead of being canceled.")
+                _ = try await work.reportingRows("SELECT 1")
+                XCTFail("The cancelled backend accepted another statement.")
+            } catch let error as ChannelError {
+                XCTAssertEqual(error, .ioOnClosedChannel)
+                XCTAssertTrue(work.isClosed)
+            }
+        }
+        let value = try await database.withConnection(on: loop) { connection in
+            try await self.scalar("SELECT 1", as: Int32.self, on: connection)
+        }
+        XCTAssertEqual(value, 1)
+    }
+
+    func testPostgresTransportDeadlineDiscardsAWaitingConnection() async throws {
+        let database = try Fixture().connection()
+        var target: LocalPostgres.BackendIdentity?
+        var observed: (any Error)?
+        do {
+            _ = try await database.withConnection(on: loop, operationTimeout: .milliseconds(300)) { connection in
+                target = try await LocalPostgres.backendIdentity(on: connection)
+                return try await scalar("SELECT 1 FROM pg_catalog.pg_sleep(20)", as: Int32.self, on: connection)
+            }
+        } catch {
+            observed = error
+        }
+        let backend = try XCTUnwrap(target)
+        // The transport watchdog is tested without a server statement timeout, so explicitly clean up the test backend.
+        _ = try await database.terminateRead(backend, on: loop)
+        try await waitForBackendExit(backend.pid, database: database)
+        XCTAssertEqual(observed as? LocalPostgres.ConnectionError, .operationTimedOut)
+        XCTAssertEqual(observed.map(PostgresReadError.init), .timeout)
+    }
+
+    func testPostgresPivotLimitsCancellationAndSourceChange() async throws {
+        let fixture = try Fixture()
+        let workspace = FixtureWorkspace.development
+        let profiles = try fixture.savedPostgresProfile(for: workspace, schema: "rf68_limits", allowedSchemas: ["rf68_limits"])
+        let datasets = WorkspaceDatasets(rowPolicy: .init(file: nil, memberships: nil), profiles: profiles)
+        let app = try await Application.make(.testing)
+        do {
+            let routes = app.grouped("api", "v1").grouped(PrivateAPIResponses(), EngineRoutingTestSession())
+            DatasetRoutes(datasets: datasets).register(on: routes)
+            PivotRoutes(datasets: datasets).register(on: routes)
+            let deadlineJobs = PivotJobs(datasets: datasets, pivotDeadline: .milliseconds(900))
+            PivotRoutes(datasets: datasets, jobs: deadlineJobs).register(on: routes.grouped("short-deadline"))
+            let headers: HTTPHeaders = ["X-Test-Workspace": workspace.rawValue]
+            let page = try await datasetPage(app, headers: headers)
+            let ids = Dictionary(uniqueKeysWithValues: page.datasets.filter { $0.source.schema == "rf68_limits" }.map { ($0.source.name, $0.id) })
+            try await checkPivotCancellation(app, ids: ids, headers: headers, fixture: fixture)
+            try await checkPivotLockAndDriverErrors(app, ids: ids, headers: headers, fixture: fixture)
+            try await checkPivotResultBudgets(app, ids: ids, headers: headers)
+            try await checkLatePostgresCompletion(app, ids: ids, headers: headers, fixture: fixture,
+                                                  profiles: profiles, workspace: workspace)
+            try await app.asyncShutdown()
+        } catch {
+            try? await app.asyncShutdown()
+            throw error
+        }
+    }
+
+    private func checkPivotCancellation(_ app: Application, ids: [String: String], headers: HTTPHeaders, fixture: Fixture) async throws {
+        let database = try fixture.connection()
+        let slow = PivotRequest(datasetId: try XCTUnwrap(ids["slow_read"]), rows: [], columns: [],
+                                measures: ["row-count"], filters: [], inputs: [])
+        let cancelledID = try await startLimitPivot(slow, app: app, headers: headers)
+        let cancelledPID = try await waitForReportBackend(database, waitEvent: "PgSleep")
+        let response = try await app.sendRequest(.DELETE, "/api/v1/pivots/\(cancelledID)", headers: headers)
+        XCTAssertEqual(response.status, .noContent)
+        try await waitForBackendExit(cancelledPID, database: database, budget: .milliseconds(1_500))
+        let cancelled = try await completedPivot(cancelledID, app: app, headers: headers)
+        XCTAssertEqual(cancelled.status, .cancelled)
+        XCTAssertNil(cancelled.result)
+        XCTAssertNil(cancelled.resultProof)
+        try await checkUnrelatedPostgresRead(app, ids: ids, headers: headers)
+
+        let timedID = try await startLimitPivot(slow, app: app, headers: headers)
+        let timedPID = try await waitForReportBackend(database, waitEvent: "PgSleep")
+        let timed = try await completedPivot(timedID, app: app, headers: headers)
+        XCTAssertEqual(timed.status, .failed)
+        XCTAssertEqual(timed.error?.code, "query_timeout")
+        XCTAssertNil(timed.resultProof)
+        try await waitForBackendExit(timedPID, database: database)
+
+        let route = "/api/v1/short-deadline/pivots"
+        let deadlineID = try await startLimitPivot(slow, app: app, headers: headers, route: route)
+        let deadlinePID = try await waitForReportBackend(database, waitEvent: "PgSleep")
+        let deadline = try await completedPivot(deadlineID, app: app, headers: headers, route: route)
+        XCTAssertEqual(deadline.status, .failed)
+        XCTAssertEqual(deadline.error?.code, "query_timeout")
+        XCTAssertNil(deadline.result)
+        XCTAssertNil(deadline.resultProof)
+        try await waitForBackendExit(deadlinePID, database: database, budget: .milliseconds(950))
+        print("RF68 service-deadline query \(deadlineID)")
+        try await checkUnrelatedPostgresRead(app, ids: ids, headers: headers)
+    }
+
+    private func checkPivotLockAndDriverErrors(_ app: Application, ids: [String: String], headers: HTTPHeaders,
+                                               fixture: Fixture) async throws {
+        let database = try fixture.connection()
+        try await fixture.withLimitTableLock {
+            let probe = try await database.withConnection(on: loop) { connection in
+                let deadline = ContinuousClock.now + .seconds(2)
+                repeat {
+                    if try await self.scalar("""
+                        SELECT EXISTS (
+                            SELECT FROM pg_catalog.pg_locks WHERE relation = 'rf68_limits.lock_target'::regclass
+                                AND mode = 'AccessExclusiveLock' AND granted
+                        )
+                        """, as: Bool.self, on: connection) { return true }
+                    try await Task.sleep(for: .milliseconds(20))
+                } while ContinuousClock.now < deadline
+                return false
+            }
+            XCTAssertTrue(probe)
+            do {
+                _ = try await database.withReadOnlyTransaction(on: loop, milliseconds: 600) { connection in
+                    try await self.scalar("SELECT count(*) FROM rf68_limits.lock_target", as: Int64.self, on: connection)
+                }
+                XCTFail("The locked table returned before the held lock was released.")
             } catch let error as PSQLError {
-                XCTAssertEqual(error.serverInfo?[.sqlState], "57014")
+                XCTAssertEqual(error.serverInfo?[.sqlState], "55P03")
             }
-            XCTAssertLessThan(start.duration(to: .now), .seconds(3))
-            let idle = try await database.withConnection(on: loop) { observer in
-                try await scalar("SELECT state = 'idle' FROM pg_catalog.pg_stat_activity WHERE pid = \(backend.pid)",
-                                 as: Bool.self, on: observer)
-            }
-            XCTAssertTrue(idle)
-            let signalledIdleSession = try await database.cancelQuery(backend, on: loop)
-            XCTAssertFalse(signalledIdleSession)
-            let recovered = try await scalar("SELECT 1", as: Int32.self, on: query)
-            XCTAssertEqual(recovered, 1)
+            let locked = PivotRequest(datasetId: try XCTUnwrap(ids["lock_target"]), rows: [], columns: [],
+                                      measures: ["row-count"], filters: [], inputs: [])
+            let lockedID = try await startLimitPivot(locked, app: app, headers: headers)
+            let lockedPID = try await waitForReportBackend(database, waitEventType: "Lock")
+            let timed = try await completedPivot(lockedID, app: app, headers: headers)
+            XCTAssertEqual(timed.error?.code, "query_timeout")
+            XCTAssertNil(timed.result)
+            try await waitForBackendExit(lockedPID, database: database)
+            try await checkUnrelatedPostgresRead(app, ids: ids, headers: headers)
+        }
+        for (relation, measure, code) in [("bad_value", "sum." + DiscoveredDatasetID.encode("n"), "query_failed"),
+                                           ("revoked_source", "row-count", "dataset_source_changed")] {
+            let request = PivotRequest(datasetId: try XCTUnwrap(ids[relation]), rows: [], columns: [],
+                                       measures: [measure], filters: [], inputs: [])
+            let query = try await startLimitPivot(request, app: app, headers: headers)
+            let failed = try await completedPivot(query, app: app, headers: headers)
+            XCTAssertEqual(failed.status, .failed)
+            XCTAssertEqual(failed.error?.code, code)
+            XCTAssertNil(failed.resultProof)
+        }
+    }
+
+    private func checkPivotResultBudgets(_ app: Application, ids: [String: String], headers: HTTPHeaders) async throws {
+        let dataset = try XCTUnwrap(ids["axes"])
+        let n = "field." + DiscoveredDatasetID.encode("n")
+        let lane = "field." + DiscoveredDatasetID.encode("lane")
+        let sum = "sum." + DiscoveredDatasetID.encode("n")
+        let dimensions = (1...44).map { "field." + DiscoveredDatasetID.encode("dimension_\($0)") }
+        let plan = PivotRequest(datasetId: dataset, rows: Array(dimensions.prefix(22)), columns: Array(dimensions.suffix(22)),
+                                measures: ["row-count"], filters: [], inputs: [])
+        let rejected = try await sendJoinFixture(.POST, "/api/v1/pivots", body: plan, app: app, headers: headers)
+        XCTAssertEqual(rejected.status, .unprocessableEntity)
+        let rejectedBody = try rejected.content.decode(APIErrorBody.self)
+        XCTAssertEqual(rejectedBody.code, "result_too_large")
+        XCTAssertEqual(rejectedBody.budget?.phase, .plan)
+        XCTAssertEqual(rejectedBody.budget?.resource, .groups)
+        XCTAssertEqual(rejectedBody.budget?.minimum, 529)
+
+        func run(_ limit: Int, rows: [String], columns: [String], measures: [String]) async throws -> PivotJobStatus {
+            let request = try PivotRequest(datasetId: dataset, rows: rows, columns: columns, measures: measures,
+                filters: [JSONDecoder().decode(PivotRequest.Filter.self, from: Data("""
+                    {"fieldId":"\(n)","operator":"lessThanOrEqual","value":{"type":"integer","value":"\(limit)"}}
+                    """.utf8))], inputs: [])
+            let id = try await startLimitPivot(request, app: app, headers: headers)
+            return try await completedPivot(id, app: app, headers: headers)
+        }
+        let cases: [([String], [String], [String], Int, PivotBudgetFailure.Resource, Int, Int)] = [
+            ([n], [lane], ["row-count"], 170, .groups, 500, 501),
+            ([n], [], ["row-count"], 100, .rowPaths, 100, 101),
+            ([], [lane], ["row-count"], 100, .columnPaths, 100, 101),
+            ([n], [lane], ["row-count", sum], 79, .logicalCells, 10_000, 12_800),
+        ]
+        for (rows, columns, measures, limit, resource, maximum, minimum) in cases {
+            let failed = try await run(limit, rows: rows, columns: columns, measures: measures)
+            XCTAssertEqual(failed.status, .failed)
+            XCTAssertEqual(failed.error?.code, "result_too_large")
+            XCTAssertEqual(failed.error?.budget?.phase, .result)
+            XCTAssertEqual(failed.error?.budget?.resource, resource)
+            XCTAssertEqual(failed.error?.budget?.limit, maximum)
+            XCTAssertEqual(failed.error?.budget?.minimum, minimum)
+            XCTAssertNil(failed.result)
+            XCTAssertNil(failed.resultProof)
+        }
+        let boundary = try await run(99, rows: [n], columns: [], measures: ["row-count"])
+        XCTAssertEqual(boundary.status, .completed)
+        XCTAssertEqual(boundary.result?.rows.count, 99)
+    }
+
+    private func checkLatePostgresCompletion(_ app: Application, ids: [String: String], headers: HTTPHeaders,
+                                             fixture: Fixture, profiles: WorkspaceConnectionProfiles,
+                                             workspace: FixtureWorkspace) async throws {
+        let request = PivotRequest(datasetId: try XCTUnwrap(ids["delayed_read"]), rows: [], columns: [],
+                                   measures: ["row-count"], filters: [], inputs: [])
+        let job = try await startLimitPivot(request, app: app, headers: headers)
+        let database = try fixture.connection()
+        let pid = try await waitForReportBackend(database, waitEvent: "PgSleep")
+        let old = try profiles.activeConnectionProfile(for: workspace.id)
+        var replacement = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as? [String: Any])
+        replacement["host"] = "127.0.0.1"
+        let alternate = try JSONDecoder().decode(WorkspaceConnectionProfile.self, from: JSONSerialization.data(withJSONObject: replacement))
+        try profiles.persist(alternate, for: workspace.id)
+        try await waitForBackendExit(pid, database: database)
+        // Never poll this job after changing the source. The harness checks the worker's terminal record.
+        print("RF68 source-change query \(job)")
+        let refreshed = try await datasetPage(app, headers: headers)
+        let current = Dictionary(uniqueKeysWithValues: refreshed.datasets.filter { $0.source.schema == "rf68_limits" }.map { ($0.source.name, $0.id) })
+        XCTAssertNotEqual(ids["redaction"], current["redaction"])
+        try await checkUnrelatedPostgresRead(app, ids: current, headers: headers)
+    }
+
+    private func checkUnrelatedPostgresRead(_ app: Application, ids: [String: String], headers: HTTPHeaders) async throws {
+        let dataset = try XCTUnwrap(ids["redaction"])
+        let label = "field." + DiscoveredDatasetID.encode("label")
+        let scope = "field." + DiscoveredDatasetID.encode("scope")
+        let accepted = try await postJSON("""
+            {"datasetId":"\(dataset)","rows":["\(label)"],"columns":[],"measures":["row-count"],"inputs":[],
+             "filters":[{"fieldId":"\(scope)","operator":"equals","value":{"type":"text","value":"rf68-private-filter-e42d"}}]}
+            """, to: "/api/v1/pivots", app: app, headers: headers)
+        let receipt = try accepted.content.decode(PivotJobStatus.self)
+        let job = try await completedPivot(receipt.queryId, app: app, headers: headers)
+        XCTAssertEqual(job.status, .completed)
+        XCTAssertTrue(job.result?.rows.first?.members.first?.label == "rf68-private-result-78a2")
+        XCTAssertEqual((job.result?.cells.first?.values.first ?? nil)?.value, "1")
+    }
+
+    private func startLimitPivot(_ pivot: PivotRequest, app: Application, headers: HTTPHeaders,
+                                  route: String = "/api/v1/pivots") async throws -> String {
+        let accepted = try await sendJoinFixture(.POST, route, body: pivot, app: app, headers: headers)
+        XCTAssertEqual(accepted.status, .accepted)
+        return try accepted.content.decode(PivotJobStatus.self).queryId
+    }
+
+    private func waitForReportBackend(_ database: LocalPostgres, waitEvent: String? = nil,
+                                      waitEventType: String? = nil) async throws -> Int32 {
+        try await database.withConnection(on: loop) { observer in
+            let deadline = ContinuousClock.now + .seconds(2)
+            repeat {
+                let rows = try await observer.query("""
+                    SELECT pid FROM pg_catalog.pg_stat_activity
+                    WHERE application_name = 'rowframe-report-read' AND state = 'active'
+                      AND (\(waitEvent)::text IS NULL OR wait_event = \(waitEvent))
+                      AND (\(waitEventType)::text IS NULL OR wait_event_type = \(waitEventType))
+                    """, logger: self.logger).collect()
+                if let row = rows.first { return try row.decode(Int32.self) }
+                try await Task.sleep(for: .milliseconds(15))
+            } while ContinuousClock.now < deadline
+            throw FixtureFailure.sleepDidNotStart
+        }
+    }
+
+    private func waitForBackendExit(_ pid: Int32, database: LocalPostgres, budget: Duration = .seconds(2)) async throws {
+        try await database.withConnection(on: loop) { observer in
+            let deadline = ContinuousClock.now + budget
+            repeat {
+                let gone = try await self.scalar("""
+                    SELECT NOT EXISTS (SELECT FROM pg_catalog.pg_stat_activity WHERE pid = \(pid))
+                    """, as: Bool.self, on: observer)
+                if gone { return }
+                try await Task.sleep(for: .milliseconds(20))
+            } while ContinuousClock.now < deadline
+            throw FixtureFailure.backendDidNotExit
         }
     }
 
@@ -1867,7 +2101,7 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         return try XCTUnwrap(rows.first).decode(type)
     }
 
-    private enum FixtureFailure: Error { case unexpectedConnection, sleepDidNotStart, pivotDidNotComplete, probeDidNotPause }
+    private enum FixtureFailure: Error { case unexpectedConnection, sleepDidNotStart, pivotDidNotComplete, probeDidNotPause, backendDidNotExit }
 
     private typealias RowCounts = (broad: String, restricted: String, narrowed: String, empty: String)
 
@@ -1901,6 +2135,31 @@ final class PostgresNIOIntegrationTests: XCTestCase {
             try process.run()
             process.waitUntilExit()
             XCTAssertEqual(process.terminationStatus, 0, String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+        }
+
+        func withLimitTableLock(_ run: () async throws -> Void) async throws {
+            let binary = try XCTUnwrap(ProcessInfo.processInfo.environment["ROWFRAME_TEST_POSTGRES_PSQL"])
+            let process = Process()
+            let commands = Pipe()
+            process.executableURL = URL(fileURLWithPath: binary)
+            process.arguments = ["-X", "-w", "-q", "-v", "ON_ERROR_STOP=1", "-h", directory, "-p", String(port),
+                                 "-U", "rowframe_fixture_admin", "-d", "rowframe_fixture"]
+            process.standardInput = commands
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            defer {
+                try? commands.fileHandleForWriting.close()
+                process.waitUntilExit()
+            }
+            try commands.fileHandleForWriting.write(contentsOf: Data("""
+                BEGIN;
+                SET LOCAL lock_timeout = '2s';
+                LOCK TABLE rf68_limits.lock_target IN ACCESS EXCLUSIVE MODE;
+
+                """.utf8))
+            // EOF closes psql and rolls back the transaction, including on a failed assertion.
+            try await run()
         }
 
         func rowCounts() throws -> RowCounts {

@@ -17,9 +17,9 @@ struct PivotRoutes: Sendable {
     let jobs: PivotJobs
     let datasets: WorkspaceDatasets
 
-    init(datasets: WorkspaceDatasets) {
+    init(datasets: WorkspaceDatasets, jobs: PivotJobs? = nil) {
         self.datasets = datasets
-        jobs = PivotJobs(datasets: datasets)
+        self.jobs = jobs ?? PivotJobs(datasets: datasets)
     }
 
     func register(on signedIn: any RoutesBuilder) {

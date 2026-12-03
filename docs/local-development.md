@@ -196,12 +196,10 @@ ALPN. It dials the vetted address and completes certificate and endpoint
 verification before PostgresNIO starts authentication. Cancellation uses a
 separate verified connection under the same reporting role. [PostgreSQL direct TLS](https://www.postgresql.org/docs/19/libpq-connect.html#LIBPQ-CONNECT-SSLNEGOTIATION)
 
-When Development uses the PostgreSQL fixture, the broad analyst can see the
-Customer and Product line field definitions. The restricted analyst sees
-Customer and can count rows for customer IDs 124 and 141. The fixture row
-policy file can narrow that scope. Row counts and result verification use
-read-only transactions. The fixture currently supports an ungrouped row
-count. [PostgreSQL read-only transactions](https://www.postgresql.org/docs/19/sql-set-transaction.html)
+Development's PostgreSQL fixture supports grouped reports. The restricted
+analyst sees rows for customers 124 and 141. The fixture row policy file can
+narrow that scope. Pivot queries and result verification use read-only
+transactions. [PostgreSQL read-only transactions](https://www.postgresql.org/docs/19/sql-set-transaction.html)
 
 ## Configured OIDC rehearsal
 
@@ -945,11 +943,14 @@ after the service reconfirms access. Use the builder's filter, coarser date
 bucket, or move-to-Rows action when available, then run and save the edited
 report to refresh it with the narrower scope.
 
-The database applies a two-second statement limit and a two-second metadata-lock
-wait limit. RowFrame also caps a running pivot at six seconds. Member search
-returns up to 100 members per page and matches literal substrings of IDs and
-labels within the permitted rows. Use the next cursor in the same session and
-search while permissions remain current.
+MySQL applies a two-second execution limit and a two-second metadata-lock
+wait limit. PostgreSQL pivots and member searches use a two-second statement
+limit and a one-second lock wait limit. PostgreSQL field profiles use one
+second for the statement and half a second for lock waits. RowFrame reports
+either limit as `query_timeout` for pivots and caps a running pivot at six
+seconds. Member search returns up to 100 members per
+page. Use the next cursor in the same session and search while permissions
+remain current. [PostgreSQL statement and lock timeouts](https://www.postgresql.org/docs/19/runtime-config-client.html)
 
 The v1 result keeps the sparse detail `cells` and adds a `totals` array with
 explicit `rowLevel` and `columnLevel` fields. Zero means the corresponding
@@ -962,18 +963,24 @@ members for both axes' paths, including level-zero empty paths. Its sparse
 `subtotals` hold groups that use one or more nonempty proper prefixes. The
 aggregate at level zero on the opposite axis provides the value for measure
 sorting. Use `measureRollups` to distinguish unsupported aggregations from
-null aggregate values. Detail, subtotals, and totals use one MySQL statement
-over the same authorized, filtered row set.
+null aggregate values. Both engines compute detail, subtotals, and totals
+with one statement over the same authorized, filtered row set.
 See the [MySQL grouping benchmark](rf43-grouping-benchmark.md) for the
 strategy comparison, selection decision, and reproduction steps.
 
-Cancellation marks the API result cancelled immediately. A second connection
-using the same query account sends `KILL QUERY` for the dedicated work
-connection. The driver closes its prepared statement before RowFrame closes the
-connection. The MySQL limits cover reads that receive no cancellation and
-remain active if interruption fails or arrives before the statement starts.
-The service also applies a six-second pivot deadline and discards any later
-completion.
+Cancellation marks the API result cancelled immediately. MySQL uses a second
+connection to send `KILL QUERY`, then closes the prepared statement and
+connection. PostgreSQL uses a separate TLS connection with the same reporting
+role to terminate the dedicated backend. The control query checks the backend's
+process ID, start time, database, and role. RowFrame discards the work
+connection and keeps the statement and lock limits as a fallback. It also
+closes a PostgreSQL connection that exceeds its transport deadline.
+[PostgreSQL backend signaling](https://www.postgresql.org/docs/19/functions-admin.html#FUNCTIONS-ADMIN-SIGNAL)
+
+Before publishing a completed pivot, RowFrame checks that the connection,
+dataset, and permissions still match those used to start the job. A late
+result from a replaced connection is discarded even when no browser poll
+arrives during the query.
 
 ### Verify a completed pivot result
 
@@ -1006,13 +1013,15 @@ A query cancelled while queued has zero execution time.
 
 Successful queries record group count, row and column path counts, and logical
 cells, including subtotals and totals. The records carry only these IDs, counts,
-timings, and outcomes. Raw HTTP and MySQL packet traces are disabled to keep
-credentials, cookies, input and filter values, and result rows out of logs.
+timings, and outcomes. Raw HTTP, MySQL, and PostgreSQL driver traces are
+disabled to keep credentials, cookies, input and filter values, and result
+rows out of logs.
 
 Run `bash Database/check-workspace-workflow.sh` to verify pivots, customer
-permissions, cancellation, and timeouts against disposable MySQL data. The
-workflow compares API results with direct MySQL queries and releases its
-temporary locks when the test connections close.
+permissions, cancellation, and timeouts against disposable MySQL data. Use
+`bash Database/check-workspace-workflow.sh --postgres-driver` for PostgreSQL
+statement, lock, and service deadlines, result budgets, backend cleanup,
+diagnostic redaction, and results that arrive after a connection change.
 
 For live permission changes, a development service can read
 `ROWFRAME_FIXTURE_ROW_POLICY_FILE`. The JSON file maps workspace IDs to account
