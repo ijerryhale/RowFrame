@@ -44,8 +44,9 @@ FROM rowframe_fixture.sales_order_items;
 COMMENT ON VIEW rowframe_fixture.approved_order_details IS
     'Synthetic wholesale order details, one row per order and product.';
 
-CREATE ROLE rowframe_query LOGIN;
+CREATE ROLE rowframe_query LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 REVOKE CONNECT, TEMPORARY ON DATABASE rowframe_fixture FROM PUBLIC;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT CONNECT ON DATABASE rowframe_fixture TO rowframe_query;
 GRANT USAGE ON SCHEMA rowframe_fixture TO rowframe_query;
 GRANT SELECT ON rowframe_fixture.approved_order_details TO rowframe_query;

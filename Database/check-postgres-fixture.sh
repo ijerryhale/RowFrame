@@ -106,10 +106,12 @@ totals=$("${reporting[@]}" -c 'SELECT count(*), sum(line_amount),
     count(*) FILTER (WHERE customer_number IN (124, 141)),
     sum(line_amount) FILTER (WHERE customer_number IN (124, 141))
     FROM rowframe_fixture.approved_order_details;')
-privileges=$("${reporting[@]}" -c "SELECT has_table_privilege('rowframe_fixture.sales_order_items', 'SELECT'),
-    has_table_privilege('rowframe_fixture.approved_order_details', 'INSERT');")
-if [[ "$tls" != t || "$totals" != '5|734.35|4|675.35' || "$privileges" != 'f|f' ]]; then
-    printf 'Unexpected fixture result: TLS=%s totals=%s base-read/view-write=%s\n' "$tls" "$totals" "$privileges" >&2
+privileges=$("${reporting[@]}" -c "SELECT has_any_column_privilege('rowframe_fixture.sales_order_items', 'SELECT'),
+    has_table_privilege('rowframe_fixture.approved_order_details', 'INSERT, UPDATE, DELETE, TRUNCATE'),
+    has_schema_privilege('rowframe_fixture', 'CREATE') OR has_schema_privilege('public', 'CREATE'),
+    has_database_privilege(current_database(), 'CREATE, TEMPORARY');")
+if [[ "$tls" != t || "$totals" != '5|734.35|4|675.35' || "$privileges" != 'f|f|f|f' ]]; then
+    printf 'Unexpected fixture result: TLS=%s totals=%s base-read/view-write/schema-create/db-create-or-temp=%s\n' "$tls" "$totals" "$privileges" >&2
     exit 1
 fi
 if "${psql[@]}" -d "$connection sslmode=disable" -c 'SELECT 1;' > "$work/plaintext.log" 2>&1; then
@@ -119,9 +121,15 @@ fi
 
 printf 'Verified %s on loopback port %s.\n' "$server_version" "$port"
 printf 'Approved view over verified TLS: 5 rows totaling 734.35. Restricted SQL reference: 4 rows totaling 675.35.\n'
-printf 'Base-table reads, view writes, and plaintext connections denied.\n'
+printf 'Base-table reads, view writes, object creation, and plaintext connections denied.\n'
 
 if [[ ${1:-} == --driver ]]; then
+    # Compute the API expectations from the base table using the fixture administrator and independent predicates.
+    "${admin[@]}" -At -d rowframe_fixture -c 'SELECT count(*),
+        count(*) FILTER (WHERE customer_number IN (124, 141)),
+        count(*) FILTER (WHERE customer_number = 141),
+        count(*) FILTER (WHERE FALSE)
+        FROM rowframe_fixture.sales_order_items;' > "$work/row-counts"
     "${admin[@]}" -d rowframe_fixture -c 'CREATE SCHEMA rf58_setup; CREATE SCHEMA rf58_denied; GRANT USAGE ON SCHEMA rf58_setup TO rowframe_query;'
     bash Database/make-local-tls.sh "$work/other-tls" 'RowFrame Untrusted Fixture CA' > "$work/other-tls.log" 2>&1 ||
         { cat "$work/other-tls.log" >&2; exit 1; }

@@ -247,14 +247,6 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         XCTAssertEqual(wrongPostgres.status, .notFound)
         XCTAssertEqual(wrongMySQL.status, .notFound)
 
-        var restricted = postgres
-        restricted.add(name: "X-Test-Restricted", value: "1")
-        let restrictedList = try await app.sendRequest(.GET, "/api/v1/datasets", headers: restricted)
-        XCTAssertEqual(restrictedList.status, .ok)
-        XCTAssertTrue(try restrictedList.content.decode(DatasetList.self).datasets.isEmpty)
-        let restrictedGet = try await app.sendRequest(.GET, "/api/v1/datasets/\(dataset)", headers: restricted)
-        XCTAssertEqual(restrictedGet.status, .notFound)
-
         let definition = try JSONDecoder().decode(PivotRequest.self, from: Data("""
             {"datasetId":"\(dataset)","rows":[],"columns":[],"measures":["row-count"],"filters":[],"inputs":[]}
             """.utf8))
@@ -275,6 +267,118 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         XCTAssertEqual(proofResponse.status, .noContent)
         let otherWorkspace = try await app.sendRequest(.GET, "/api/v1/pivots/\(id)", headers: mysql)
         XCTAssertEqual(otherWorkspace.status, .notFound)
+    }
+
+    func testPostgresFixtureEnforcesMembershipFieldGrantsAndRowScope() async throws {
+        let fixture = try Fixture()
+        let workspace = FixtureWorkspace.development
+        let policy = URL(fileURLWithPath: fixture.path("rf60-row-policy.json"))
+        try Data("{}".utf8).write(to: policy, options: .atomic)
+        let rowPolicy = WorkspaceRowPolicy(file: policy.path, memberships: nil)
+        let datasets = WorkspaceDatasets(rowPolicy: rowPolicy, profiles: try fixture.savedPostgresProfile(for: workspace))
+        let pivots = PivotRoutes(datasets: datasets)
+        let origin = "https://rowframe.test"
+        let authentication = BrowserAuthentication(origin: origin,
+            providers: [workspace.id: BrowserOIDC(provider: workspace.provider, redirectURI: origin + "/auth/callback", clientSecret: "unused")],
+            workspaces: [workspace.summary], memberships: nil)
+        let sessions = BrowserSessions(jobs: pivots.jobs, lifetime: 30, authentication: authentication)
+        func headers(for account: FixtureAccount) async -> HTTPHeaders {
+            let identity = OIDCIdentity(issuer: workspace.provider.issuer, subject: account.rawValue)
+            let session = await sessions.startSession(identity: identity, workspace: workspace.id, replacing: nil)
+            return ["Cookie": "\(AuthCookie.session)=\(session.id)", "Origin": origin, "X-CSRF-Token": session.csrfToken]
+        }
+        let broad = await headers(for: .analyst)
+        let restricted = await headers(for: .restricted)
+        let viewer = await headers(for: .viewer)
+        let nonmember = await headers(for: .testAdmin)
+        let app = try await Application.make(.testing)
+        do {
+            let routes = app.grouped("api", "v1").grouped(PrivateAPIResponses(), RequireBrowserSession(sessions: sessions),
+                RequireCSRF(origin: origin))
+            DatasetRoutes(datasets: datasets).register(on: routes)
+            pivots.register(on: routes)
+            try await checkPostgresScope(app, broad: broad, restricted: restricted, viewer: viewer, nonmember: nonmember,
+                policy: policy, expected: fixture.rowCounts())
+            try await app.asyncShutdown()
+        } catch {
+            try? await app.asyncShutdown()
+            throw error
+        }
+    }
+
+    private func checkPostgresScope(_ app: Application, broad: HTTPHeaders, restricted: HTTPHeaders, viewer: HTTPHeaders,
+                                   nonmember: HTTPHeaders, policy: URL, expected: RowCounts) async throws {
+        struct Field: Decodable {
+            let id: String
+            let allowedPlacements: [String]
+        }
+        let listPath = "/api/v1/datasets"
+        let dataset = "postgres-order-details"
+        let detailPath = "\(listPath)/\(dataset)"
+        for (headers, fields) in [(broad, ["customer", "product-line"]), (restricted, ["customer"])] {
+            let list = try await app.sendRequest(.GET, listPath, headers: headers)
+            XCTAssertEqual(list.status, .ok)
+            XCTAssertEqual(try list.content.decode(DatasetList.self).datasets.map(\.id), [dataset])
+            let detail = try await app.sendRequest(.GET, detailPath, headers: headers)
+            XCTAssertEqual(detail.status, .ok)
+            let granted = try detail.content.get([Field].self, at: "fields")
+            XCTAssertEqual(granted.map(\.id), fields)
+            XCTAssertTrue(granted.allSatisfy(\.allowedPlacements.isEmpty))
+        }
+
+        let viewerList = try await app.sendRequest(.GET, listPath, headers: viewer)
+        XCTAssertTrue(try viewerList.content.decode(DatasetList.self).datasets.isEmpty)
+        let viewerDetail = try await app.sendRequest(.GET, detailPath, headers: viewer)
+        XCTAssertEqual(viewerDetail.status, .forbidden)
+        let outsider = try await app.sendRequest(.GET, listPath, headers: nonmember)
+        XCTAssertEqual(outsider.status, .unauthorized)
+        let deniedField = try await app.sendRequest(.GET, detailPath + "/fields/product-line/members", headers: restricted)
+        XCTAssertEqual(deniedField.status, .notFound)
+        XCTAssertEqual(try deniedField.content.get(String.self, at: "code"), "field_not_found")
+        let unsupportedField = try await app.sendRequest(.GET, detailPath + "/fields/product-line/members", headers: broad)
+        XCTAssertEqual(unsupportedField.status, .badRequest)
+
+        let definition = PivotRequest(datasetId: dataset, rows: [], columns: [], measures: ["row-count"], filters: [], inputs: [])
+        let deniedPivot = try await app.sendRequest(.POST, "/api/v1/pivots", headers: nonmember) { request async throws in
+            try request.content.encode(definition)
+        }
+        XCTAssertEqual(deniedPivot.status, .unauthorized)
+
+        func runCount(_ headers: HTTPHeaders, matches expected: String) async throws -> PivotJobStatus {
+            let receipt = try await app.sendRequest(.POST, "/api/v1/pivots", headers: headers) { request async throws in
+                try request.content.encode(definition)
+            }
+            XCTAssertEqual(receipt.status, .accepted)
+            let accepted = try receipt.content.decode(PivotJobStatus.self)
+            let completed = try await completedPivot(accepted.queryId, app: app, headers: headers)
+            XCTAssertEqual(completed.status, .completed)
+            let value = try XCTUnwrap(completed.result?.cells.first?.values.first ?? nil)
+            XCTAssertEqual(value.type, .integer)
+            XCTAssertEqual(value.value, expected)
+            return completed
+        }
+
+        _ = try await runCount(broad, matches: expected.broad)
+        let initial = try await runCount(restricted, matches: expected.restricted)
+        let proof = EngineRoutingTestProof(proof: try XCTUnwrap(initial.resultProof), definition: definition)
+        func verifyInitialCount() async throws -> HTTPResponseStatus {
+            let response = try await app.sendRequest(.POST, "/api/v1/pivots/\(initial.queryId)/verify-result",
+                                                     headers: restricted) { request async throws in
+                try request.content.encode(proof)
+            }
+            return response.status
+        }
+        let verified = try await verifyInitialCount()
+        XCTAssertEqual(verified, .noContent)
+        // Customer 145 is outside the account's original grant.
+        try Data(#"{"fixture":{"fixture-restricted":["141","145"]}}"#.utf8).write(to: policy, options: .atomic)
+        let revoked = try await verifyInitialCount()
+        XCTAssertEqual(revoked, .notFound)
+        let priorCount = try await app.sendRequest(.GET, "/api/v1/pivots/\(initial.queryId)", headers: restricted)
+        XCTAssertEqual(priorCount.status, .notFound)
+        _ = try await runCount(restricted, matches: expected.narrowed)
+        try Data(#"{"fixture":{"fixture-restricted":["145"]}}"#.utf8).write(to: policy, options: .atomic)
+        _ = try await runCount(restricted, matches: expected.empty)
     }
 
     private func completedPivot(_ id: String, app: Application, headers: HTTPHeaders) async throws -> PivotJobStatus {
@@ -319,6 +423,16 @@ final class PostgresNIOIntegrationTests: XCTestCase {
             XCTAssertEqual(largest, .max)
             XCTAssertEqual(boundDecimal, "123456789012345678901234.56")
             XCTAssertEqual(wideDecimal, "1234567890123456789012345678901234567890.1200")
+        }
+    }
+
+    func testAnalyticsTransactionIsReadOnlyAndBounded() async throws {
+        let database = try Fixture().connection()
+        try await database.withReadOnlyTransaction(on: loop) { connection in
+            let readOnly = try await scalar("SHOW transaction_read_only", as: String.self, on: connection)
+            let timeout = try await scalar("SHOW statement_timeout", as: String.self, on: connection)
+            XCTAssertEqual(readOnly, "on")
+            XCTAssertEqual(timeout, "2s")
         }
     }
 
@@ -455,6 +569,8 @@ final class PostgresNIOIntegrationTests: XCTestCase {
 
     private enum FixtureFailure: Error { case unexpectedConnection, sleepDidNotStart, pivotDidNotComplete, probeDidNotPause }
 
+    private typealias RowCounts = (broad: String, restricted: String, narrowed: String, empty: String)
+
     private struct Fixture {
         let directory: String
         let port: Int
@@ -472,6 +588,40 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         }
 
         func path(_ relative: String) -> String { "\(directory)/\(relative)" }
+
+        func rowCounts() throws -> RowCounts {
+            let values = try String(contentsOfFile: path("row-counts"), encoding: .utf8)
+                .trimmingCharacters(in: .newlines).split(separator: "|").map(String.init)
+            let counts = try XCTUnwrap(values.count == 4 ? values : nil)
+            return (counts[0], counts[1], counts[2], counts[3])
+        }
+
+        func savedPostgresProfile(for workspace: FixtureWorkspace) throws -> WorkspaceConnectionProfiles {
+            let config = URL(fileURLWithPath: path("rf60-profiles"), isDirectory: true)
+            try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
+            let network = config.appendingPathComponent("network.json")
+            let resources = config.appendingPathComponent("resources.json")
+            try JSONSerialization.data(withJSONObject: [[
+                "engine": "postgresql", "host": "localhost", "port": port, "address": "127.0.0.1",
+                "workspaceProfiles": [workspace.rawValue: [["tlsTrust": "pg-ca", "secretRef": "pg-reader"]]],
+            ]]).write(to: network)
+            try JSONSerialization.data(withJSONObject: [
+                "secrets": ["pg-reader": ["username": "rowframe_query", "passwordFile": path("reporting-password")]],
+                "trust": ["pg-ca": path("tls/ca.pem")],
+            ]).write(to: resources)
+            let profiles = WorkspaceConnectionProfiles(environment: [
+                "ROWFRAME_MYSQL_PROFILE_DIR": config.path,
+                "ROWFRAME_MYSQL_NETWORK_POLICY_FILE": network.path,
+                "ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE": resources.path,
+            ])
+            let profile = try JSONDecoder().decode(WorkspaceConnectionProfile.self, from: Data("""
+                {"engine":"postgresql","name":"PostgreSQL fixture","host":"localhost","port":\(port),
+                 "database":"rowframe_fixture","schema":"rowframe_fixture","tlsTrust":"pg-ca","secretRef":"pg-reader",
+                 "allowedSchemas":[],"allowedViews":[{"schema":"rowframe_fixture","view":"approved_order_details"}]}
+                """.utf8))
+            try profiles.persist(profile, for: workspace.id)
+            return profiles
+        }
 
         func connection(hostname: String = "localhost", address: SocketAddress? = nil, caSubdirectory: String = "tls",
                         timeout: TimeAmount = .seconds(2)) throws -> LocalPostgres {

@@ -24,10 +24,12 @@ struct PivotJobCache<Entry: PivotJobCacheEntry> {
 
     mutating func insert(_ entry: Entry, id: String) {
         if entries.count >= 64 {
-            let oldest = entries.compactMap { id, entry in entry.finishedAt.map { (id, $0) } }
-                .min { left, right in
-                    left.1 == right.1 ? left.0 < right.0 : left.1 < right.1
-                }
+            let finishedEntries: [(id: String, finishedAt: ContinuousClock.Instant)] = entries.compactMap { id, entry in
+                entry.finishedAt.map { (id, $0) }
+            }
+            let oldest = finishedEntries.min { left, right in
+                left.finishedAt == right.finishedAt ? left.id < right.id : left.finishedAt < right.finishedAt
+            }
             if let (id, _) = oldest { entries.removeValue(forKey: id) }
         }
         entries[id] = entry

@@ -175,6 +175,18 @@ struct LocalPostgres: Sendable {
         }
     }
 
+    func withReadOnlyTransaction<Result: Sendable>(
+        on loop: any EventLoop, _ run: (PostgresConnection) async throws -> Result
+    ) async throws -> Result {
+        try await withConnection(on: loop) { connection in
+            _ = try await connection.query("BEGIN READ ONLY", logger: Self.driverLogger).collect()
+            _ = try await connection.query("SET LOCAL statement_timeout = '2s'", logger: Self.driverLogger).collect()
+            let result = try await run(connection)
+            _ = try await connection.query("COMMIT", logger: Self.driverLogger).collect()
+            return result
+        }
+    }
+
     static func backendIdentity(on connection: PostgresConnection) async throws -> BackendIdentity {
         let rows = try await connection.query("""
             SELECT pid, EXTRACT(epoch FROM backend_start)::text

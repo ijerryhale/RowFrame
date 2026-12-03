@@ -151,19 +151,22 @@ POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
 
 If PostgreSQL 19 is already on `PATH`, run the script directly. It starts a
 temporary server on `127.0.0.1:35432` with TLS and a read-only reporting role,
-checks the approved view, then stops the server and removes the temporary
-cluster. Set `ROWFRAME_TEST_POSTGRES_PORT` to an unused port if needed. The
-check uses `psql` and leaves the app's existing server and data directory
-alone. [RF55 targets and baseline](rf55-postgres-targets.md)
+checks access to the approved view, then stops the server and removes the
+temporary cluster. The reporting login can read the view and has no base-table
+read, write, or object creation privileges. Set `ROWFRAME_TEST_POSTGRES_PORT`
+to an unused port if needed. The check uses `psql` and leaves the app's
+existing server and data directory alone. [RF55 targets and baseline](rf55-postgres-targets.md)
 
 Add `--driver` to run the PostgresNIO integration checks against the same
 disposable fixture. The check builds the Swift tests and covers typed binds,
 exact numeric results, certificate and hostname checks, startup deadlines,
 and live query cancellation and recovery. It also exercises a MySQL workspace
 and a PostgreSQL workspace through the same dataset and pivot routes. The
-PostgreSQL routing fixture exposes a single approved view and a row count.
-The MySQL workspace uses its existing fixture catalog. Run the separate MySQL
-release gate to verify MySQL queries and report migrations.
+PostgreSQL access check uses real fixture workspace memberships and compares
+broad, restricted, narrowed, and empty-scope row counts with independent SQL.
+It checks field metadata grants and verifies that a policy change invalidates
+an earlier result. Run the separate MySQL release gate to verify MySQL queries
+and report migrations.
 
 ```sh
 POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
@@ -177,6 +180,13 @@ The connector uses PostgreSQL's direct TLS negotiation with the `postgresql`
 ALPN. It dials the vetted address and completes certificate and endpoint
 verification before PostgresNIO starts authentication. Cancellation uses a
 separate verified connection under the same reporting role. [PostgreSQL direct TLS](https://www.postgresql.org/docs/19/libpq-connect.html#LIBPQ-CONNECT-SSLNEGOTIATION)
+
+When Development uses the PostgreSQL fixture, the broad analyst can see the
+Customer and Product line field definitions. The restricted analyst sees
+Customer and can count rows for customer IDs 124 and 141. The fixture row
+policy file can narrow that scope. Row counts and result verification use
+read-only transactions. The fixture currently supports an ungrouped row
+count. [PostgreSQL read-only transactions](https://www.postgresql.org/docs/19/sql-set-transaction.html)
 
 ## Configured OIDC rehearsal
 
