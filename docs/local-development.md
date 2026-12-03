@@ -514,7 +514,7 @@ count and a distinct count counts repeated values once across the group.
 | Row count | Count every source row. | Integer. | Number of rows in the group | `0` |
 | Minimum | Take the smallest non-NULL operand. | Integer or decimal at the operand scale. | `null` | `null` |
 | Maximum | Take the largest non-NULL operand. | Integer or decimal at the operand scale. | `null` | `null` |
-| Average | Divide the sum of non-NULL operands by their count. | Decimal at the operand scale plus four, capped at 30. MySQL rounds to that scale with ties away from zero. | `null` | `null` |
+| Average | Divide the sum of non-NULL operands by their count. | Decimal at the operand scale plus four, capped at 30, with ties away from zero. PostgreSQL uses four places for a numeric operand without a declared scale. | `null` | `null` |
 | Distinct count | Count different non-NULL values. Use member IDs for member values and compare text bytewise after conversion to UTF-8. | Integer. | `0` | `0` |
 | Weighted ratio | Sum both operands over rows where both are non-NULL, then divide the numerator sum by the denominator sum. | Decimal rounded once to the configured scale from 0 to 30, with ties away from zero. | `null` | `null` |
 
@@ -545,7 +545,7 @@ An empty grouped pivot returns no detail cells and still includes a grand
 total in the API. The grid shows **No matching data** for that layout. An
 axis-free pivot displays the empty-scope aggregates in its single cell.
 
-Monetary operands use exact decimals. Order details declares USD. Discovery
+Monetary operands use exact decimals. The MySQL and PostgreSQL order details fixtures declare USD. Discovery
 recognizes columns such as `line_amount`, `gross_sales`, and `net_sales` as
 monetary. A shared measure can name a fixed currency when its source values are
 already normalized, or use a readable currency column. A scoped currency column
@@ -789,17 +789,24 @@ value on a matched row has a null member ID.
 ### Run a scoped PostgreSQL pivot
 
 Open **PostgreSQL order details** in the fixture workspace. Put **Customer**
-on Rows and **Sales channel** on Columns, then add **Quantity ordered** and
-**Row count**. To select dates, set the **Order period** input. Both analyst
+on Rows and **Sales channel** on Columns, then add **Sum of line amount**,
+**Average of line amount**, **Amount per unit**, and **Row count**. To
+select dates, set the **Order period** input. Both analyst
 roles can run this report. The restricted analyst sees only the granted
 customers.
 
-PostgreSQL applies the row policy, report inputs, and filters before
-computing detail groups and totals. The result includes only detail groups
+PostgreSQL materializes the rows allowed by the row policy, report inputs,
+and filters for the duration of a single statement. Every detail group,
+subtotal, axis total, and grand total uses those rows. Averages and ratios
+use exact components and round the final quotient. Percent-of-total uses
+the matching base measure from the same statement. The result includes only detail groups
 present in the selected data. A null channel appears as a detail member.
 When no rows match a two-axis report, the result has no detail cells and the
-grand total has a null sum and zero row count. A sum configured with a
-currency field requires one valid currency code throughout the selected rows.
+grand total has a null sum and zero row count. A measure configured with a
+currency field requires one valid currency code throughout the selected rows,
+including when the report groups by currency. To publish weighted ratios and
+percentages, use **Shared measures** in the PostgreSQL shared dataset form.
+[PostgreSQL aggregate functions](https://www.postgresql.org/docs/19/functions-aggregate.html)
 
 ### Search and estimate PostgreSQL fields
 

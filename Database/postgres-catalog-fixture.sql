@@ -109,4 +109,27 @@ INSERT INTO rf63_sales.search_sample VALUES
     (NULL), (''), ('Café'), (U&'Cafe\0301'), ('Straße'), (repeat('z', 4096)), (repeat('z', 4097));
 GRANT SELECT ON rf63_sales.calendar_events, rf63_sales.profile_sample, rf63_sales.search_sample TO rowframe_query;
 
+CREATE TABLE rf63_sales.measure_checks (
+    customer_number BIGINT NOT NULL,
+    area TEXT NOT NULL,
+    amount NUMERIC(90, 20),
+    currency_code TEXT,
+    numerator NUMERIC(90, 20),
+    denominator NUMERIC(90, 20)
+);
+INSERT INTO rf63_sales.measure_checks VALUES
+    (124, 'sales', 900719925474099312345678901234567890.12345678901234567891, 'USD', 1, 6),
+    (141, 'sales', 0.00000000000000000009, 'USD', NULL, 50),
+    (145, 'sales', 17, 'EUR', 1000, 2),
+    (124, 'rounding', 4.005, 'USD', -1.2345, 1),
+    (124, 'rounding', NULL, 'USD', 100, NULL),
+    (124, 'near-tie', NULL, 'USD', 246899999999999999999.99999999999999999999, 200000000000000000000),
+    (141, 'zero', NULL, 'USD', 1, 0),
+    (124, 'mixed', 6, 'EUR', 1, 2),
+    (141, 'mixed', 5, 'USD', 1, 2),
+    (124, 'unknown', 1, NULL, 1, 2),
+    (141, 'unknown', 1, 'USD', 1, 2),
+    (124, 'malformed', 1, 'usd', 1, 2);
+GRANT SELECT ON rf63_sales.measure_checks TO rowframe_query;
+
 COMMIT;

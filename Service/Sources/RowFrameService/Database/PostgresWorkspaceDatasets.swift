@@ -21,6 +21,7 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
     private static let salesChannel = FieldID("sales-channel")
     private static let orderDate = FieldID("order-date")
     private static let quantity = FieldID("quantity-ordered")
+    private static let amount = FieldID("line-amount")
     private static let orderPeriod = InputID("order-period")
     private static let fixtureBuckets = PostgresDateBucket.periods(for: .standard).map {
         PostgresDateBucket(sourceColumn: "order_date", sourceType: .date, period: $0, settings: .standard)
@@ -32,10 +33,45 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
         salesChannel: .scalar("sales_channel", .text),
         orderDate: .scalar("order_date", .date),
         quantity: .scalar("quantity_ordered", .integer),
+        amount: .scalar("line_amount", .decimal),
     ]
 
+    private static let fixtureMeasures: [MeasureDefinition] = {
+        let currency: MeasureCurrency = .fixed("USD")
+        let amountMeasures: [MeasureAggregation] = [.sum(amount), .min(amount), .max(amount), .average(amount)]
+        let money = amountMeasures.map { aggregation in
+            DatasetBinding.numericMeasure(aggregation.kind.rawValue + "-line-amount", label: "Line amount",
+                                          aggregation: aggregation, operand: .decimal, scale: 2, currency: currency)
+        }
+        let shares: [PercentOfTotal.Denominator] = [.grandTotal, .rowTotal, .columnTotal]
+        return [DatasetBinding.rowCount,
+                DatasetBinding.numericMeasure("sum-quantity-ordered", label: "Quantity ordered",
+                                             aggregation: .sum(quantity), operand: .integer, scale: 0, unit: "units"),
+                DatasetBinding.numericMeasure("min-quantity-ordered", label: "Quantity ordered",
+                                             aggregation: .min(quantity), operand: .integer, scale: 0, unit: "units"),
+                DatasetBinding.distinctMeasure("distinct-count-customer", field: customer, label: "Customer"),
+                DatasetBinding.distinctMeasure("distinct-count-sales-channel", field: salesChannel, label: "Sales channel"),
+                .init(id: MeasureID("ratio.amount-per-unit"), label: "Amount per unit",
+                      aggregation: .weightedRatio(.init(numerator: amount, denominator: quantity, eligibleRows: .pairedNonNull,
+                                                        rounding: .halfAwayFromZero, zeroDenominator: .null)),
+                      format: .rate, unit: "USD per unit", validRollups: DatasetBinding.rollups, decimalScale: 6, currency: currency),
+                DatasetBinding.rowCountShare] + money + shares.map { denominator in
+            .init(id: MeasureID("percent.amount-" + denominator.rawValue), label: "Line amount as % of " + shareLabel(denominator),
+                  aggregation: .percentOfTotal(.init(baseMeasureID: MeasureID("sum-line-amount"), denominator: denominator)),
+                  format: .percentage, unit: "%", validRollups: DatasetBinding.rollups, decimalScale: 6, currency: currency)
+        }
+    }()
+
+    private static func shareLabel(_ denominator: PercentOfTotal.Denominator) -> String {
+        switch denominator {
+        case .grandTotal: "grand total"
+        case .rowTotal: "row total"
+        case .columnTotal: "column total"
+        }
+    }
+
     private func fixtureBinding() -> DatasetBinding {
-        let shared = Set([Self.customer, Self.salesChannel, Self.orderDate, Self.quantity] + Self.fixtureBuckets.map(\.id))
+        let shared = Set([Self.customer, Self.salesChannel, Self.orderDate, Self.quantity, Self.amount] + Self.fixtureBuckets.map(\.id))
         let broad = shared.union([Self.productLine])
         let placements: Set<FieldPlacement> = [.rows, .columns, .filters]
         return DatasetBinding(
@@ -47,19 +83,18 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
                                   .init(id: Self.salesChannel, label: "Sales channel", valueType: .text, allowedPlacements: placements),
                                   .init(id: Self.orderDate, label: "Order date", valueType: .date, allowedPlacements: placements),
                                   .init(id: Self.quantity, label: "Quantity ordered", valueType: .integer, allowedPlacements: [.filters]),
-                              ] + Self.fixtureBuckets.map { $0.definition(label: "Order date") }, measures: [DatasetBinding.rowCount,
-                                .init(id: MeasureID("sum-quantity-ordered"), label: "Quantity ordered",
-                                      aggregation: .sum(Self.quantity), format: .decimal, unit: "units",
-                                      validRollups: DatasetBinding.rollups, decimalScale: 0)],
+                                  .init(id: Self.amount, label: "Line amount", valueType: .decimal, allowedPlacements: [.filters]),
+                              ] + Self.fixtureBuckets.map { $0.definition(label: "Order date") }, measures: Self.fixtureMeasures,
                               inputs: [.init(id: Self.orderPeriod, label: "Order period", valueType: .date,
                                              isRequired: false, kind: .range)]),
-            revision: "4", viewName: Self.fixtureView.name,
+            revision: "5", viewName: Self.fixtureView.name,
             fields: [
                 Self.customer: .unsignedMember(id: "customer_number", label: "customer_name"),
                 Self.productLine: .unsignedMember(id: "product_line_id", label: "product_line"),
                 Self.salesChannel: .text(column: "sales_channel"),
                 Self.orderDate: .date(column: "order_date"),
                 Self.quantity: .integer(column: "quantity_ordered", unsigned: false),
+                Self.amount: .decimal(column: "line_amount", precision: 24, scale: 2),
             ],
             inputs: [Self.orderPeriod: .scalar(Self.orderDate)], rowPolicy: .customers(Self.customer),
             fieldGrants: [.administrator: broad, .broadAnalyst: broad, .restrictedAnalyst: shared]
@@ -170,7 +205,8 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
         let binding = DatasetBinding(definition: catalog, revision: "\(revision ?? "source").\(definition.catalogRevision).\(joined.revision)",
                                      viewName: name.name, fields: [:], inputs: definition.inputBindings, rowPolicy: .unrestricted,
                                      fieldGrants: [access.role: Set(catalog.fields.map(\.id))], schema: name.schema,
-                                     suggestedMeasures: definition.suggestedMeasures, joinPaths: joined.paths)
+                                     suggestedMeasures: definition.suggestedMeasures, joinPaths: joined.paths,
+                                     baseMeasureFields: Set(original.fields.compactMap { definition.buckets[$0.id] == nil ? $0.id : nil }))
         let permissions = try rowPolicy.permissions(for: access, dataset: binding, sourceRevision: sourceRevision, postgresSourceID: sourceID)
         var fields: [FieldID: PostgresPivotField] = definition.buckets.mapValues(PostgresPivotField.dateBucket)
         for field in original.fields where fields[field.id] == nil {

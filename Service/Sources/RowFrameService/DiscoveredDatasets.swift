@@ -291,28 +291,9 @@ struct DiscoveredDatasetFactory {
                 guard fields[id] != nil, labels[id] == nil, label(field.label) else { throw invalidDefinition }
                 labels[id] = field.label
             }
-            let byID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id.rawValue, $0) })
-            guard Set(draft.measures.map(\.measureId)).count == draft.measures.count,
-                  draft.measures.allSatisfy({ label($0.label) && label($0.unit) }) else { throw invalidDefinition }
-            let direct = try draft.measures.filter { $0.percentOfTotal == nil }.map { measure in
-                if let settings = measure.weightedRatio {
-                    return try weightedMeasure(measure, ratio: settings.ratio, fields: fields, currencyColumns: currencyColumns)
-                }
-                return try curatedMeasure(measure, available: byID[measure.measureId], fields: fieldTypes)
-            }
-            let directByID = Dictionary(uniqueKeysWithValues: direct.map { ($0.id.rawValue, $0) })
-            measures = try draft.measures.map { measure in
-                if let direct = directByID[measure.measureId] { return direct }
-                guard let settings = measure.percentOfTotal, let base = directByID[settings.baseMeasureId],
-                      base.aggregation.kind == .sum || base.aggregation.kind == .rowCount,
-                      isDerivedMeasureID(measure.measureId, prefix: "percent."), measure.format == "percentage",
-                      measure.weightedRatio == nil, measure.currencyFieldId == nil, measure.normalizedCurrency == nil else {
-                    throw invalidDefinition
-                }
-                return MeasureDefinition(id: MeasureID(measure.measureId), label: measure.label,
-                                         aggregation: .percentOfTotal(settings.percent), format: .percentage, unit: measure.unit,
-                                         validRollups: base.validRollups, decimalScale: measure.decimalScale, currency: base.currency)
-            }
+            measures = try curatedMeasures(draft.measures, candidates: candidates,
+                                           columns: fields.mapValues(\.valueColumn), fieldTypes: fieldTypes,
+                                           currencyColumns: currencyColumns)
             for input in draft.inputs {
                 let fieldID = FieldID(input.fieldId)
                 guard let field = fields[fieldID], label(input.label) else { throw invalidDefinition }
@@ -366,19 +347,47 @@ struct DiscoveredDatasetFactory {
                               suggestedMeasures: draft == nil ? suggestions : Set(measures.map(\.id)))
     }
 
+    static func curatedMeasures(
+        _ draft: [CuratedDatasetDraft.Measure], candidates: [MeasureDefinition], columns: [FieldID: String],
+        fieldTypes: [FieldID: ValueType], currencyColumns: [String]
+    ) throws -> [MeasureDefinition] {
+        let byID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id.rawValue, $0) })
+        guard Set(draft.map(\.measureId)).count == draft.count,
+              draft.allSatisfy({ label($0.label) && label($0.unit) }) else { throw invalidDefinition }
+        let direct = try draft.filter { $0.percentOfTotal == nil }.map { measure in
+            if let settings = measure.weightedRatio {
+                return try weightedMeasure(measure, ratio: settings.ratio, columns: columns, fieldTypes: fieldTypes,
+                                           currencyColumns: currencyColumns)
+            }
+            return try curatedMeasure(measure, available: byID[measure.measureId], fields: fieldTypes)
+        }
+        let directByID = Dictionary(uniqueKeysWithValues: direct.map { ($0.id.rawValue, $0) })
+        return try draft.map { measure in
+            if let direct = directByID[measure.measureId] { return direct }
+            guard let settings = measure.percentOfTotal, let base = directByID[settings.baseMeasureId],
+                  base.aggregation.kind == .sum || base.aggregation.kind == .rowCount,
+                  isDerivedMeasureID(measure.measureId, prefix: "percent."), measure.format == "percentage",
+                  measure.weightedRatio == nil, measure.currencyFieldId == nil, measure.normalizedCurrency == nil else {
+                throw invalidDefinition
+            }
+            return MeasureDefinition(id: MeasureID(measure.measureId), label: measure.label,
+                                     aggregation: .percentOfTotal(settings.percent), format: .percentage, unit: measure.unit,
+                                     validRollups: base.validRollups, decimalScale: measure.decimalScale, currency: base.currency)
+        }
+    }
+
     private static func weightedMeasure(
-        _ measure: CuratedDatasetDraft.Measure, ratio: WeightedRatio, fields: [FieldID: MySQLFieldBinding],
-        currencyColumns: [String]
+        _ measure: CuratedDatasetDraft.Measure, ratio: WeightedRatio, columns: [FieldID: String],
+        fieldTypes: [FieldID: ValueType], currencyColumns: [String]
     ) throws -> MeasureDefinition {
         let id = measure.measureId
         guard isDerivedMeasureID(id, prefix: "ratio."),
-              let numerator = fields[ratio.numerator], let denominator = fields[ratio.denominator],
+              let numerator = columns[ratio.numerator], let denominator = columns[ratio.denominator],
               let format = measure.format.flatMap(DisplayFormat.init(rawValue:)), let scale = measure.decimalScale,
               measure.currencyFieldId == nil, measure.normalizedCurrency == nil else { throw invalidDefinition }
         // Both field IDs resolve against this single source binding and therefore share its row grain.
-        let fieldTypes = fields.mapValues(\.valueType)
         let currencies = [numerator, denominator].compactMap {
-            inferredCurrency(for: $0.valueColumn, markers: currencyColumns, fields: fieldTypes)
+            inferredCurrency(for: $0, markers: currencyColumns, fields: fieldTypes)
         }
         let currency = currencies.first
         guard currency != .unresolved, currencies.allSatisfy({ $0 == currency }) else {

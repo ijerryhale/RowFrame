@@ -323,7 +323,7 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         let fixtureBuckets = DateBucketPeriod.allCases.filter { !$0.isFiscal }.map {
             "bucket.\($0.rawValue)." + DiscoveredDatasetID.encode("order_date")
         }
-        let sharedFields = ["sales-channel", "order-date", "quantity-ordered"] + fixtureBuckets
+        let sharedFields = ["sales-channel", "order-date", "quantity-ordered", "line-amount"] + fixtureBuckets
         for (headers, fields) in [(broad, ["customer", "product-line"] + sharedFields), (restricted, ["customer"] + sharedFields)] {
             let list = try await app.sendRequest(.GET, listPath, headers: headers)
             XCTAssertEqual(list.status, .ok)
@@ -333,7 +333,7 @@ final class PostgresNIOIntegrationTests: XCTestCase {
             let granted = try detail.content.get([Field].self, at: "fields")
             XCTAssertEqual(granted.map(\.id), fields)
             XCTAssertTrue(granted.allSatisfy { field in
-                Set(field.allowedPlacements) == (field.id == "quantity-ordered" ? ["filters"] : ["rows", "columns", "filters"])
+                Set(field.allowedPlacements) == (["quantity-ordered", "line-amount"].contains(field.id) ? ["filters"] : ["rows", "columns", "filters"])
             })
         }
 
@@ -381,6 +381,7 @@ final class PostgresNIOIntegrationTests: XCTestCase {
             return response.status
         }
         try await checkScopedPivot(fixture, app: app, dataset: dataset, broad: broad, restricted: restricted)
+        try await checkGroupedCalculations(fixture, app: app, dataset: dataset, broad: broad, restricted: restricted)
         let scopeCursor = try await checkScopedFieldTools(fixture, app: app, dataset: dataset, broad: broad, restricted: restricted)
         let verified = try await verifyInitialCount()
         XCTAssertEqual(verified, .noContent)
@@ -555,6 +556,113 @@ final class PostgresNIOIntegrationTests: XCTestCase {
             [{"fieldId":"quantity-ordered","operator":"equals","value":{"type":"integer","value":"9223372036854775808"}}]
             """)
         XCTAssertEqual(overflow.status, .unprocessableEntity)
+    }
+
+    private struct CalculationGroup: Hashable, Decodable {
+        let row: [String?]
+        let column: [String?]
+        let values: [String?]
+    }
+
+    private func checkGroupedCalculations(_ fixture: Fixture, app: Application, dataset: String,
+                                          broad: HTTPHeaders, restricted: HTTPHeaders) async throws {
+        try fixture.adminSQL("""
+            INSERT INTO rowframe_fixture.sales_order_items VALUES
+                (67001, 'RF67_ZERO', 124, 'Cedar & Coast Outfitters', 'USA', 12, 'Camping & Shelter', '2024-05-05', 0, 5.00, 'return'),
+                (67002, 'RF67_RETURN', 141, 'Harbor Trail Supply', 'Canada', 12, 'Camping & Shelter', '2024-05-06', -2, 12.55, 'return')
+            """)
+        defer { try? fixture.adminSQL("DELETE FROM rowframe_fixture.sales_order_items WHERE order_number IN (67001, 67002)") }
+        let month = "bucket.month." + DiscoveredDatasetID.encode("order_date")
+        let measureIDs = ["percent.amount-grandTotal", "ratio.amount-per-unit", "row-count", "min-line-amount", "max-line-amount",
+                          "average-line-amount", "distinct-count-customer", "distinct-count-sales-channel", "sum-line-amount",
+                          "percent.amount-rowTotal", "percent.amount-columnTotal", "min-quantity-ordered", "percent.row-count"]
+        let measures = String(decoding: try JSONEncoder().encode(measureIDs), as: UTF8.self)
+        let database = try fixture.connection()
+        for (headers, roleSQL) in [(broad, "TRUE"), (restricted, "customer_number IN (124, 141)")] {
+            for (from, through) in [("2024-02-01", "2024-05-31"), ("2024-05-05", "2024-05-05"), ("2024-06-01", "2024-06-30")] {
+                let expectedSQL = PostgresQuery(unsafeSQL: """
+                    WITH source AS (
+                        SELECT *, date_trunc('month', order_date::timestamp)::date AS month
+                        FROM rowframe_fixture.approved_order_details
+                        WHERE \(roleSQL) AND order_date BETWEEN DATE '\(from)' AND DATE '\(through)'
+                    ), stats AS (
+                        SELECT 2 - grouping(customer_number) - grouping(month) AS r, 1 - grouping(sales_channel) AS c,
+                               customer_number, month, sales_channel, sum(line_amount) AS amount, sum(quantity_ordered) AS units,
+                               count(*) AS population, min(line_amount) AS low, max(line_amount) AS high, avg(line_amount) AS mean,
+                               count(DISTINCT customer_number) AS customers, count(DISTINCT sales_channel) AS channels,
+                               min(quantity_ordered) AS min_units
+                        FROM source
+                        GROUP BY GROUPING SETS ((customer_number, month, sales_channel), (customer_number, month),
+                            (customer_number, sales_channel), (customer_number), (sales_channel), ())
+                    )
+                    SELECT coalesce(jsonb_agg(jsonb_build_object(
+                        'row', CASE s.r WHEN 0 THEN '[]'::jsonb WHEN 1 THEN jsonb_build_array(s.customer_number::text)
+                                    ELSE jsonb_build_array(s.customer_number::text, s.month::text) END,
+                        'column', CASE s.c WHEN 0 THEN '[]'::jsonb ELSE jsonb_build_array(s.sales_channel) END,
+                        'values', jsonb_build_array(
+                            round(s.amount / nullif(grand.amount, 0), 6)::text, round(s.amount / nullif(s.units, 0), 6)::text,
+                            s.population::text, s.low::text, s.high::text, round(s.mean, 6)::text, s.customers::text, s.channels::text,
+                            s.amount::text, round(s.amount / nullif(rt.amount, 0), 6)::text, round(s.amount / nullif(ct.amount, 0), 6)::text,
+                            s.min_units::text, round(s.population::numeric / nullif(grand.population, 0), 4)::text)
+                        )), '[]')::text
+                    FROM stats AS s
+                    JOIN stats AS grand ON grand.r = 0 AND grand.c = 0
+                    JOIN stats AS rt ON rt.r = s.r AND rt.c = 0 AND rt.customer_number IS NOT DISTINCT FROM s.customer_number
+                        AND rt.month IS NOT DISTINCT FROM s.month
+                    JOIN stats AS ct ON ct.r = 0 AND ct.c = s.c AND ct.sales_channel IS NOT DISTINCT FROM s.sales_channel
+                    """)
+                let expected = try await database.withReadOnlyTransaction(on: loop) { connection in
+                    let json = try await self.scalar(expectedSQL, as: String.self, on: connection)
+                    return try JSONDecoder().decode([CalculationGroup].self, from: Data(json.utf8))
+                }
+                let accepted = try await postJSON("""
+                    {"datasetId":"\(dataset)","rows":["customer","\(month)"],"columns":["sales-channel"],"measures":\(measures),
+                     "filters":[],"inputs":[{"inputId":"order-period","lower":{"type":"date","value":"\(from)"},
+                                            "upper":{"type":"date","value":"\(through)"}}]}
+                    """, to: "/api/v1/pivots", app: app, headers: headers)
+                XCTAssertEqual(accepted.status, .accepted)
+                let job = try await completedPivot(accepted.content.decode(PivotJobStatus.self).queryId, app: app, headers: headers)
+                XCTAssertEqual(job.status, .completed)
+                let result = try XCTUnwrap(job.result)
+                XCTAssertEqual(result.measures.map(\.id), measureIDs)
+                XCTAssertEqual(result.measures.first?.unit, "%")
+                XCTAssertEqual(result.measures[1].unit, "USD per unit")
+                XCTAssertEqual(result.measures[8].currencyCode, "USD")
+                XCTAssertEqual(result.measures[11].valueType, .integer)
+                let actual = try calculationGroups(result)
+                XCTAssertEqual(actual.count, expected.count)
+                XCTAssertEqual(Set(actual), Set(expected))
+                if from == "2024-02-01" {
+                    XCTAssertLessThan(result.cells.count, result.rows.count * result.columns.count)
+                    XCTAssertFalse(try XCTUnwrap(result.hierarchy).subtotals.isEmpty)
+                }
+            }
+        }
+    }
+
+    private func calculationGroups(_ result: PivotResult) throws -> [CalculationGroup] {
+        func keys(_ members: [PivotResult.Member]) -> [String?] {
+            members.map { member in
+                guard let id = member.memberId else { return nil }
+                return id.hasPrefix("text.") ? DiscoveredDatasetID.decode(String(id.dropFirst(5))) : id
+            }
+        }
+        let hierarchy = try XCTUnwrap(result.hierarchy)
+        let rowPaths = Dictionary(uniqueKeysWithValues: hierarchy.rowPaths.map { ($0.key, $0.members) })
+        let columnPaths = Dictionary(uniqueKeysWithValues: hierarchy.columnPaths.map { ($0.key, $0.members) })
+        let leaves = result.cells.map {
+            CalculationGroup(row: keys(result.rows[$0.row].members), column: keys(result.columns[$0.column].members),
+                             values: $0.values.map { $0?.value })
+        }
+        let totals = result.totals.map {
+            CalculationGroup(row: keys($0.row.map { result.rows[$0].members } ?? []),
+                             column: keys($0.column.map { result.columns[$0].members } ?? []), values: $0.values.map { $0?.value })
+        }
+        let subtotals = try hierarchy.subtotals.map {
+            CalculationGroup(row: keys(try XCTUnwrap(rowPaths[$0.rowKey])), column: keys(try XCTUnwrap(columnPaths[$0.columnKey])),
+                             values: $0.values.map { $0?.value })
+        }
+        return leaves + totals + subtotals
     }
 
     private func pivotGroups(_ result: PivotResult) throws -> [ScopedGroup] {
@@ -1076,6 +1184,8 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         let outOfScope = try await app.sendRequest(.GET, detailPath, headers: restricted)
         XCTAssertEqual(outOfScope.status, .notFound)
         try await checkCuratedInput(app, analyst: analyst, datasetID: curated, date: date)
+        try await checkPublishedCalculations(app, workspace: workspace, sourceID: sourceID, fixture: fixture,
+                                             admin: admin, analyst: analyst)
         try await checkPostgresCalendar(app, workspace: workspace, sourceID: sourceID, admin: admin, analyst: analyst)
         try await checkPostgresSearchAndSample(app, sourceID: sourceID, analyst: analyst)
 
@@ -1115,6 +1225,141 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         XCTAssertNotEqual(try repaired.content.decode(CuratedDatasetRecord.self).revision, saved.revision)
         let repairedDetail = try await app.sendRequest(.GET, detailPath, headers: analyst)
         XCTAssertEqual(repairedDetail.status, .ok)
+    }
+
+    private func checkPublishedCalculations(_ app: Application, workspace: FixtureWorkspace, sourceID: String,
+                                            fixture: Fixture, admin: HTTPHeaders, analyst: HTTPHeaders) async throws {
+        let source = DatasetSourceName(schema: "rf63_sales", name: "measure_checks")
+        let discovered = PostgresDatasetID(kind: .discovered, sourceID: sourceID, name: source).value
+        let curated = PostgresDatasetID(kind: .curated, sourceID: sourceID, name: source).value
+        let amount = DiscoveredDatasetID.encode("amount")
+        let area = DiscoveredDatasetID.encode("area")
+        let currency = DiscoveredDatasetID.encode("currency_code")
+        let numerator = DiscoveredDatasetID.encode("numerator")
+        let denominator = DiscoveredDatasetID.encode("denominator")
+        let sourceMeasures = ["sum", "min", "max", "average"].map { """
+            {"measureId":"\($0).\(amount)","label":"\($0) amount","unit":"currency"}
+            """ }.joined(separator: ",")
+        let draft = try JSONDecoder().decode(CuratedDatasetDraft.self, from: Data("""
+            {"label":"Exact measures","grain":"One row per reading","fields":[],
+             "measures":[
+                {"measureId":"percent.amount-share","label":"Amount share","unit":"%","format":"percentage","decimalScale":6,
+                  "percentOfTotal":{"baseMeasureId":"sum.\(amount)","denominator":"grandTotal"}},
+                {"measureId":"ratio.score","label":"Score","unit":"%","format":"percentage","decimalScale":3,
+                  "weightedRatio":{"numeratorFieldId":"field.\(numerator)","denominatorFieldId":"field.\(denominator)",
+                                   "eligibleRows":"pairedNonNull","rounding":"halfAwayFromZero","zeroDenominator":"null"}},
+                {"measureId":"row-count","label":"Readings","unit":"rows"},
+                {"measureId":"distinctCount.\(area)","label":"Areas","unit":"areas"},
+                \(sourceMeasures)
+             ],
+             "inputs":[{"fieldId":"field.\(area)","label":"Area","required":true},
+                       {"fieldId":"field.\(currency)","label":"Original currency","required":false}]}
+            """.utf8))
+        let published = try await sendJoinFixture(.PUT, "/api/v1/workspaces/\(workspace.rawValue)/dataset-definitions/\(discovered)",
+                                                   body: PublishFixture(definition: draft), app: app, headers: admin)
+        XCTAssertEqual(published.status, .ok)
+        let selected = ["ratio.score", "min.\(amount)", "max.\(amount)", "average.\(amount)", "sum.\(amount)",
+                        "distinctCount.\(area)", "row-count", "percent.amount-share"]
+        func run(_ selector: String, currencyCode: String? = nil, ids: [String]? = nil) async throws -> PivotJobStatus {
+            let measureIDs = String(decoding: try JSONEncoder().encode(ids ?? selected), as: UTF8.self)
+            let dollars = currencyCode.map { #",{"inputId":"input.\#(currency)","value":{"type":"text","value":"\#($0)"}}"# } ?? ""
+            let receipt = try await postJSON("""
+                {"datasetId":"\(curated)","rows":[],"columns":[],"measures":\(measureIDs),"filters":[],
+                 "inputs":[{"inputId":"input.\(area)","value":{"type":"text","value":"\(selector)"}}\(dollars)]}
+                """, to: "/api/v1/pivots", app: app, headers: analyst)
+            XCTAssertEqual(receipt.status, .accepted)
+            return try await completedPivot(receipt.content.decode(PivotJobStatus.self).queryId, app: app, headers: analyst)
+        }
+        for selector in ["sales", "mixed", "unknown", "malformed"] {
+            let failed = try await run(selector, ids: ["percent.amount-share"])
+            XCTAssertEqual(failed.error?.code, "currency_scope_required")
+            XCTAssertNil(failed.result)
+        }
+
+        let accepted = try await run("sales", currencyCode: "USD")
+        let result = try XCTUnwrap(accepted.result)
+        let database = try fixture.connection()
+        let reference = try await database.withReadOnlyTransaction(on: loop) { connection in
+            let json = try await self.scalar("""
+                SELECT jsonb_build_array(round(1::numeric / 6, 3)::text, min(amount)::text, max(amount)::text,
+                           round(sum(amount) * 0.5, 24)::text, sum(amount)::text, '1', count(*)::text, '1.000000')::text
+                FROM rf63_sales.measure_checks WHERE area = 'sales' AND currency_code = 'USD'
+                """, as: String.self, on: connection)
+            return try JSONDecoder().decode([String?].self, from: Data(json.utf8))
+        }
+        XCTAssertEqual(result.cells.first?.values.map { $0?.value }, reference)
+        XCTAssertEqual(result.measures.map(\.currencyCode), [nil, "USD", "USD", "USD", "USD", nil, nil, nil])
+        let onlyShare = try await run("rounding", ids: ["percent.amount-share", "ratio.score"])
+        XCTAssertEqual(onlyShare.result?.cells.first?.values.map { $0?.value }, ["1.000000", "-1.235"])
+        // This quotient is just below 1.2345. Rounding an already rounded SQL division could produce 1.235.
+        let nearTie = try await run("near-tie", ids: ["ratio.score"])
+        XCTAssertEqual((nearTie.result?.cells.first?.values.first ?? nil)?.value, "1.234")
+        let allNull = try await run("zero")
+        XCTAssertEqual(allNull.result?.cells.first?.values.map { $0?.value }, [nil, nil, nil, nil, nil, "1", "1", nil])
+        XCTAssertEqual(allNull.result?.measures[1].currencyCode, "USD")
+        let empty = try await run("empty")
+        XCTAssertEqual(empty.result?.cells.first?.values.map { $0?.value }, [nil, nil, nil, nil, nil, "0", "0", nil])
+        XCTAssertNil(empty.result?.measures[1].currencyCode)
+    }
+
+    func testPostgresCurrencyGuardUsesOnlyRowsInEachAnalystScope() async throws {
+        let fixture = try Fixture()
+        let database = try fixture.connection()
+        let workspace = FixtureWorkspace.development
+        let source = DatasetSourceName(schema: "rf63_sales", name: "measure_checks")
+        let customer = FieldID("customer")
+        let amount = FieldID("amount")
+        let area = FieldID("area")
+        let currency = FieldID("currency")
+        let available = Set([customer, amount, area, currency])
+        let measure = DatasetBinding.numericMeasure("sum-amount", label: "Amount", aggregation: .sum(amount), operand: .decimal,
+                                                    scale: 20, currency: .scoped(currency))
+        let catalog = DatasetDefinition(id: DatasetID("scoped-check"), label: "Scoped currency", grain: "One row per reading",
+            fields: [
+                .init(id: customer, label: "Customer", valueType: .integer, allowedPlacements: [.rows]),
+                .init(id: amount, label: "Amount", valueType: .decimal, allowedPlacements: [.filters]),
+                .init(id: area, label: "Area", valueType: .text, allowedPlacements: [.filters]),
+                .init(id: currency, label: "Currency", valueType: .text, allowedPlacements: [.filters]),
+            ], measures: [measure])
+        let published = DatasetBinding(definition: catalog, revision: "1", viewName: source.name,
+            fields: [customer: .integer(column: "customer_number", unsigned: true)], inputs: [:],
+            rowPolicy: .customers(customer), fieldGrants: [.broadAnalyst: available, .restrictedAnalyst: available],
+            schema: source.schema, baseMeasureFields: available)
+        let queries = PostgresWorkspaceQuery(database: database, source: source, fields: [
+            customer: .scalar("customer_number", .integer), amount: .scalar("amount", .decimal),
+            area: .scalar("area", .text), currency: .scalar("currency_code", .text),
+        ])
+
+        for (account, sqlScope) in [(FixtureAccount.analyst, "TRUE"), (.restricted, "customer_number IN (124, 141)")] {
+            let identity = OIDCIdentity(issuer: workspace.provider.issuer, subject: account.rawValue)
+            let access = try XCTUnwrap(workspace.access(for: identity))
+            let permissions = try WorkspaceRowPolicy(file: nil, memberships: nil).permissions(for: access, dataset: published,
+                                                                                              sourceRevision: "test")
+            let dataset = AuthorizedDataset(catalog: catalog, published: published, source: .init(name: source, queries: queries),
+                                            permissions: permissions)
+            for code in ["sales", "mixed", "unknown", "malformed", "empty"] {
+                let expected = try await database.withReadOnlyTransaction(on: loop) { connection in
+                    let rows = try await connection.query(PostgresQuery(unsafeSQL: """
+                        SELECT count(*), count(currency_code), count(DISTINCT currency_code), min(currency_code), sum(amount)::text
+                        FROM rf63_sales.measure_checks WHERE \(sqlScope) AND area = '\(code)'
+                        """), logger: self.logger).collect()
+                    return try XCTUnwrap(rows.first).decode((Int64, Int64, Int64, String?, String?).self)
+                }
+                let definition = PivotDefinition(datasetID: catalog.id, rows: [], columns: [], measures: [measure.id],
+                    filters: [.init(fieldID: area, predicate: .equals(.text(code)))])
+                let plan = try queries.pivot(definition, dataset: dataset)
+                let read = try plan.prepareRead()
+                let valid = expected.0 == 0 || (expected.0 == expected.1 && expected.2 == 1 && expected.3.map(MeasureCurrency.isCode) == true)
+                do {
+                    let result = try await read(DatasetReadControl(), loop, logger).result
+                    XCTAssertTrue(valid)
+                    XCTAssertEqual(result.measures.first?.currencyCode, expected.3)
+                    XCTAssertEqual((result.cells.first?.values.first ?? nil)?.value, expected.4)
+                } catch DatasetReadFailure.currencyScopeRequired {
+                    XCTAssertFalse(valid)
+                }
+            }
+        }
     }
 
     private func postJSON(_ json: String, to path: String, app: Application, headers: HTTPHeaders) async throws -> XCTHTTPResponse {

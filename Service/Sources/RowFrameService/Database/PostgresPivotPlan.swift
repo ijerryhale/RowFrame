@@ -182,16 +182,30 @@ struct PostgresPivotPlan: Sendable {
         let field: PostgresPivotField
     }
 
-    private struct Metric: Sendable {
-        let definition: MeasureDefinition
-        let kind: PivotResult.Measure.Kind
-        let aggregate: String
-        let currency: FieldID?
+    private struct Aggregate: Sendable {
+        enum Result: Sendable {
+            case scalar(PivotResult.Measure.Kind)
+            case quotient(scale: Int, rounding: WeightedRatio.Rounding, zeroDenominator: WeightedRatio.ZeroDenominator)
+        }
 
-        func transport(currencyCode: String?) -> PivotResult.Measure {
-            .init(id: definition.id.rawValue, label: definition.label, valueType: kind, format: definition.format.rawValue,
-                  unit: currency == nil ? definition.unit : currencyCode ?? definition.unit,
-                  decimalScale: definition.decimalScale, currencyCode: currencyCode)
+        let measure: MeasureDefinition
+        let expressions: [String]
+        let result: Result
+
+        func value(_ raw: ArraySlice<String?>) throws -> PivotResult.Value? {
+            guard let numerator = raw.first ?? nil else { return nil }
+            guard !raw.compactMap({ $0 }).contains(where: { ["NaN", "Infinity", "-Infinity"].contains($0) }) else {
+                throw DatasetReadFailure.invalidPlan
+            }
+            switch result {
+            case .scalar(let kind):
+                return .init(type: kind, value: numerator)
+            case .quotient(let scale, let rounding, let zeroDenominator):
+                guard let denominator = raw.last ?? nil else { throw DatasetReadFailure.invalidPlan }
+                return try ExactRatio.divide(numerator, by: denominator, scale: scale,
+                                             rounding: rounding, zeroDenominator: zeroDenominator)
+                    .map { .init(type: .decimal, value: $0) }
+            }
         }
     }
 
@@ -200,7 +214,9 @@ struct PostgresPivotPlan: Sendable {
     let readColumns: [String]
     private let rows: [Dimension]
     private let columns: [Dimension]
-    private let metrics: [Metric]
+    private let measures: PivotMeasureLayout
+    private let aggregateSQL: [Aggregate]
+    private let metrics: [PivotResult.Measure]
     private let currencies: [FieldID]
 
     init(_ definition: PivotDefinition, dataset: AuthorizedDataset, fields: [FieldID: PostgresPivotField]) throws {
@@ -221,37 +237,71 @@ struct PostgresPivotPlan: Sendable {
         self.rows = rows
         self.columns = columns
         var projected = (rows + columns).flatMap { $0.field.columns }
-        var currencyFields: [FieldID] = []
-        let grain = catalog.grain
-        let paths = dataset.published.joinPaths
-        guard paths.allSatisfy({ $0.approval.baseGrain == grain }) else { throw DatasetReadFailure.invalidPlan }
-        let metrics = try definition.measures.map { id -> Metric in
-            guard let measure = catalog.measures.first(where: { $0.id == id }) else {
-                throw DatasetReadFailure.invalidPlan
-            }
-            var currency: FieldID?
+        let paths = Set(dataset.published.joinPaths.map(\.id))
+        let selected = try definition.measures.map { id in
+            guard let measure = catalog.measures.first(where: { $0.id == id }),
+                  let scope = dataset.published.measureScope(for: measure), scope.sourceGrain == catalog.grain,
+                  paths.isSubset(of: scope.allowedJoinPathIds) else { throw DatasetReadFailure.invalidPlan }
+            return measure
+        }
+        let measures = try PivotMeasureLayout(measures: selected, catalog: catalog)
+        self.measures = measures
+        let types = Dictionary(uniqueKeysWithValues: catalog.fields.map { ($0.id, $0.valueType) })
+        func kind(_ measure: MeasureDefinition) -> PivotResult.Measure.Kind {
+            let operand = measure.aggregation.fieldID.flatMap { types[$0] }
+            return measure.aggregation.resultType(operand: operand) == .integer ? .integer : .decimal
+        }
+        var seenCurrencies: Set<FieldID> = []
+        let currencyFields = try selected.compactMap { measure -> FieldID? in
             switch measure.currency {
             case .unresolved: throw DatasetReadFailure.currencyPolicyRequired
-            case .scoped(let id):
-                currency = id
-                if !currencyFields.contains(id) { currencyFields.append(id) }
-            default: break
+            case .scoped(let id): return seenCurrencies.insert(id).inserted ? id : nil
+            default: return nil
+            }
+        }
+        currencies = currencyFields
+        metrics = selected.map { measure in
+            let code: String?
+            if measure.format == .currency, case .fixed(let fixed) = measure.currency { code = fixed } else { code = nil }
+            return .init(id: measure.id.rawValue, label: measure.label, valueType: kind(measure), format: measure.format.rawValue,
+                         unit: measure.unit, decimalScale: measure.decimalScale, currencyCode: code)
+        }
+
+        let aggregates = try measures.aggregates.map { measure -> Aggregate in
+            let operands = try measure.aggregation.fieldIDs.map { id in
+                let binding = try field(id)
+                projected += binding.columns
+                return binding.comparison
+            }
+            let scalar = Aggregate.Result.scalar(kind(measure))
+            func aggregate(_ expressions: [String], result: Aggregate.Result? = nil) -> Aggregate {
+                .init(measure: measure, expressions: expressions, result: result ?? scalar)
             }
             switch measure.aggregation {
             case .rowCount:
-                return .init(definition: measure, kind: .integer, aggregate: "count(*)", currency: currency)
-            case .sum(let id):
-                guard case .scalar(let name, let type) = try field(id), type == .integer || type == .decimal else {
-                    throw DatasetReadFailure.invalidPlan
-                }
-                projected.append(name)
-                return .init(definition: measure, kind: .decimal, aggregate: "sum(\(PostgresJoinedSource.quote(name))::numeric)",
-                             currency: currency)
-            default: throw DatasetReadFailure.invalidPlan
+                return aggregate(["count(*)"])
+            case .distinctCount:
+                return aggregate(["count(DISTINCT \(operands[0]))"])
+            case .min, .max:
+                return aggregate(["\(measure.aggregation.kind.rawValue)(\(operands[0]))"])
+            case .sum:
+                return aggregate(["sum(\(operands[0])::numeric)"])
+            case .average:
+                guard let scale = measure.decimalScale else { throw DatasetReadFailure.invalidPlan }
+                // Sum and count preserve the exact mean until the requested final rounding.
+                let operand = operands[0]
+                return aggregate(["sum(\(operand)::numeric)", "count(\(operand))"],
+                                 result: .quotient(scale: scale, rounding: .halfAwayFromZero, zeroDenominator: .null))
+            case .weightedRatio(let ratio):
+                guard let scale = measure.decimalScale else { throw DatasetReadFailure.invalidPlan }
+                let eligible = operands.map { "\($0) IS NOT NULL" }.joined(separator: " AND ")
+                let sums = operands.map { "(sum(\($0)::numeric) FILTER (WHERE \(eligible)))" }
+                return aggregate(sums, result: .quotient(scale: scale, rounding: ratio.rounding, zeroDenominator: ratio.zeroDenominator))
+            case .percentOfTotal:
+                throw DatasetReadFailure.invalidPlan
             }
         }
-        self.metrics = metrics
-        currencies = currencyFields
+        aggregateSQL = aggregates
         let currencyChecks = try currencyFields.map { id -> String in
             let currency = try field(id)
             guard case .scalar(let name, .text) = currency else { throw DatasetReadFailure.invalidPlan }
@@ -277,11 +327,15 @@ struct PostgresPivotPlan: Sendable {
             : PostgresReadSource.uniqueColumns(projected).map(PostgresJoinedSource.quote).joined(separator: ", ")
         var ctes = ["scoped_rows AS MATERIALIZED (SELECT \(projection) FROM \(source.from)\(scope.whereClause))"]
         let currencySQL: String
+        let currencyGuard: String
         if currencyChecks.isEmpty {
-            currencySQL = "'[]'"
+            currencySQL = "'[]'::text"
+            currencyGuard = ""
         } else {
             ctes.append("rf_currency_scope AS (SELECT \(Self.array(currencyChecks)) AS codes FROM scoped_rows)")
-            currencySQL = "(SELECT codes FROM rf_currency_scope)"
+            currencySQL = "(SELECT codes::text FROM rf_currency_scope)"
+            // Reject invalid currency scopes before running numeric aggregates or materializing detail groups.
+            currencyGuard = #" WHERE (SELECT NOT (codes @> '[""]'::jsonb) FROM rf_currency_scope)"#
         }
         let valid = source.valid
         // Each prefix has explicit levels, including the empty prefix used for totals.
@@ -293,14 +347,15 @@ struct PostgresPivotPlan: Sendable {
                 }
                 let required = MeasureRollup.required(rowLevel: rowLevel, columnLevel: columnLevel,
                                                       rowDepth: rows.count, columnDepth: columns.count)
-                let values = metrics.map { metric in
-                    metric.definition.validRollups.isSuperset(of: required) ? "\(metric.aggregate)::text" : "NULL::text"
+                let values = aggregates.flatMap { aggregate in
+                    let allowed = aggregate.measure.validRollups.isSuperset(of: required)
+                    return aggregate.expressions.map { allowed ? "\($0)::text" : "NULL::text" }
                 }
                 let grouping = included.isEmpty ? " HAVING count(*) >= 0"
                     : " GROUP BY " + included.map(\.field.groupKey).joined(separator: ", ")
                 return """
-                    SELECT \(rowLevel)::bigint, \(columnLevel)::bigint, \(Self.array(dimensions)), \(Self.array(values)),
-                           \(valid), \(currencySQL) FROM scoped_rows\(grouping)
+                    SELECT \(rowLevel)::bigint, \(columnLevel)::bigint, \(Self.array(dimensions))::text, \(Self.array(values))::text,
+                           \(valid), \(currencySQL) FROM scoped_rows\(currencyGuard)\(grouping)
                     """
             }
         }
@@ -313,18 +368,17 @@ struct PostgresPivotPlan: Sendable {
     }
 
     private static func array(_ values: [String]) -> String {
-        if values.isEmpty { return "'[]'::text" }
+        if values.isEmpty { return "'[]'::jsonb" }
         // Chunk the variadic call within PostgreSQL's function argument limit.
         let arrays = stride(from: 0, to: values.count, by: 50).map { start in
             "pg_catalog.jsonb_build_array(\(values[start..<min(start + 50, values.count)].joined(separator: ", ")))"
         }
-        return "(\(arrays.joined(separator: " || ")))::text"
+        return "(\(arrays.joined(separator: " || ")))"
     }
 
     func read(using connection: PostgresConnection) async throws -> PivotReading {
         guard let query else { throw DatasetReadFailure.invalidPlan }
         let groups = try await connection.query(query, logger: LocalPostgres.driverLogger).collect()
-        try PivotResultAssembly.requireGroupBudget(groups.count)
         guard let first = groups.first else { throw DatasetReadFailure.invalidPlan }
         let decoder = JSONDecoder()
         let encoder = JSONEncoder()
@@ -334,12 +388,16 @@ struct PostgresPivotPlan: Sendable {
         guard valid else { throw DatasetReadFailure.joinFanOut }
         let codes = try decoder.decode([String?].self, from: Data(currencyJSON.utf8))
         guard codes.count == currencies.count else { throw DatasetReadFailure.invalidPlan }
-        guard !codes.contains("") else { throw DatasetReadFailure.currencyScopeRequired }
-        let resultMetrics = metrics.map { metric in
-            var code: String?
-            if case .fixed(let fixed) = metric.definition.currency { code = fixed }
-            if let field = metric.currency, let index = currencies.firstIndex(of: field) { code = codes[index] }
-            return metric.transport(currencyCode: code)
+        guard codes.compactMap({ $0 }).allSatisfy(MeasureCurrency.isCode) else { throw DatasetReadFailure.currencyScopeRequired }
+        try PivotResultAssembly.requireGroupBudget(groups.count)
+        let resultMetrics = zip(metrics, measures.definitions).map { metric, measure in
+            var output = metric
+            if measure.format == .currency, case .scoped(let field) = measure.currency,
+               let index = currencies.firstIndex(of: field), let code = codes[index] {
+                output.currencyCode = code
+                output.unit = code
+            }
+            return output
         }
         var details: [PivotResultAssembly.Group] = []
         var rollups: [PivotResultAssembly.Group] = []
@@ -355,22 +413,23 @@ struct PostgresPivotPlan: Sendable {
                 try dimension.field.member(field: dimension.id, key: pairs[2 * index], label: pairs[2 * index + 1])
             }
             let raw = try decoder.decode([String?].self, from: Data(valueJSON.utf8))
-            guard raw.count == metrics.count else { throw DatasetReadFailure.invalidPlan }
-            let values: [PivotResult.Value?] = try zip(metrics, raw).map { metric, value in
-                guard let value else { return nil }
-                guard value != "NaN", value != "Infinity", value != "-Infinity" else {
-                    throw DatasetReadFailure.invalidPlan
-                }
-                return .init(type: metric.kind == .integer ? .integer : .decimal, value: value)
+            var offset = 0
+            let values = try aggregateSQL.map { aggregate in
+                let next = offset + aggregate.expressions.count
+                guard next <= raw.count else { throw DatasetReadFailure.invalidPlan }
+                defer { offset = next }
+                return try aggregate.value(raw[offset..<next])
             }
+            guard offset == raw.count else { throw DatasetReadFailure.invalidPlan }
             let rowPath = row == 0 ? .root : try PivotResultAssembly.Path(members: Array(members.prefix(Int(row))), encoder: encoder)
             let columnPath = column == 0 ? .root : try PivotResultAssembly.Path(members: Array(members.suffix(Int(column))), encoder: encoder)
             let result = PivotResultAssembly.Group(row: rowPath, column: columnPath, values: values)
             if row == rows.count && column == columns.count { details.append(result) } else { rollups.append(result) }
         }
+        let displayedValues = try measures.displayedValues(in: details + rollups)
         let (result, counts) = try PivotResultAssembly.assemble(details: details, rollups: rollups,
             rowFields: rows.map(\.id), columnFields: columns.map(\.id), metrics: resultMetrics,
-            measureDefinitions: metrics.map(\.definition))
+            measureDefinitions: measures.definitions, displayedValues: displayedValues)
         return .init(result: result, counts: counts)
     }
 }

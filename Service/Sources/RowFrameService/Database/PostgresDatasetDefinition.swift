@@ -60,8 +60,9 @@ struct PostgresDatasetDefinition {
             metadata[id] = column.metadata
         }
         let fieldTypes = Dictionary(uniqueKeysWithValues: fields.map { ($0.id, $0.valueType) })
+        let currencyColumns = source.columns.map(\.metadata.name).filter(DiscoveredDatasetFactory.isCurrencyColumn)
         let candidates = Self.candidates(fields: fields, metadata: metadata, fieldTypes: fieldTypes,
-                                        columns: source.columns.map(\.metadata))
+                                        currencyColumns: currencyColumns)
         var labels: [FieldID: String] = [:]
         var measures = candidates
         var inputs: [InputDefinition] = []
@@ -81,10 +82,9 @@ struct PostgresDatasetDefinition {
                 labels[id] = field.label
                 referenced.insert(id)
             }
-            let byID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id.rawValue, $0) })
-            measures = try draft.measures.map {
-                try DiscoveredDatasetFactory.curatedMeasure($0, available: byID[$0.measureId], fields: fieldTypes)
-            }
+            measures = try DiscoveredDatasetFactory.curatedMeasures(draft.measures, candidates: candidates,
+                                                                     columns: metadata.mapValues(\.name), fieldTypes: fieldTypes,
+                                                                     currencyColumns: currencyColumns)
             for measure in measures {
                 referenced.formUnion(measure.aggregation.fieldIDs)
                 if case .scoped(let field) = measure.currency { referenced.insert(field) }
@@ -139,23 +139,24 @@ struct PostgresDatasetDefinition {
     }
 
     private static func candidates(fields: [FieldDefinition], metadata: [FieldID: DatasetSourceColumn],
-                                   fieldTypes: [FieldID: ValueType], columns: [DatasetSourceColumn]) -> [MeasureDefinition] {
-        let currencyColumns = columns.map(\.name).filter(DiscoveredDatasetFactory.isCurrencyColumn)
-        return [DatasetBinding.rowCount] + fields.compactMap { field in
-            guard let column = metadata[field.id], field.valueType == .integer || field.valueType == .decimal else { return nil }
+                                   fieldTypes: [FieldID: ValueType], currencyColumns: [String]) -> [MeasureDefinition] {
+        [DatasetBinding.rowCount] + fields.flatMap { field -> [MeasureDefinition] in
+            guard let column = metadata[field.id] else { return [] }
+            let suffix = DiscoveredDatasetID.encode(column.name)
+            let distinct = DatasetBinding.distinctMeasure("distinctCount." + suffix, field: field.id, label: column.name)
+            guard field.valueType == .integer || field.valueType == .decimal else { return [distinct] }
             let currency = DiscoveredDatasetFactory.inferredCurrency(for: column.name, markers: currencyColumns, fields: fieldTypes)
-            return .init(id: MeasureID("sum." + DiscoveredDatasetID.encode(column.name)), label: column.name,
-                         aggregation: .sum(field.id), format: currency == nil ? .decimal : .currency,
-                         unit: currency == nil ? "source units" : "currency", validRollups: DatasetBinding.rollups,
-                         decimalScale: field.valueType == .integer ? 0 : scale(column.dataType), currency: currency)
+            let scale = field.valueType == .integer ? 0 : scale(column.dataType)
+            return [.sum(field.id), .min(field.id), .max(field.id), .average(field.id)].map { (aggregation: MeasureAggregation) in
+                DatasetBinding.numericMeasure(aggregation.kind.rawValue + "." + suffix, label: column.name, aggregation: aggregation,
+                                              operand: field.valueType, scale: scale, currency: currency)
+            } + [distinct]
         }
     }
 
     private static func scale(_ type: String) -> Int? {
-        guard type.hasPrefix("numeric("), type.hasSuffix(")"), let comma = type.lastIndex(of: ","),
-              let scale = Int(type[type.index(after: comma)..<type.index(before: type.endIndex)]),
-              (0...30).contains(scale) else { return nil }
-        return scale
+        guard type.hasPrefix("numeric("), type.hasSuffix(")"), let comma = type.lastIndex(of: ",") else { return nil }
+        return Int(type[type.index(after: comma)..<type.index(before: type.endIndex)])
     }
 
     private static func fingerprint(_ relation: Int64, columns: [DatasetSourceColumn], encoder: JSONEncoder) throws -> String {

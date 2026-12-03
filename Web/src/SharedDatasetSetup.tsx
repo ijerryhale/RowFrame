@@ -299,14 +299,14 @@ function SharedDefinitionForm({ dataset, initial, connection, engine, onPublishe
             return availableMeasures.has(id) ? null :
               <button key={id} type="button" onClick={() => removeMeasure(id)}>Remove unavailable measure {measure.label}</button>;
           })}
-          {mysql && numericFields.length > 0 && <button type="button" onClick={() => update({ measures: [...draft.measures, {
+          {numericFields.length > 0 && <button type="button" onClick={() => update({ measures: [...draft.measures, {
             measureId: `ratio.${crypto.randomUUID()}`, label: "", unit: "%", format: "percentage", decimalScale: 4,
             weightedRatio: {
               numeratorFieldId: "", denominatorFieldId: "", eligibleRows: "pairedNonNull",
               rounding: "halfAwayFromZero", zeroDenominator: "null",
             },
           }] })}>Add weighted ratio</button>}
-          {mysql && additiveMeasures.length > 0 && <button type="button" onClick={() => update({ measures: [...draft.measures, {
+          {additiveMeasures.length > 0 && <button type="button" onClick={() => update({ measures: [...draft.measures, {
             measureId: `percent.${crypto.randomUUID()}`, label: "", unit: "%", format: "percentage", decimalScale: 4,
             percentOfTotal: { baseMeasureId: additiveMeasures[0].measureId, denominator: "grandTotal" },
           }] })}>Add percent of total</button>}

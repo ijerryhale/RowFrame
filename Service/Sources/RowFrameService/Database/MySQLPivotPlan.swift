@@ -280,7 +280,6 @@ enum MySQLPivotSQL {
 struct MySQLPivotPlan: Sendable {
     private typealias Path = PivotResultAssembly.Path
     private typealias Group = PivotResultAssembly.Group
-    private typealias GroupKey = PivotResultAssembly.GroupKey
 
     private struct CurrencyScope {
         let fields: [FieldID]
@@ -353,7 +352,7 @@ struct MySQLPivotPlan: Sendable {
     private let columns: [MySQLPivotSQL.Dimension]
     private let metrics: [PivotResult.Measure]
     private let measureDefinitions: [MeasureDefinition]
-    private let measureColumns: [Int]
+    private let measureLayout: PivotMeasureLayout
     private let aggregateDefinitions: [MeasureDefinition]
     private let aggregateTypes: [PivotResult.Measure.Kind]
     private let currencyScope: CurrencyScope
@@ -384,22 +383,9 @@ struct MySQLPivotPlan: Sendable {
             return measure
         }
         measureDefinitions = measures
-        var aggregateList: [MeasureDefinition] = []
-        var aggregateColumns: [MeasureID: Int] = [:]
-        measureColumns = try measures.map { measure in
-            let aggregate: MeasureDefinition
-            if case .percentOfTotal(let percent) = measure.aggregation {
-                guard let base = catalog.additiveBase(for: percent) else { throw DatasetReadFailure.invalidPlan }
-                aggregate = base
-            } else {
-                aggregate = measure
-            }
-            if let column = aggregateColumns[aggregate.id] { return column }
-            let column = aggregateList.count
-            aggregateList.append(aggregate)
-            aggregateColumns[aggregate.id] = column
-            return column
-        }
+        let layout = try PivotMeasureLayout(measures: measures, catalog: catalog)
+        measureLayout = layout
+        let aggregateList = layout.aggregates
         aggregateDefinitions = aggregateList
         func valueType(_ measure: MeasureDefinition) -> PivotResult.Measure.Kind {
             let operand = measure.aggregation.fieldID.flatMap { fields[$0]?.valueType }
@@ -569,33 +555,7 @@ struct MySQLPivotPlan: Sendable {
             if rowLevel == rows.count && columnLevel == columns.count { details.append(group) }
             else { rollups.append(group) }
         }
-        let hasPercentOfTotal = measureDefinitions.contains { $0.aggregation.kind == .percentOfTotal }
-        var aggregatesByGroup: [GroupKey: [PivotResult.Value?]] = [:]
-        if hasPercentOfTotal {
-            for group in details + rollups {
-                guard aggregatesByGroup.updateValue(group.values, forKey: group.key) == nil else {
-                    throw DatasetReadFailure.invalidPlan
-                }
-            }
-        }
-        func displayedValues(_ group: Group) throws -> [PivotResult.Value?] {
-            guard hasPercentOfTotal else { return group.values }
-            return try measureDefinitions.enumerated().map { index, measure in
-                let column = measureColumns[index]
-                let numerator = group.values[column]
-                guard case .percentOfTotal(let percent) = measure.aggregation else { return numerator }
-                let denominatorKey: GroupKey
-                switch percent.denominator {
-                case .grandTotal: denominatorKey = .init(row: Path.root.key, column: Path.root.key)
-                case .rowTotal: denominatorKey = .init(row: group.row.key, column: Path.root.key)
-                case .columnTotal: denominatorKey = .init(row: Path.root.key, column: group.column.key)
-                }
-                guard let numerator, let denominator = aggregatesByGroup[denominatorKey]?[column] else { return nil }
-                guard let scale = measure.decimalScale else { throw DatasetReadFailure.invalidPlan }
-                return try ExactRatio.divide(numerator.value, by: denominator.value, scale: scale)
-                    .map { .init(type: .decimal, value: $0) }
-            }
-        }
+        let displayedValues = try measureLayout.displayedValues(in: details + rollups)
         return try PivotResultAssembly.assemble(details: details, rollups: rollups,
             rowFields: rows.map(\.field), columnFields: columns.map(\.field), metrics: resultMetrics,
             measureDefinitions: measureDefinitions, displayedValues: displayedValues)

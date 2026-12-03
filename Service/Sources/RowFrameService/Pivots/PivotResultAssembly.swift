@@ -168,3 +168,58 @@ enum PivotResultAssembly {
         }
     }
 }
+
+struct PivotMeasureLayout: Sendable {
+    let definitions: [MeasureDefinition]
+    let aggregates: [MeasureDefinition]
+    private let columns: [Int]
+
+    init(measures: [MeasureDefinition], catalog: DatasetDefinition) throws {
+        definitions = measures
+        var aggregates: [MeasureDefinition] = []
+        var indices: [MeasureID: Int] = [:]
+        columns = try measures.map { measure in
+            let aggregate: MeasureDefinition
+            if case .percentOfTotal(let percent) = measure.aggregation {
+                guard let base = catalog.additiveBase(for: percent) else { throw DatasetReadFailure.invalidPlan }
+                aggregate = base
+            } else {
+                aggregate = measure
+            }
+            if let column = indices[aggregate.id] { return column }
+            let column = aggregates.count
+            aggregates.append(aggregate)
+            indices[aggregate.id] = column
+            return column
+        }
+        self.aggregates = aggregates
+    }
+
+    func displayedValues(in groups: [PivotResultAssembly.Group]) throws -> (PivotResultAssembly.Group) throws -> [PivotResult.Value?] {
+        guard definitions.contains(where: { $0.aggregation.kind == .percentOfTotal }) else { return { $0.values } }
+        var totals: [PivotResultAssembly.GroupKey: [PivotResult.Value?]] = [:]
+        for group in groups {
+            guard totals.updateValue(group.values, forKey: group.key) == nil else {
+                throw DatasetReadFailure.invalidPlan
+            }
+        }
+        let root = PivotResultAssembly.Path.root.key
+        return { group in
+            try definitions.enumerated().map { index, measure in
+                let column = columns[index]
+                let numerator = group.values[column]
+                guard case .percentOfTotal(let percent) = measure.aggregation else { return numerator }
+                let denominatorKey: PivotResultAssembly.GroupKey
+                switch percent.denominator {
+                case .grandTotal: denominatorKey = .init(row: root, column: root)
+                case .rowTotal: denominatorKey = .init(row: group.row.key, column: root)
+                case .columnTotal: denominatorKey = .init(row: root, column: group.column.key)
+                }
+                guard let numerator, let denominator = totals[denominatorKey]?[column] else { return nil }
+                guard let scale = measure.decimalScale else { throw DatasetReadFailure.invalidPlan }
+                return try ExactRatio.divide(numerator.value, by: denominator.value, scale: scale)
+                    .map { .init(type: .decimal, value: $0) }
+            }
+        }
+    }
+}

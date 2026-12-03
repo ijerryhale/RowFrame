@@ -87,6 +87,7 @@ struct DatasetBinding: Sendable {
     var schema: String? = nil
     var suggestedMeasures: Set<MeasureID> = []
     var joinPaths: [AttachedJoin] = []
+    var baseMeasureFields: Set<FieldID>? = nil
 
     var id: String { definition.id.rawValue }
 
@@ -112,6 +113,7 @@ struct DatasetBinding: Sendable {
         if case .scoped(let currency) = measure.currency { operands.append(currency) }
         // These measures are defined over base rows. A target dimension never becomes an operand.
         guard operands.allSatisfy({ field in
+            if let baseMeasureFields { return baseMeasureFields.contains(field) }
             guard let binding = fields[field] else { return false }
             if case .joinedDimension = binding { return false }
             return true
@@ -174,7 +176,7 @@ struct DatasetBinding: Sendable {
         id: MeasureID("row-count"), label: "Row count", aggregation: .rowCount, format: .integer,
         unit: "rows", validRollups: rollups
     )
-    private static let rowCountShare = MeasureDefinition(
+    static let rowCountShare = MeasureDefinition(
         id: MeasureID("percent.row-count"), label: "Row count as % of grand total",
         aggregation: .percentOfTotal(.init(baseMeasureID: rowCount.id, denominator: .grandTotal)),
         format: .percentage, unit: "%", validRollups: rollups, decimalScale: 4
@@ -248,12 +250,14 @@ struct DatasetBinding: Sendable {
     )
 
     static func numericMeasure(
-        _ id: String, label: String, aggregation: MeasureAggregation, operand: ValueType, scale: Int,
+        _ id: String, label: String, aggregation: MeasureAggregation, operand: ValueType, scale: Int?,
         currency: MeasureCurrency? = nil, unit: String = "source units"
     ) -> MeasureDefinition {
         let result = aggregation.resultType(operand: operand)
         let format: DisplayFormat = currency != nil ? .currency : (result == .integer ? .integer : .decimal)
-        let resultScale = aggregation.kind == .average ? min(30, scale + 4) : scale
+        let resultScale = aggregation.kind == .average
+            ? min(30, max(0, scale ?? 0) + 4)
+            : scale.flatMap { (0...30).contains($0) ? $0 : nil }
         let resultUnit: String
         switch currency {
         case .fixed(let code): resultUnit = code
