@@ -309,6 +309,13 @@ export function createWorkspaceApi(
         if (!data?.sources[0]) throw new Error(error?.message ?? "Could not read the join target.");
         return data.sources[0];
       },
+      async readPostgresJoinTarget(sourceId: string, target: JoinPath["target"], signal: AbortSignal) {
+        const { data, error } = await api.GET("/api/v1/workspaces/{workspaceId}/dataset-definitions/{sourceId}/join-paths/target", {
+          params: { path: { workspaceId, sourceId }, query: { schema: target.schema, source: target.name } }, signal,
+        });
+        if (!data) throw new Error(error?.message ?? "Could not read the join target.");
+        return data.columns;
+      },
       async read(signal: AbortSignal): Promise<ConnectionSettings> {
         const { data, error } = await api.GET("/api/v1/workspaces/{workspaceId}/connection", {
           params: { path }, cache: "no-store", signal,

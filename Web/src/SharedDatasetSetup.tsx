@@ -193,8 +193,8 @@ function SharedDefinitionForm({ dataset, initial, connection, engine, onPublishe
             <input required maxLength={240} value={draft.grain} onChange={({ target }) => update({ grain: target.value })} />
           </label>
         </div>
-        {mysql && <JoinedFieldsSetup sourceId={dataset.id} grain={draft.grain} paths={draft.joinPaths ?? []} connection={connection}
-          onChange={(joinPaths) => update({ joinPaths })} />}
+        <JoinedFieldsSetup sourceId={dataset.id} engine={engine} grain={draft.grain} paths={draft.joinPaths ?? []} connection={connection}
+          onChange={(joinPaths) => update({ joinPaths })} />
         {hasDateBuckets && <details>
           <summary>Date buckets</summary>
           <div className="connection-fields">
@@ -385,8 +385,7 @@ function SelectedSource({ id, api, connection, engine, onPublished }: {
   return <>
     <SharedDefinitionForm dataset={loaded.dataset} initial={loaded.record} connection={connection} engine={engine}
       onPublished={onPublished} />
-    {engine === "mysql" && <JoinPathReview sourceId={id} grain={loaded.record?.definition.grain ?? loaded.dataset.grain}
-      connection={connection} />}
+    <JoinPathReview sourceId={id} grain={loaded.record?.definition.grain ?? loaded.dataset.grain} connection={connection} />
   </>;
 }
 

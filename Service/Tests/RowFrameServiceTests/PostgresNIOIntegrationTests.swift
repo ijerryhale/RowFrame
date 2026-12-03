@@ -563,6 +563,249 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         }
     }
 
+    func testPostgresCompositeJoinsPreserveGrainAndRejectFanOut() async throws {
+        let fixture = try Fixture()
+        let workspace = FixtureWorkspace.development
+        let profiles = try fixture.savedPostgresProfile(for: workspace, schema: "rf64_joins", allowedSchemas: ["rf64_joins"])
+        let datasets = WorkspaceDatasets(rowPolicy: .init(file: nil, memberships: nil), profiles: profiles)
+        let pivots = PivotRoutes(datasets: datasets)
+        let origin = "https://rowframe.test"
+        let authentication = BrowserAuthentication(origin: origin,
+            providers: [workspace.id: BrowserOIDC(provider: workspace.provider, redirectURI: origin + "/auth/callback", clientSecret: "unused")],
+            workspaces: [workspace.summary], memberships: nil)
+        let sessions = BrowserSessions(jobs: pivots.jobs, lifetime: 60, authentication: authentication)
+        func headers(for account: FixtureAccount) async -> HTTPHeaders {
+            let identity = OIDCIdentity(issuer: workspace.provider.issuer, subject: account.rawValue)
+            let session = await sessions.startSession(identity: identity, workspace: workspace.id, replacing: nil)
+            return ["Cookie": "\(AuthCookie.session)=\(session.id)", "Origin": origin, "X-CSRF-Token": session.csrfToken]
+        }
+        let admin = await headers(for: .developmentAdmin)
+        let analyst = await headers(for: .analyst)
+        let identity = OIDCIdentity(issuer: workspace.provider.issuer, subject: FixtureAccount.analyst.rawValue)
+        let access = try XCTUnwrap(workspace.access(for: identity))
+        let app = try await Application.make(.testing)
+        do {
+            let routes = app.grouped("api", "v1").grouped(PrivateAPIResponses(), RequireBrowserSession(sessions: sessions),
+                RequireCSRF(origin: origin))
+            WorkspaceConnectionSetup(profiles: profiles).register(on: routes)
+            DatasetRoutes(datasets: datasets).register(on: routes)
+            pivots.register(on: routes)
+            let base = try await postgresJoinBase(app, headers: admin)
+            let routesUnderTest = JoinFixtureRoutes(workspace: workspace, base: base)
+            let table = try await verifyPostgresJoinKeys(app, routes: routesUnderTest, admin: admin, analyst: analyst)
+            try await checkPostgresJoinApprovalScope(app, routes: routesUnderTest, table: table, admin: admin, profiles: profiles)
+            try await checkPostgresJoinedReads(app, routes: routesUnderTest, table: table, admin: admin, analyst: analyst,
+                                               datasets: datasets, access: access, fixture: fixture)
+            try await app.asyncShutdown()
+        } catch {
+            try? await app.asyncShutdown()
+            throw error
+        }
+    }
+
+    private struct JoinFixtureRoutes {
+        let workspace: FixtureWorkspace
+        let base: PostgresDatasetID
+
+        var publication: String { "/api/v1/workspaces/\(workspace.rawValue)/dataset-definitions/\(base.value)" }
+        var review: String { publication + "/join-paths" }
+        var verify: String { review + "/verify" }
+        var curated: String { PostgresDatasetID(kind: .curated, sourceID: base.sourceID, name: base.name).value }
+
+        func mapping(to target: String) -> JoinPath {
+            .init(target: .init(schema: base.name.schema, name: target), pairs: [
+                .init(baseColumn: "a_region", targetColumn: "zone"),
+                .init(baseColumn: "z_location", targetColumn: "loc"),
+            ])
+        }
+    }
+
+    private struct JoinFixtureReview: Decodable {
+        let candidates: [VerifiedJoin]
+        let approvals: [JoinApproval]
+    }
+
+    private struct JoinFixtureApproval: Content {
+        let path: JoinPath
+        let direction: VerifiedJoin.Direction
+        let relationship: VerifiedJoin.Relationship
+        let joinType: JoinApproval.JoinType
+        let baseGrain: String
+        let evidenceRevision: String
+    }
+
+    private func postgresJoinBase(_ app: Application, headers: HTTPHeaders) async throws -> PostgresDatasetID {
+        let page = try await datasetPage(app, headers: headers)
+        let source = try XCTUnwrap(page.datasets.first { $0.source == .init(schema: "rf64_joins", name: "visits") })
+        return try XCTUnwrap(PostgresDatasetID(source.id))
+    }
+
+    private func verifyPostgresJoinKeys(_ app: Application, routes: JoinFixtureRoutes, admin: HTTPHeaders,
+                                        analyst: HTTPHeaders) async throws -> VerifiedJoin {
+        let review = try await app.sendRequest(.GET, routes.review, headers: admin)
+        XCTAssertEqual(review.status, .ok)
+        let candidate = try XCTUnwrap(review.content.decode(JoinFixtureReview.self).candidates.first)
+        XCTAssertEqual(candidate.evidence.foreignKey, "visit_location_fk")
+        XCTAssertEqual(candidate.evidence.targetUniqueKey, "Location Directory_pkey")
+        XCTAssertEqual(candidate.path.pairs.map(\.baseColumn), ["z_location", "a_region"])
+        XCTAssertEqual(candidate.path.pairs.map(\.targetColumn), ["loc", "zone"])
+        XCTAssertEqual(candidate.relationship, .manyToOne)
+        let table = routes.mapping(to: "Location Directory")
+        let manual = try await sendJoinFixture(.POST, routes.verify, body: table, app: app, headers: admin)
+        XCTAssertEqual(try manual.content.decode(VerifiedJoin.self).evidenceRevision, candidate.evidenceRevision)
+        let denied = try await sendJoinFixture(.POST, routes.verify, body: table, app: app, headers: analyst)
+        XCTAssertEqual(denied.status, .forbidden)
+
+        for target in ["partial_key", "expression_key", "collation_key", "invalid_key"] {
+            let invalid = try await sendJoinFixture(.POST, routes.verify, body: routes.mapping(to: target), app: app, headers: admin)
+            XCTAssertEqual(invalid.status, .unprocessableEntity, target)
+            XCTAssertEqual(try invalid.content.decode(APIErrorBody.self).code, "join_key_unverified", target)
+        }
+        let includesBadge = JoinPath(target: table.target,
+            pairs: table.pairs + [.init(baseColumn: "badge", targetColumn: "badge")])
+        let includes = try await sendJoinFixture(.POST, routes.verify, body: includesBadge, app: app, headers: admin)
+        XCTAssertEqual(try includes.content.decode(APIErrorBody.self).code, "join_key_unverified")
+        let partitioned = try await sendJoinFixture(.POST, routes.verify, body: routes.mapping(to: "partitioned_locations"),
+                                                     app: app, headers: admin)
+        XCTAssertEqual(partitioned.status, .ok)
+        XCTAssertEqual(try partitioned.content.decode(VerifiedJoin.self).path.pairs.map(\.targetColumn), ["loc", "zone"])
+        let directory = PostgresDatasetID(kind: .discovered, sourceID: routes.base.sourceID, name: table.target)
+        let oneToOne = JoinPath(target: .init(schema: routes.base.name.schema, name: "standalone_unique"),
+            pairs: [.init(baseColumn: "loc", targetColumn: "loc"), .init(baseColumn: "zone", targetColumn: "zone")])
+        let unique = try await sendJoinFixture(.POST, JoinFixtureRoutes(workspace: routes.workspace, base: directory).verify,
+                                              body: oneToOne, app: app, headers: admin)
+        let candidateKey = try unique.content.decode(VerifiedJoin.self)
+        XCTAssertEqual(candidateKey.relationship, .oneToOne)
+        XCTAssertEqual(candidateKey.evidence.targetUniqueKey, "standalone_location_key")
+        XCTAssertEqual(candidateKey.path.pairs.map(\.targetColumn), ["zone", "loc"])
+        let fields = try await app.sendRequest(.GET, routes.review + "/target?schema=rf64_joins&source=Location%20Directory", headers: admin)
+        XCTAssertEqual(try fields.content.get([DatasetSourceColumn].self, at: "columns").map(\.name), ["loc", "zone", "badge"])
+        return candidate
+    }
+
+    private func checkPostgresJoinApprovalScope(_ app: Application, routes: JoinFixtureRoutes, table: VerifiedJoin,
+                                                 admin: HTTPHeaders, profiles: WorkspaceConnectionProfiles) async throws {
+        let approval = try await sendJoinFixture(.PUT, routes.review, body: joinApproval(table), app: app, headers: admin)
+        XCTAssertEqual(approval.status, .ok)
+        XCTAssertTrue(try approval.content.decode(JoinApproval.self).preserveUnmatched)
+        let active = try profiles.activeConnectionProfile(for: routes.workspace.id)
+        var alternate = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(active)) as? [String: Any])
+        alternate["host"] = "127.0.0.1"
+        let second = try JSONDecoder().decode(WorkspaceConnectionProfile.self, from: JSONSerialization.data(withJSONObject: alternate))
+        try await activate(second, in: routes.workspace, app: app, headers: admin)
+        let otherBase = try await postgresJoinBase(app, headers: admin)
+        let old = try await app.sendRequest(.GET, routes.review, headers: admin)
+        XCTAssertEqual(try old.content.decode(APIErrorBody.self).code, "dataset_source_inactive")
+        let other = try await app.sendRequest(.GET, JoinFixtureRoutes(workspace: routes.workspace, base: otherBase).review, headers: admin)
+        XCTAssertTrue(try other.content.decode(JoinFixtureReview.self).approvals.isEmpty)
+        try await activate(active, in: routes.workspace, app: app, headers: admin)
+        let restored = try await app.sendRequest(.GET, routes.review, headers: admin)
+        XCTAssertEqual(try restored.content.decode(JoinFixtureReview.self).approvals.first?.status, .approved)
+    }
+
+    private func checkPostgresJoinedReads(_ app: Application, routes: JoinFixtureRoutes, table: VerifiedJoin,
+                                          admin: HTTPHeaders, analyst: HTTPHeaders, datasets: WorkspaceDatasets,
+                                          access: WorkspaceAccess, fixture: Fixture) async throws {
+        let forbidden = try await sendJoinFixture(.PUT, routes.publication, body: joinPublication(table.id, field: "private_note"),
+                                                   app: app, headers: admin)
+        XCTAssertEqual(try forbidden.content.decode(APIErrorBody.self).code, "invalid_joined_field")
+        let published = try await sendJoinFixture(.PUT, routes.publication, body: joinPublication(table.id, field: "badge"),
+                                                   app: app, headers: admin)
+        XCTAssertEqual(published.status, .ok)
+        let saved = try published.content.decode(CuratedDatasetRecord.self)
+        let detail = try await app.sendRequest(.GET, "/api/v1/datasets/\(routes.curated)", headers: analyst)
+        let field = try detail.content.get(String.self, at: "fields", 4, "joined", "column")
+        XCTAssertEqual(field, "badge")
+        let database = try fixture.connection()
+        let joined = try await datasets.resolve(routes.curated, for: access, on: loop)
+        try await comparePostgresJoin(joined, database: database)
+        let count = PivotRequest(datasetId: routes.curated, rows: [], columns: [], measures: ["row-count"], filters: [], inputs: [])
+        let receipt = try await sendJoinFixture(.POST, "/api/v1/pivots", body: count, app: app, headers: analyst)
+        XCTAssertEqual(receipt.status, .accepted)
+        let result = try await completedPivot(receipt.content.decode(PivotJobStatus.self).queryId, app: app, headers: analyst)
+        XCTAssertEqual(result.status, .completed)
+        XCTAssertEqual((result.result?.cells.first?.values.first ?? nil)?.value, "5")
+        try fixture.adminSQL(#"REVOKE SELECT (badge) ON rf64_joins."Location Directory" FROM rowframe_query"#)
+        let narrowed = try await app.sendRequest(.GET, "/api/v1/datasets/\(routes.curated)", headers: analyst)
+        XCTAssertEqual(narrowed.status, .ok)
+        let allowed = try narrowed.content.get([PublishedField].self, at: "fields")
+        XCTAssertFalse(allowed.contains { $0.id.hasPrefix("join.") })
+
+        let path = routes.mapping(to: "location_view")
+        let verified = try await sendJoinFixture(.POST, routes.verify, body: path, app: app, headers: admin)
+        XCTAssertEqual(verified.status, .ok)
+        let view = try verified.content.decode(VerifiedJoin.self)
+        XCTAssertEqual(view.evidence.method, .viewScan)
+        let approved = try await sendJoinFixture(.PUT, routes.review, body: joinApproval(view), app: app, headers: admin)
+        XCTAssertEqual(approved.status, .ok)
+        let republished = try await sendJoinFixture(.PUT, routes.publication,
+            body: joinPublication(view.id, field: "badge", revision: saved.revision), app: app, headers: admin)
+        XCTAssertEqual(republished.status, .ok)
+        let authorized = try await datasets.resolve(routes.curated, for: access, on: loop)
+        let plan = try authorized.source.queries.pivot(count.definition(), dataset: authorized)
+        let run = try plan.prepareRead()
+        // Simulate target rows changing after the service has prepared an approved plan.
+        try fixture.adminSQL("INSERT INTO rf64_joins.view_rows VALUES (7, 'north', 'Duplicate')")
+        do {
+            _ = try await run(DatasetReadControl(), loop, LocalPostgres.driverLogger)
+            XCTFail("Expected the runtime guard to reject duplicate target keys.")
+        } catch DatasetReadFailure.joinFanOut {
+            // The normal pivot execution path maps this failure to join_fanout.
+        }
+        let duplicate = try await sendJoinFixture(.POST, routes.verify, body: path, app: app, headers: admin)
+        XCTAssertEqual(duplicate.status, .unprocessableEntity)
+        XCTAssertEqual(try duplicate.content.decode(APIErrorBody.self).code, "join_fanout")
+        let changed = try await app.sendRequest(.GET, routes.review, headers: admin)
+        let latest = try changed.content.decode(JoinFixtureReview.self).approvals
+        XCTAssertEqual(latest.first { $0.candidate.id == view.id }?.status, .needsReview)
+    }
+
+    private func comparePostgresJoin(_ dataset: AuthorizedDataset, database: LocalPostgres) async throws {
+        let join = try XCTUnwrap(dataset.published.joinPaths.first)
+        let badge = try XCTUnwrap(join.fields.first?.alias)
+        let source = PostgresJoinedSource(base: dataset.source.name, paths: [join], columns: ["visit_id", badge, join.missing])
+        try await database.withReadOnlyTransaction(on: loop) { connection in
+            let expected = try await connection.query("""
+                SELECT v.visit_id, d.badge, d.loc IS NULL
+                FROM rf64_joins.visits AS v
+                LEFT JOIN rf64_joins."Location Directory" AS d ON d.loc = v.z_location AND d.zone = v.a_region
+                ORDER BY v.visit_id
+                """, logger: self.logger).collect()
+            let actual = try await connection.query(PostgresQuery(unsafeSQL: """
+                WITH \(source.ctes.joined(separator: ",\n"))
+                SELECT visit_id, \(PostgresJoinedSource.quote(badge)), \(PostgresJoinedSource.quote(join.missing))
+                FROM \(source.from) ORDER BY visit_id
+                """), logger: self.logger).collect()
+            func describe(_ rows: [PostgresRow]) throws -> [String] {
+                try rows.map {
+                    let (id, badge, missing) = try $0.decode((Int64, String?, Bool).self)
+                    return "\(id):\(badge ?? "NULL"):\(missing)"
+                }
+            }
+            XCTAssertEqual(try describe(actual), try describe(expected))
+            XCTAssertEqual(try describe(actual), ["1:North:false", "2:South:false", "3:NULL:true", "4:NULL:false", "5:Remote:false"])
+        }
+    }
+
+    private func sendJoinFixture(_ method: HTTPMethod, _ path: String, body: some Content,
+                                 app: Application, headers: HTTPHeaders) async throws -> XCTHTTPResponse {
+        try await app.sendRequest(method, path, headers: headers) { request async throws in try request.content.encode(body) }
+    }
+
+    private func joinApproval(_ candidate: VerifiedJoin) -> JoinFixtureApproval {
+        .init(path: candidate.path, direction: candidate.direction, relationship: candidate.relationship, joinType: .left,
+              baseGrain: "One row per visit", evidenceRevision: candidate.evidenceRevision)
+    }
+
+    private func joinPublication(_ pathID: String, field: String, revision: String? = nil) -> PublishFixture {
+        .init(definition: .init(label: "Visits with locations", grain: "One row per visit", fields: [],
+            measures: [.init(measureId: "row-count", label: "Visit count", unit: "visits", currencyFieldId: nil,
+                             normalizedCurrency: nil, weightedRatio: nil, percentOfTotal: nil, format: nil, decimalScale: nil)],
+            inputs: [], dateBuckets: nil, joinPaths: [.init(pathId: pathID, joinType: .left,
+                                                          fields: [.init(column: field, label: "Location badge")])]),
+            expectedRevision: revision)
+    }
+
     private struct PublishFixture: Content {
         let definition: CuratedDatasetDraft
         var expectedRevision: String? = nil

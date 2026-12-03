@@ -21,7 +21,7 @@ struct JoinPath: Content {
         let targetColumn: String
     }
 
-    let target: MySQLCatalogDiscovery.SourceName
+    let target: DatasetSourceName
     let pairs: [Pair]
 
     var ordered: Self {
@@ -55,7 +55,7 @@ struct VerifiedJoin: Content {
     }
 
     let id: String
-    let base: MySQLCatalogDiscovery.SourceName
+    let base: DatasetSourceName
     let path: JoinPath
     let direction: Direction
     let relationship: Relationship
@@ -63,7 +63,16 @@ struct VerifiedJoin: Content {
     let evidenceRevision: String
 }
 
-struct JoinVerification {
+protocol WorkspaceJoinVerifier: Sendable {
+    associatedtype Target: Sendable
+
+    var proposals: [JoinPath] { get }
+    func targets(for names: [DatasetSourceName], on loop: any EventLoop) async throws -> [DatasetSourceName: Target]
+    func verify(_ input: JoinPath, against target: Target?, on loop: any EventLoop) async throws -> VerifiedJoin
+    func requireCurrent(for access: WorkspaceAccess) throws
+}
+
+struct JoinVerification: WorkspaceJoinVerifier {
     static let invalid = APIProblem(.unprocessableEntity, code: "invalid_join_path",
         message: "Supply each pair of readable base and target columns once, using compatible key types.")
     static let missingTarget = APIProblem(.unprocessableEntity, code: "join_target_unavailable",
@@ -73,9 +82,13 @@ struct JoinVerification {
     static let viewUnverified = APIProblem(.unprocessableEntity, code: "join_view_unverified",
         message: "The target view needs readable definition metadata and a complete uniqueness check.")
     static let fanOut = APIProblem(.unprocessableEntity, code: "join_fanout",
-        message: "The target view contains repeated non-NULL keys. This mapping could duplicate base rows.")
+        message: "The target contains repeated non-NULL keys. This mapping could duplicate base rows.")
     static let changed = APIProblem(.conflict, code: "join_evidence_changed",
         message: "The join evidence changed. Verify the mapping and review it again.")
+    static let approvalRequired = APIProblem(.unprocessableEntity, code: "join_approval_required",
+        message: "An attached join needs a current approval for this base grain and join type. Review the path in connection setup.")
+    static let invalidJoinedField = APIProblem(.unprocessableEntity, code: "invalid_joined_field",
+        message: "Choose distinct, readable target dimensions from the approved path and give each one a label.")
 
     private struct KeyEvidence: Encodable {
         let connectionRevision: String
@@ -95,6 +108,10 @@ struct JoinVerification {
     let connection: WorkspaceMySQLConnection
     let datasets: MySQLWorkspaceDatasets
     var baseName: MySQLCatalogDiscovery.SourceName { .init(schema: base.schema, name: base.name) }
+
+    func requireCurrent(for access: WorkspaceAccess) throws {
+        try datasets.requireCurrent(connection, access: access)
+    }
 
     var proposals: [JoinPath] {
         base.foreignKeys.map { key in
@@ -186,7 +203,7 @@ struct JoinVerification {
         }
     }
 
-    private static func fingerprint(_ value: some Encodable) throws -> String {
+    static func fingerprint(_ value: some Encodable) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         return SHA256.hash(data: try encoder.encode(value)).map { String(format: "%02x", Int($0)) }.joined()

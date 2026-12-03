@@ -17,22 +17,17 @@ import RowFrameCore
 import Vapor
 
 extension MySQLWorkspaceDatasets {
-    static let joinApprovalRequired = APIProblem(.unprocessableEntity, code: "join_approval_required",
-        message: "An attached join needs a current approval for this base grain and join type. Review the path in connection setup.")
-    static let invalidJoinedField = APIProblem(.unprocessableEntity, code: "invalid_joined_field",
-        message: "Choose distinct, readable target dimensions from the approved path and give each one a label.")
-
     func attachJoins(
         _ requests: [CuratedJoin], to binding: DatasetBinding, base: MySQLCatalogDiscovery.Source, id: DiscoveredDatasetID,
         connection: WorkspaceMySQLConnection, access: WorkspaceAccess, publishing: Bool, on loop: any EventLoop
     ) async throws -> DatasetBinding {
         guard !requests.isEmpty else { return binding }
-        guard requests.count <= 8, Set(requests.map(\.pathId)).count == requests.count else { throw Self.joinApprovalRequired }
-        let approvals = try await joins.read(for: access.workspace, base: id)
+        guard requests.count <= 8, Set(requests.map(\.pathId)).count == requests.count else { throw JoinVerification.approvalRequired }
+        let approvals = try await joins.read(for: access.workspace, base: id.value)
         let selected = try requests.map { request in
             guard let approval = approvals.first(where: { $0.candidate.id == request.pathId && $0.status == .approved }),
                   approval.baseGrain == binding.definition.grain, approval.joinType == request.joinType else {
-                throw Self.joinApprovalRequired
+                throw JoinVerification.approvalRequired
             }
             return approval
         }
@@ -48,11 +43,11 @@ extension MySQLWorkspaceDatasets {
                 stale.insert(approval.revision)
             }
         }
-        let latest = try await joins.invalidate(stale, for: access.workspace, base: id) {
+        let latest = try await joins.invalidate(stale, for: access.workspace, base: id.value) {
             try requireCurrent(connection, access: access)
         }
         let current = Set(latest.filter { $0.status == .approved }.map(\.revision))
-        guard stale.isEmpty, selected.allSatisfy({ current.contains($0.revision) }) else { throw Self.joinApprovalRequired }
+        guard stale.isEmpty, selected.allSatisfy({ current.contains($0.revision) }) else { throw JoinVerification.approvalRequired }
 
         var occupied = Set(base.columns.map { $0.name.lowercased() })
         var aliasNumber = 0
@@ -69,20 +64,20 @@ extension MySQLWorkspaceDatasets {
         var paths: [AttachedJoin] = []
         var evidence: [JoinBindingRevision] = []
         for (request, approval) in zip(requests, selected) {
-            guard let source = targets[approval.candidate.path.target] else { throw Self.joinApprovalRequired }
+            guard let source = targets[approval.candidate.path.target] else { throw JoinVerification.approvalRequired }
             guard request.fields.count <= 64, Set(request.fields.map { Data($0.column.utf8) }).count == request.fields.count else {
-                throw Self.invalidJoinedField
+                throw JoinVerification.invalidJoinedField
             }
             let missing = allocateAlias()
             var visible: [AttachedJoin.Field] = []
             for field in request.fields {
                 guard let column = source.columns.first(where: { $0.name.utf8.elementsEqual(field.column.utf8) }),
                       let targetBinding = DiscoveredDatasetFactory.field(column) else {
-                    if publishing { throw Self.invalidJoinedField }
+                    if publishing { throw JoinVerification.invalidJoinedField }
                     continue
                 }
                 guard (1...120).contains(field.label.unicodeScalars.count), !field.label.allSatisfy(\.isWhitespace) else {
-                    throw Self.invalidJoinedField
+                    throw JoinVerification.invalidJoinedField
                 }
                 let id = FieldID("join.\(request.pathId).\(DiscoveredDatasetID.encode(column.name))")
                 let alias = allocateAlias()

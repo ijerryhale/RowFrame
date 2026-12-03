@@ -71,6 +71,8 @@ struct DatasetRoutes: Sendable {
             let postgres = try datasets.postgresCuration(for: access.workspace)
             let source = try await postgres.visibleSource(id, for: access, on: request.eventLoop)
             let binding = try PostgresDatasetDefinition(source, id: id, draft: input.definition)
+            _ = try await postgres.bindJoins(input.definition.joinPaths ?? [], id: id, grain: binding.catalog.grain,
+                                             access: access, publishing: true, on: request.eventLoop)
             return try await postgres.curated.publish(input.definition, replacing: input.expectedRevision,
                 for: access.workspace, id: id.value, sourceBinding: binding.sourceBinding) {
                 try session.requireActive()
@@ -91,12 +93,7 @@ struct DatasetRoutes: Sendable {
         }
     }
 
-    static func publicationAccess(_ request: Request) throws -> (WorkspaceAccess, BrowserSession, DiscoveredDatasetID) {
-        let (access, session, sourceID) = try publicationRequest(request)
-        return (access, session, try mysqlPublicationID(sourceID))
-    }
-
-    private static func publicationRequest(_ request: Request) throws -> (WorkspaceAccess, BrowserSession, String) {
+    static func publicationRequest(_ request: Request) throws -> (WorkspaceAccess, BrowserSession, String) {
         let access = try request.auth.require(WorkspaceAccess.self)
         let session = try request.auth.require(BrowserSession.self)
         try session.requireActive()
@@ -108,14 +105,14 @@ struct DatasetRoutes: Sendable {
         return (access, session, value)
     }
 
-    private static func mysqlPublicationID(_ value: String) throws -> DiscoveredDatasetID {
+    static func mysqlPublicationID(_ value: String) throws -> DiscoveredDatasetID {
         guard let id = DiscoveredDatasetID(value), id.kind == .discovered else {
             throw WorkspaceDatasets.sourceUnavailable
         }
         return .init(kind: .curated, name: id.name)
     }
 
-    private static func postgresPublicationID(_ value: String) -> PostgresDatasetID? {
+    static func postgresPublicationID(_ value: String) -> PostgresDatasetID? {
         guard let id = PostgresDatasetID(value), id.kind == .discovered else { return nil }
         return .init(kind: .curated, sourceID: id.sourceID, name: id.name)
     }

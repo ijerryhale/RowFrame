@@ -44,7 +44,7 @@ actor JoinReviewStore {
         self.directory = directory
     }
 
-    func read(for workspace: WorkspaceID, base: DiscoveredDatasetID) throws -> [JoinApproval] {
+    func read(for workspace: WorkspaceID, base: String) throws -> [JoinApproval] {
         do {
             return try readMySQLSettings([JoinApproval].self, from: file(for: workspace, base: base))
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
@@ -54,7 +54,7 @@ actor JoinReviewStore {
         }
     }
 
-    func invalidate(_ revisions: Set<String>, for workspace: WorkspaceID, base: DiscoveredDatasetID,
+    func invalidate(_ revisions: Set<String>, for workspace: WorkspaceID, base: String,
                     authorize: @Sendable () throws -> Void) throws -> [JoinApproval] {
         try authorize()
         let current = try read(for: workspace, base: base)
@@ -69,7 +69,7 @@ actor JoinReviewStore {
     }
 
     func approve(_ approval: JoinApproval, replacing expectedRevision: String?, for workspace: WorkspaceID,
-                 base: DiscoveredDatasetID, authorize: @Sendable () throws -> Void) throws -> JoinApproval {
+                 base: String, authorize: @Sendable () throws -> Void) throws -> JoinApproval {
         try authorize()
         var approvals = try read(for: workspace, base: base)
         let position = approvals.firstIndex { $0.candidate.id == approval.candidate.id }
@@ -85,7 +85,7 @@ actor JoinReviewStore {
         return approval
     }
 
-    private func write(_ approvals: [JoinApproval], for workspace: WorkspaceID, base: DiscoveredDatasetID) throws {
+    private func write(_ approvals: [JoinApproval], for workspace: WorkspaceID, base: String) throws {
         let path = file(for: workspace, base: base)
         let data = try JSONEncoder().encode(approvals)
         guard data.count <= 16_384 else {
@@ -100,13 +100,26 @@ actor JoinReviewStore {
         }
     }
 
-    private func file(for workspace: WorkspaceID, base: DiscoveredDatasetID) -> URL {
-        let key = SHA256.hash(data: Data(base.value.utf8)).map { String(format: "%02x", Int($0)) }.joined()
+    private func file(for workspace: WorkspaceID, base: String) -> URL {
+        let key = SHA256.hash(data: Data(base.utf8)).map { String(format: "%02x", Int($0)) }.joined()
         return directory.appendingPathComponent(workspace.rawValue, isDirectory: true).appendingPathComponent(key + ".json")
     }
 }
 
 struct JoinReviewRoutes: Sendable {
+    private struct Context: Sendable {
+        let access: WorkspaceAccess
+        let session: BrowserSession
+        let baseID: String
+        let store: JoinReviewStore
+        let verifier: any WorkspaceJoinVerifier
+
+        func requireCurrent() throws {
+            try session.requireActive()
+            try verifier.requireCurrent(for: access)
+        }
+    }
+
     private struct Review: Content {
         let candidates: [VerifiedJoin]
         let approvals: [JoinApproval]
@@ -122,27 +135,36 @@ struct JoinReviewRoutes: Sendable {
         let expectedRevision: String?
     }
 
+    private struct TargetFields: Content {
+        let columns: [DatasetSourceColumn]
+    }
+
     let datasets: WorkspaceDatasets
 
     func register(on definitions: any RoutesBuilder) {
         let paths = definitions.grouped("join-paths")
         paths.get(use: review)
+        paths.get("target", use: targetFields)
         paths.on(.POST, "verify", body: .collect(maxSize: "16kb"), use: verify)
         paths.on(.PUT, body: .collect(maxSize: "16kb"), use: approve)
     }
 
     private func review(_ request: Request) async throws -> Review {
-        let (access, session, id) = try DatasetRoutes.publicationAccess(request)
-        let verifier = try await verifier(for: id, access: access, request: request)
-        let approvals = try await verifier.datasets.joins.read(for: access.workspace, base: id)
+        let authorization = try DatasetRoutes.publicationRequest(request)
+        let context = try await context(for: authorization, on: request.eventLoop)
+        return try await review(context.verifier, context: context, on: request.eventLoop)
+    }
+
+    private func review<V: WorkspaceJoinVerifier>(_ verifier: V, context: Context, on loop: any EventLoop) async throws -> Review {
+        let approvals = try await context.store.read(for: context.access.workspace, base: context.baseID)
         let proposals = verifier.proposals
         let activePaths = approvals.filter { $0.status == .approved }
         let names = proposals.map(\.target) + activePaths.map { $0.candidate.path.target }
-        let targets = try await verifier.targets(for: names, on: request.eventLoop)
+        let targets = try await verifier.targets(for: names, on: loop)
         var candidates: [VerifiedJoin] = []
         var seen: Set<String> = []
         for proposal in proposals {
-            if let result = try await recheck(proposal, verifier: verifier, targets: targets, request: request),
+            if let result = try await recheck(proposal, verifier: verifier, targets: targets, on: loop),
                seen.insert(result.id).inserted {
                 candidates.append(result)
             }
@@ -150,60 +172,82 @@ struct JoinReviewRoutes: Sendable {
         var stale: Set<String> = []
         for approved in activePaths {
             let old = approved.candidate
-            let current = try await recheck(old.path, verifier: verifier, targets: targets, request: request)
+            let current = try await recheck(old.path, verifier: verifier, targets: targets, on: loop)
             if current?.evidenceRevision != old.evidenceRevision { stale.insert(approved.revision) }
         }
-        let updated = try await verifier.datasets.joins.invalidate(stale, for: access.workspace, base: id) {
-            try session.requireActive()
-            try verifier.datasets.requireCurrent(verifier.connection, access: access)
+        let updated = try await context.store.invalidate(stale, for: context.access.workspace, base: context.baseID) {
+            try context.requireCurrent()
         }
         return Review(candidates: candidates, approvals: updated)
     }
 
-    private func recheck(_ path: JoinPath, verifier: JoinVerification,
-                         targets: [MySQLCatalogDiscovery.SourceName: MySQLCatalogDiscovery.Source],
-                         request: Request) async throws -> VerifiedJoin? {
+    private func recheck<V: WorkspaceJoinVerifier>(_ path: JoinPath, verifier: V,
+                         targets: [DatasetSourceName: V.Target], on loop: any EventLoop) async throws -> VerifiedJoin? {
         do {
-            return try await verifier.verify(path, against: targets[path.target], on: request.eventLoop)
+            return try await verifier.verify(path, against: targets[path.target], on: loop)
         } catch let problem as APIProblem where problem.status == .unprocessableEntity || problem.code == "join_evidence_changed" {
             return nil
         }
     }
 
     private func verify(_ request: Request) async throws -> VerifiedJoin {
-        let (access, session, id) = try DatasetRoutes.publicationAccess(request)
+        let authorization = try DatasetRoutes.publicationRequest(request)
         guard let path = try? request.content.decode(JoinPath.self), path.isComplete else { throw JoinVerification.invalid }
-        let verifier = try await verifier(for: id, access: access, request: request)
-        let targets = try await verifier.targets(for: [path.target], on: request.eventLoop)
-        let candidate = try await verifier.verify(path, against: targets[path.target], on: request.eventLoop)
-        try session.requireActive()
-        try verifier.datasets.requireCurrent(verifier.connection, access: access)
+        let context = try await context(for: authorization, on: request.eventLoop)
+        let candidate = try await verify(path, using: context.verifier, on: request.eventLoop)
+        try context.requireCurrent()
         return candidate
     }
 
     private func approve(_ request: Request) async throws -> JoinApproval {
-        let (access, session, id) = try DatasetRoutes.publicationAccess(request)
+        let authorization = try DatasetRoutes.publicationRequest(request)
         guard let input = try? request.content.decode(ApprovalInput.self), input.path.isComplete,
               (1...240).contains(input.baseGrain.unicodeScalars.count),
               !input.baseGrain.allSatisfy(\.isWhitespace) else { throw JoinVerification.invalid }
-        let verifier = try await verifier(for: id, access: access, request: request)
-        let targets = try await verifier.targets(for: [input.path.target], on: request.eventLoop)
-        let candidate = try await verifier.verify(input.path, against: targets[input.path.target], on: request.eventLoop)
+        let context = try await context(for: authorization, on: request.eventLoop)
+        let candidate = try await verify(input.path, using: context.verifier, on: request.eventLoop)
         guard candidate.evidenceRevision == input.evidenceRevision else { throw JoinVerification.changed }
         guard candidate.direction == input.direction, candidate.relationship == input.relationship else {
             throw APIProblem(.unprocessableEntity, code: "join_relationship_unverified",
                              message: "The selected direction and relationship must match the verified keys.")
         }
         let approval = JoinApproval(candidate: candidate, baseGrain: input.baseGrain, joinType: input.joinType)
-        return try await verifier.datasets.joins.approve(approval, replacing: input.expectedRevision, for: access.workspace, base: id) {
-            try session.requireActive()
-            try verifier.datasets.requireCurrent(verifier.connection, access: access)
+        return try await context.store.approve(approval, replacing: input.expectedRevision, for: context.access.workspace, base: context.baseID) {
+            try context.requireCurrent()
         }
     }
 
-    private func verifier(for id: DiscoveredDatasetID, access: WorkspaceAccess, request: Request) async throws -> JoinVerification {
-        let datasets = try self.datasets.mysqlCuration(for: access.workspace)
-        let (base, connection) = try await datasets.discoveredSource(id, for: access, includeKeys: true, on: request.eventLoop)
-        return JoinVerification(base: base, connection: connection, datasets: datasets)
+    private func verify<V: WorkspaceJoinVerifier>(_ path: JoinPath, using verifier: V, on loop: any EventLoop) async throws -> VerifiedJoin {
+        let targets = try await verifier.targets(for: [path.target], on: loop)
+        return try await verifier.verify(path, against: targets[path.target], on: loop)
+    }
+
+    private func context(for authorization: (WorkspaceAccess, BrowserSession, String), on loop: any EventLoop) async throws -> Context {
+        let (access, session, sourceID) = authorization
+        if let id = DatasetRoutes.postgresPublicationID(sourceID) {
+            let postgres = try datasets.postgresCuration(for: access.workspace)
+            let verifier = try await postgres.joinVerifier(for: id, access: access, on: loop)
+            return .init(access: access, session: session, baseID: id.value, store: postgres.joins, verifier: verifier)
+        }
+        let id = try DatasetRoutes.mysqlPublicationID(sourceID)
+        let mysql = try datasets.mysqlCuration(for: access.workspace)
+        let (base, connection) = try await mysql.discoveredSource(id, for: access, includeKeys: true, on: loop)
+        let verifier = JoinVerification(base: base, connection: connection, datasets: mysql)
+        return .init(access: access, session: session, baseID: id.value, store: mysql.joins, verifier: verifier)
+    }
+
+    private func targetFields(_ request: Request) async throws -> TargetFields {
+        let (access, session, sourceID) = try DatasetRoutes.publicationRequest(request)
+        guard let id = DatasetRoutes.postgresPublicationID(sourceID),
+              let schema = request.query[String.self, at: "schema"], PostgresConnectionProfile.isIdentifier(schema),
+              let name = request.query[String.self, at: "source"], PostgresConnectionProfile.isIdentifier(name) else {
+            throw JoinVerification.invalid
+        }
+        let postgres = try datasets.postgresCuration(for: access.workspace)
+        _ = try await postgres.visibleSource(id, for: access, on: request.eventLoop)
+        let target = try await postgres.discovery.read(.init(schema: schema, name: name), excluding: nil, on: request.eventLoop)
+        try session.requireActive()
+        try postgres.requireCurrent(for: access)
+        return .init(columns: target.columns.compactMap { $0.valueType == nil ? nil : $0.metadata })
     }
 }

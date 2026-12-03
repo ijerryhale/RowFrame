@@ -168,6 +168,8 @@ It checks field metadata grants and verifies that a policy change invalidates
 an earlier result. The catalog and publication checks cover quoted names,
 column privileges, unsupported types, pagination, required inputs, the
 active source, and revalidation after a grant or column type changes.
+The join check compares joined rows with independent SQL and introduces
+a duplicate target key after approval to exercise the runtime guard.
 Run the separate MySQL release gate to verify MySQL queries and migrations.
 
 ```sh
@@ -757,14 +759,33 @@ select a readable currency field or specify an approved normalized currency.
 Add single-value or range inputs and mark the inputs that reports must supply.
 Select **Publish shared definition**. An analyst with unrestricted row
 access can open the shared entry in **Datasets** to review its fields,
-measures, and inputs. Query execution for newly discovered and shared
-PostgreSQL datasets is covered by RF65.
+measures, and inputs. RF65 covers grouped pivot execution.
 
 The publication belongs to the configured source. When an analyst opens it,
 RowFrame checks the reporting login's current grants and the referenced
 columns. If a referenced column is missing, becomes unreadable, or changes
 type, update and republish the definition against the current source.
 [PostgreSQL column privileges](https://www.postgresql.org/docs/19/sql-revoke.html)
+
+### Review and attach a PostgreSQL join
+
+Select a discovered source in **Shared dataset definitions**, then open
+**Join paths**. Review a proposed foreign key or enter a mapping. Confirm
+each column pair, the base grain, the direction, and the join type. After
+approval, use **Joined fields** to attach the path and choose readable
+target fields. Publish the updated shared definition.
+
+Table targets need an applicable primary or unique key over the complete
+mapping. PostgreSQL preserves declared key order in review. Included columns
+do not count as key columns. Partial, expression, and invalid indexes do
+not qualify. Ordinary views require a bounded uniqueness scan.
+[PostgreSQL index catalog](https://www.postgresql.org/docs/19/catalog-pg-index.html)
+
+A left join keeps unmatched base rows, including rows with a NULL join key.
+The runtime checks for repeated non-NULL target keys using the same
+materialized keys as the join. The pivot API supports a single ungrouped
+row count for a shared PostgreSQL dataset with an approved join and no
+report inputs defined.
 
 ### Dataset identity when switching connections
 

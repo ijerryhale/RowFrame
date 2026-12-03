@@ -21,6 +21,8 @@ struct PostgresCatalogDiscovery: Sendable {
     struct Column: Sendable {
         let metadata: DatasetSourceColumn
         let valueType: ValueType?
+        let builtin: String?
+        let collation: Int64
     }
 
     struct Source: Sendable {
@@ -83,32 +85,36 @@ struct PostgresCatalogDiscovery: Sendable {
 
     func read(_ name: DatasetSourceName, excluding: DatasetSourceName?, on loop: any EventLoop) async throws -> Source {
         try await readCatalog(on: loop) { connection in
-            _ = try await connection.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", logger: Self.logger).collect()
-            let rows = try await connection.query(sources(exact: name, excluding: excluding, limit: 1), logger: Self.logger).collect()
-            guard let row = rows.first else { throw WorkspaceDatasets.sourceUnavailable }
-            let (candidate, relation) = try Self.candidate(row)
-            let columnRows = try await connection.query("""
-                SELECT a.attname::text, pg_catalog.left(pg_catalog.format_type(a.atttypid, a.atttypmod), 256),
-                       NOT (a.attnotnull OR (t.typtype = 'd' AND t.typnotnull)), a.attnum,
-                       pg_catalog.left(pg_catalog.col_description(a.attrelid, a.attnum), 512),
-                       CASE WHEN t.typnamespace = 'pg_catalog'::pg_catalog.regnamespace THEN t.typname::text END
-                FROM pg_catalog.pg_attribute AS a
-                JOIN pg_catalog.pg_type AS t ON t.oid = a.atttypid
-                WHERE a.attrelid = (\(relation)::bigint)::pg_catalog.oid AND a.attnum > 0 AND NOT a.attisdropped
-                  AND pg_catalog.has_column_privilege(a.attrelid, a.attnum, 'SELECT')
-                ORDER BY a.attnum LIMIT \(Int64(Self.columnLimit + 1))
-                """, logger: Self.logger).collect()
-            guard !columnRows.isEmpty else { throw WorkspaceDatasets.sourceUnavailable }
-            guard columnRows.count <= Self.columnLimit else { throw Self.columnLimitExceeded }
-            let columns = try columnRows.map { row in
-                let (name, type, nullable, position, description, builtin) =
-                    try row.decode((String, String, Bool, Int16, String?, String?).self)
-                let metadata = DatasetSourceColumn(name: name, dataType: type, nullable: nullable, position: Int(position),
-                                                   description: description)
-                return Column(metadata: metadata, valueType: Self.valueType(builtin))
-            }
-            return Source(candidate: candidate, relation: relation, columns: columns)
+            try await read(name, excluding: excluding, using: connection)
         }
+    }
+
+    func read(_ name: DatasetSourceName, excluding: DatasetSourceName?, using connection: PostgresConnection) async throws -> Source {
+        let rows = try await connection.query(sources(exact: name, excluding: excluding, limit: 1), logger: Self.logger).collect()
+        guard let row = rows.first else { throw WorkspaceDatasets.sourceUnavailable }
+        let (candidate, relation) = try Self.candidate(row)
+        let columnRows = try await connection.query("""
+            SELECT a.attname::text, pg_catalog.left(pg_catalog.format_type(a.atttypid, a.atttypmod), 256),
+                   NOT (a.attnotnull OR (t.typtype = 'd' AND t.typnotnull)), a.attnum,
+                   pg_catalog.left(pg_catalog.col_description(a.attrelid, a.attnum), 512),
+                   CASE WHEN t.typnamespace = 'pg_catalog'::pg_catalog.regnamespace THEN t.typname::text END,
+                   a.attcollation::bigint
+            FROM pg_catalog.pg_attribute AS a
+            JOIN pg_catalog.pg_type AS t ON t.oid = a.atttypid
+            WHERE a.attrelid = (\(relation)::bigint)::pg_catalog.oid AND a.attnum > 0 AND NOT a.attisdropped
+              AND pg_catalog.has_column_privilege(a.attrelid, a.attnum, 'SELECT')
+            ORDER BY a.attnum LIMIT \(Int64(Self.columnLimit + 1))
+            """, logger: Self.logger).collect()
+        guard !columnRows.isEmpty else { throw WorkspaceDatasets.sourceUnavailable }
+        guard columnRows.count <= Self.columnLimit else { throw Self.columnLimitExceeded }
+        let columns = try columnRows.map { row in
+            let (name, type, nullable, position, description, builtin, collation) =
+                try row.decode((String, String, Bool, Int16, String?, String?, Int64).self)
+            let metadata = DatasetSourceColumn(name: name, dataType: type, nullable: nullable, position: Int(position),
+                                               description: description)
+            return Column(metadata: metadata, valueType: Self.valueType(builtin), builtin: builtin, collation: collation)
+        }
+        return Source(candidate: candidate, relation: relation, columns: columns)
     }
 
     func requireCurrent() throws {
@@ -119,11 +125,14 @@ struct PostgresCatalogDiscovery: Sendable {
         }
     }
 
-    private func readCatalog<Result: Sendable>(
+    func readCatalog<Result: Sendable>(
         on loop: any EventLoop, _ read: (PostgresConnection) async throws -> Result
     ) async throws -> Result {
         do {
-            let result = try await active.database.withReadOnlyTransaction(on: loop, read)
+            let result = try await active.database.withReadOnlyTransaction(on: loop) { connection in
+                _ = try await connection.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", logger: Self.logger).collect()
+                return try await read(connection)
+            }
             try requireCurrent()
             return result
         } catch let problem as APIProblem {

@@ -364,9 +364,11 @@ function ReportBuilder({ dataset, api, editor, grid, disabled, saveDetails, onEd
 
 function CatalogFields({ dataset }: { dataset: Dataset }) {
   const columns = [
-    ...dataset.fields.flatMap(({ label, sourceColumn }) => sourceColumn ? [{ ...sourceColumn, label, supported: true }] : []),
-    ...(dataset.unsupportedColumns ?? []).map((column) => ({ ...column, label: column.name, supported: false })),
-  ].sort((left, right) => left.position - right.position);
+    ...dataset.fields.flatMap(({ id, joined, label, sourceColumn }) =>
+      sourceColumn ? [{ ...sourceColumn, id, label, joined, supported: true }] : []),
+    ...(dataset.unsupportedColumns ?? []).map((column) => ({ ...column, id: `unsupported.${column.position}`,
+      label: column.name, joined: undefined, supported: false })),
+  ].sort((left, right) => Number(!!left.joined) - Number(!!right.joined) || left.position - right.position);
   return (
     <section aria-labelledby="catalog-fields-heading">
       <h4 id="catalog-fields-heading">Source fields</h4>
@@ -374,11 +376,13 @@ function CatalogFields({ dataset }: { dataset: Dataset }) {
       <div className="dataset-column-scroll">
         <table className="dataset-columns">
           <thead>
-            <tr><th scope="col">Name</th><th scope="col">Database type</th><th scope="col">Nullable</th><th scope="col">Description</th></tr>
+            <tr><th scope="col">Name</th><th scope="col">Database type</th><th scope="col">Nullable in source</th><th scope="col">Description</th></tr>
           </thead>
           <tbody>
-            {columns.map((column) => <tr key={column.position}>
-              <th scope="row">{column.label}{column.label !== column.name && <small>{column.name}</small>}</th>
+            {columns.map((column) => <tr key={column.id}>
+              <th scope="row">{column.label}{column.joined
+                ? <small>{column.joined.source.schema}.{column.joined.source.name}.{column.name}</small>
+                : column.label !== column.name && <small>{column.name}</small>}</th>
               <td>{column.dataType}{!column.supported && <small>Unsupported field type</small>}</td>
               <td>{column.nullable ? "Yes" : "No"}</td>
               <td>{column.description}</td>

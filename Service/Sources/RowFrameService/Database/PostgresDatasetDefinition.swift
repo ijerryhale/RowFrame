@@ -64,7 +64,7 @@ struct PostgresDatasetDefinition {
         var referenced: Set<FieldID> = []
         if let draft {
             guard DiscoveredDatasetFactory.label(draft.label), DiscoveredDatasetFactory.label(draft.grain, limit: 240),
-                  !draft.measures.isEmpty, draft.dateBuckets == nil, draft.joinPaths?.isEmpty != false,
+                  !draft.measures.isEmpty, draft.dateBuckets == nil,
                   Set(draft.measures.map(\.measureId)).count == draft.measures.count else {
                 throw DiscoveredDatasetFactory.invalidDefinition
             }

@@ -139,7 +139,7 @@ export interface paths {
         get: operations["readCuratedDataset"];
         /**
          * Publish a shared definition for an authorized source
-         * @description A workspace administrator may publish one shared definition per configured source. PostgreSQL supports field labels, scalar and range inputs, row counts, and numeric sums for definition browsing. MySQL timestamp buckets require a reporting time zone available on that server.
+         * @description A workspace administrator may publish one shared definition per configured source. PostgreSQL supports field labels, scalar and range inputs, row counts, numeric sums, and fields from approved joins. MySQL timestamp buckets require a reporting time zone available on that server.
          */
         put: operations["publishCuratedDataset"];
         post?: never;
@@ -163,6 +163,26 @@ export interface paths {
         get: operations["reviewJoinPaths"];
         /** Approve an explicitly reviewed join path */
         put: operations["approveJoinPath"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspaceId}/dataset-definitions/{sourceId}/join-paths/target": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                sourceId: components["parameters"]["DiscoveredSourceId"];
+            };
+            cookie?: never;
+        };
+        /** List the readable, supported fields of an approved PostgreSQL source */
+        get: operations["listPostgresJoinTargetFields"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -2295,6 +2315,49 @@ export interface operations {
             403: components["responses"]["DatasetPublicationDenied"];
             409: components["responses"]["Error"];
             422: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listPostgresJoinTargetFields: {
+        parameters: {
+            query: {
+                schema: components["schemas"]["PostgresIdentifier"];
+                source: components["schemas"]["PostgresIdentifier"];
+            };
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                sourceId: components["parameters"]["DiscoveredSourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Readable source columns supported for joined fields. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "columns": [
+                     *         {
+                     *           "name": "location_name",
+                     *           "dataType": "text",
+                     *           "nullable": false,
+                     *           "position": 3
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": {
+                        columns: components["schemas"]["DatasetSourceColumn"][];
+                    };
+                };
+            };
+            401: components["responses"]["AuthenticationRequired"];
+            403: components["responses"]["DatasetPublicationDenied"];
             default: components["responses"]["Error"];
         };
     };

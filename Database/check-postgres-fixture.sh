@@ -125,6 +125,8 @@ printf 'Base-table reads, view writes, object creation, and plaintext connection
 
 if [[ ${1:-} == --driver ]]; then
     "${admin[@]}" -d rowframe_fixture -f Database/postgres-catalog-fixture.sql
+    "${admin[@]}" -d rowframe_fixture -f Database/postgres-join-fixture.sql > "$work/join-fixture.log" 2>&1 ||
+        { cat "$work/join-fixture.log" >&2; exit 1; }
     # Compute the API expectations from the base table using the fixture administrator and independent predicates.
     "${admin[@]}" -At -d rowframe_fixture -c 'SELECT count(*),
         count(*) FILTER (WHERE customer_number IN (124, 141)),

@@ -241,7 +241,7 @@ paths:
     put:
       operationId: publishCuratedDataset
       summary: Publish a shared definition for an authorized source
-      description: A workspace administrator may publish one shared definition per configured source. PostgreSQL supports field labels, scalar and range inputs, row counts, and numeric sums for definition browsing. MySQL timestamp buckets require a reporting time zone available on that server.
+      description: A workspace administrator may publish one shared definition per configured source. PostgreSQL supports field labels, scalar and range inputs, row counts, numeric sums, and fields from approved joins. MySQL timestamp buckets require a reporting time zone available on that server.
       security: [{ SessionCookie: [] }]
       parameters:
         - { $ref: '#/components/parameters/CSRFHeader' }
@@ -346,6 +346,41 @@ paths:
         '403': { $ref: '#/components/responses/DatasetPublicationDenied' }
         '409': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /api/v1/workspaces/{workspaceId}/dataset-definitions/{sourceId}/join-paths/target:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspaceId' }
+      - { $ref: '#/components/parameters/DiscoveredSourceId' }
+    get:
+      operationId: listPostgresJoinTargetFields
+      summary: List the readable, supported fields of an approved PostgreSQL source
+      security: [{ SessionCookie: [] }]
+      parameters:
+        - name: schema
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/PostgresIdentifier' }
+        - name: source
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/PostgresIdentifier' }
+      responses:
+        '200':
+          description: Readable source columns supported for joined fields.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [columns]
+                properties:
+                  columns: { type: array, items: { $ref: '#/components/schemas/DatasetSourceColumn' } }
+              example:
+                columns:
+                  - { name: location_name, dataType: text, nullable: false, position: 3 }
+        '401': { $ref: '#/components/responses/AuthenticationRequired' }
+        '403': { $ref: '#/components/responses/DatasetPublicationDenied' }
         default: { $ref: '#/components/responses/Error' }
 
   /api/v1/workspaces/{workspaceId}/dataset-definitions/{sourceId}/join-paths/verify:

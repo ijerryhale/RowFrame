@@ -11,7 +11,7 @@
 //
 
 import { useEffect, useState } from "react";
-import type { CuratedJoin, JoinApproval, MySQLCatalogColumn, WorkspaceApi } from "./api/client";
+import type { ConnectionProfile, CuratedJoin, JoinApproval, MySQLCatalogColumn, WorkspaceApi } from "./api/client";
 
 type ConnectionApi = ReturnType<WorkspaceApi["connectionSetup"]>;
 
@@ -23,21 +23,25 @@ function usableColumn({ dataType, columnType }: MySQLCatalogColumn): boolean {
   return ["tinyint", "smallint", "mediumint", "int", "bigint", "decimal", "date"].includes(dataType);
 }
 
-function JoinedColumns({ approval, path, connection, onChange }: {
+function JoinedColumns({ approval, path, sourceId, engine, connection, onChange }: {
   approval: JoinApproval; path: CuratedJoin; connection: ConnectionApi; onChange: (path: CuratedJoin) => void;
+  sourceId: string; engine: ConnectionProfile["engine"];
 }) {
   const target = approval.candidate.path.target;
-  const [columns, setColumns] = useState<MySQLCatalogColumn[]>();
+  const [columns, setColumns] = useState<string[]>();
   const [error, setError] = useState("");
   useEffect(() => {
     const controller = new AbortController();
-    void connection.readJoinTarget(target, controller.signal).then(
-      (source) => { if (!controller.signal.aborted) setColumns(source.columns.filter(usableColumn)); },
+    const request = engine === "postgresql"
+      ? connection.readPostgresJoinTarget(sourceId, target, controller.signal).then((columns) => columns.map(({ name }) => name))
+      : connection.readJoinTarget(target, controller.signal).then((source) => source.columns.filter(usableColumn).map(({ name }) => name));
+    void request.then(
+      (columns) => { if (!controller.signal.aborted) setColumns(columns); },
       (failure: Error) => { if (!controller.signal.aborted) setError(failure.message); },
     );
     return () => controller.abort();
-  }, [connection, target]);
-  const available = columns?.filter(({ name }) => !path.fields.some(({ column }) => column === name)) ?? [];
+  }, [connection, engine, sourceId, target]);
+  const available = columns?.filter((name) => !path.fields.some(({ column }) => column === name)) ?? [];
   return <>
     {error && <p className="report-error" role="alert">{error}</p>}
     {!columns && !error && <p role="status">Loading target fields…</p>}
@@ -48,11 +52,11 @@ function JoinedColumns({ approval, path, connection, onChange }: {
       <select value="" disabled={available.length === 0 || path.fields.length >= 64} onChange={({ target }) =>
         onChange({ ...path, fields: [...path.fields, { column: target.value, label: target.value }] })}>
         <option value="">Choose a target field</option>
-        {available.map(({ name }) => <option value={name} key={name}>{name}</option>)}
+        {available.map((name) => <option value={name} key={name}>{name}</option>)}
       </select>
     </label>}
     {path.fields.map(({ column, label }) => <div key={column} className="connection-fields">
-      <label>{columns && !columns.some(({ name }) => name === column) ? `Unavailable ${column}` : `Label for ${column}`}
+      <label>{columns && !columns.includes(column) ? `Unavailable ${column}` : `Label for ${column}`}
         <input required maxLength={120} value={label} onChange={({ target }) => onChange({ ...path,
           fields: path.fields.map((field) => field.column === column ? { ...field, label: target.value } : field),
         })} />
@@ -64,8 +68,9 @@ function JoinedColumns({ approval, path, connection, onChange }: {
   </>;
 }
 
-export function JoinedFieldsSetup({ sourceId, grain, paths, connection, onChange }: {
-  sourceId: string; grain: string; paths: CuratedJoin[]; connection: ConnectionApi; onChange: (paths: CuratedJoin[]) => void;
+export function JoinedFieldsSetup({ sourceId, engine, grain, paths, connection, onChange }: {
+  sourceId: string; engine: ConnectionProfile["engine"]; grain: string; paths: CuratedJoin[];
+  connection: ConnectionApi; onChange: (paths: CuratedJoin[]) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [version, setVersion] = useState(0);
@@ -106,7 +111,7 @@ export function JoinedFieldsSetup({ sourceId, grain, paths, connection, onChange
           Attach {label} ({approval.joinType} join)
         </label>
         {approval.baseGrain !== grain && <p>Approved for base grain “{approval.baseGrain}”.</p>}
-        {attached && <JoinedColumns approval={approval} path={attached} connection={connection}
+        {attached && <JoinedColumns approval={approval} path={attached} sourceId={sourceId} engine={engine} connection={connection}
           onChange={(next) => onChange(paths.map((path) => path.pathId === id ? next : path))} />}
       </div>;
     })}
