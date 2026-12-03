@@ -139,6 +139,23 @@ The gate uses the synthetic rehearsal data. Hosted staging and browser
 qualification use their own acceptance checks.
 [Staging rehearsal and deployment instructions](staging-deployment.md)
 
+## Run the PostgreSQL fixture check
+
+Use PostgreSQL 19 and OpenSSL. From the repository root, point the check at
+one PostgreSQL installation's binary directory. For Postgres.app on macOS:
+
+```sh
+POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
+  bash Database/check-postgres-fixture.sh
+```
+
+If PostgreSQL 19 is already on `PATH`, run the script directly. It starts a
+temporary server on `127.0.0.1:35432` with TLS and a read-only reporting role,
+checks the approved view, then stops the server and removes the temporary
+cluster. Set `ROWFRAME_TEST_POSTGRES_PORT` to an unused port if needed. The
+check uses `psql` and leaves the app's existing server and data directory
+alone. [RF55 targets and baseline](rf55-postgres-targets.md)
+
 ## Configured OIDC rehearsal
 
 Set `ROWFRAME_OIDC_CONFIG_FILE` to an operator-controlled JSON file to enable

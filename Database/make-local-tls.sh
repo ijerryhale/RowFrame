@@ -12,13 +12,14 @@
 #  SPDX-License-Identifier: AGPL-3.0-only
 #
 
-# Generate the CA certificate, server certificate, and private key for local MySQL TLS.
-# The output directory is supplied by the caller. MySQL must be configured to use the files.
+# Generate the CA certificate, server certificate, and private key for local TLS.
+# By default, use the established MySQL development CA name.
 
 set -euo pipefail
 umask 077
 
-out=${1:?Usage: bash Database/make-local-tls.sh OUTPUT_DIRECTORY}
+out=${1:?Usage: bash Database/make-local-tls.sh OUTPUT_DIRECTORY [CA_NAME]}
+ca_name=${2:-RowFrame MySQL Development CA}
 mkdir -p "$out"
 for file in ca.pem server-cert.pem server-key.pem; do
     if [[ -e "$out/$file" ]]; then
@@ -30,7 +31,7 @@ done
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 365 \
-    -subj '/CN=RowFrame MySQL Development CA' \
+    -subj "/CN=$ca_name" \
     -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
     -addext 'keyUsage=critical,keyCertSign,cRLSign' \
     -out "$work/ca.pem" -keyout "$work/ca-key.pem"

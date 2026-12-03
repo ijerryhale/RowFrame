@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+
+#
+#  check-postgres-fixture.sh
+#  RowFrame
+#
+#  Copyright (c) 2026 Jerry Hale.
+#
+#  This file is part of RowFrame and is licensed under the GNU Affero
+#  General Public License, version 3 only. See LICENSE for the full text.
+#
+#  SPDX-License-Identifier: AGPL-3.0-only
+#
+
+set -euo pipefail
+umask 077
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+bin=${POSTGRES_BIN_DIR:-}
+if [[ -z "$bin" ]]; then
+    if ! initdb=$(command -v initdb); then
+        printf 'Set POSTGRES_BIN_DIR or put PostgreSQL 19 tools on PATH.\n' >&2
+        exit 1
+    fi
+    bin=$(dirname "$initdb")
+fi
+for tool in postgres initdb pg_ctl psql; do
+    if [[ ! -x "$bin/$tool" ]]; then
+        printf 'Missing PostgreSQL tool: %s/%s\n' "$bin" "$tool" >&2
+        exit 1
+    fi
+done
+server_version=$("$bin/postgres" --version)
+case "$server_version" in
+    'postgres (PostgreSQL) 19.'*) ;;
+    *) printf 'Expected PostgreSQL 19, found %s.\n' "$server_version" >&2; exit 1 ;;
+esac
+
+port=${ROWFRAME_TEST_POSTGRES_PORT:-35432}
+if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then
+    printf 'ROWFRAME_TEST_POSTGRES_PORT must be a TCP port from 1 to 65535.\n' >&2
+    exit 1
+fi
+
+# A short private path also keeps the Unix socket within macOS's path limit.
+work=$(mktemp -d /tmp/rowframe-postgres.XXXXXX)
+data="$work/data"
+cleanup() {
+    if "$bin/pg_ctl" -D "$data" status >/dev/null 2>&1; then
+        if ! "$bin/pg_ctl" -D "$data" -s -w -t 15 -m fast stop; then
+            printf 'Could not stop the fixture. Its files are in %s.\n' "$work" >&2
+            exit 1
+        fi
+    fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+unset PGHOSTADDR PGSERVICE PGOPTIONS PGPASSWORD
+"$bin/initdb" -D "$data" --username=rowframe_fixture_admin --no-locale --encoding=UTF8 \
+    --auth-local=trust --auth-host=scram-sha-256 > "$work/initdb.log" 2>&1 ||
+    { cat "$work/initdb.log" >&2; exit 1; }
+bash Database/make-local-tls.sh "$work/tls" 'RowFrame PostgreSQL Fixture CA' > "$work/tls.log" 2>&1 ||
+    { cat "$work/tls.log" >&2; exit 1; }
+cp "$work/tls/server-cert.pem" "$data/server.crt"
+cp "$work/tls/server-key.pem" "$data/server.key"
+
+cat >> "$data/postgresql.conf" <<CONFIG
+listen_addresses = '127.0.0.1'
+port = $port
+unix_socket_directories = '$work'
+ssl = on
+CONFIG
+cat > "$data/pg_hba.conf" <<'CONFIG'
+# The administrator uses the Unix socket in the private fixture directory.
+local   all               rowframe_fixture_admin                         trust
+hostssl rowframe_fixture  rowframe_query          127.0.0.1/32           scram-sha-256
+CONFIG
+
+"$bin/pg_ctl" -D "$data" -s -w -t 15 -l "$work/postgresql.log" start ||
+    { cat "$work/postgresql.log" >&2; exit 1; }
+
+psql=("$bin/psql" -X -w -q -v ON_ERROR_STOP=1)
+admin=("${psql[@]}" -h "$work" -p "$port" -U rowframe_fixture_admin)
+"${admin[@]}" -d postgres -c 'CREATE DATABASE rowframe_fixture;'
+"${admin[@]}" -d rowframe_fixture -f Database/postgres-fixture.sql
+password=$(openssl rand -hex 32)
+printf "ALTER ROLE rowframe_query PASSWORD '%s';\n" "$password" | "${admin[@]}" -d rowframe_fixture
+printf 'localhost:%s:rowframe_fixture:rowframe_query:%s\n' "$port" "$password" > "$work/pgpass"
+unset password
+
+connection="host=localhost hostaddr=127.0.0.1 port=$port dbname=rowframe_fixture user=rowframe_query"
+connection+=" passfile=$work/pgpass connect_timeout=5"
+reporting=("${psql[@]}" -At -d "$connection sslmode=verify-full sslrootcert=$work/tls/ca.pem")
+
+tls=$("${reporting[@]}" -c 'SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid();')
+totals=$("${reporting[@]}" -c 'SELECT count(*), sum(line_amount),
+    count(*) FILTER (WHERE customer_number IN (124, 141)),
+    sum(line_amount) FILTER (WHERE customer_number IN (124, 141))
+    FROM rowframe_fixture.approved_order_details;')
+privileges=$("${reporting[@]}" -c "SELECT has_table_privilege('rowframe_fixture.sales_order_items', 'SELECT'),
+    has_table_privilege('rowframe_fixture.approved_order_details', 'INSERT');")
+if [[ "$tls" != t || "$totals" != '5|734.35|4|675.35' || "$privileges" != 'f|f' ]]; then
+    printf 'Unexpected fixture result: TLS=%s totals=%s base-read/view-write=%s\n' "$tls" "$totals" "$privileges" >&2
+    exit 1
+fi
+if "${psql[@]}" -d "$connection sslmode=disable" -c 'SELECT 1;' > "$work/plaintext.log" 2>&1; then
+    printf 'The reporting account accepted a connection without TLS.\n' >&2
+    exit 1
+fi
+
+printf 'Verified %s on loopback port %s.\n' "$server_version" "$port"
+printf 'Approved view over verified TLS: 5 rows totaling 734.35. Restricted SQL reference: 4 rows totaling 675.35.\n'
+printf 'Base-table reads, view writes, and plaintext connections denied.\n'
