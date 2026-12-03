@@ -310,7 +310,7 @@ struct WorkspaceDatasets: Sendable {
             return PostgresWorkspaceDatasets(rowPolicy: mysql.rowPolicy,
                 allowsFixture: workspace.fixture != nil && profile.database == "rowframe_fixture"
                     && profile.allows(PostgresWorkspaceDatasets.fixtureView),
-                discovery: .init(active: active, profiles: mysql.profiles, workspace: workspace))
+                discovery: .init(active: active, profiles: mysql.profiles, workspace: workspace), curated: mysql.curated)
         } catch {
             throw APIProblem(.serviceUnavailable, code: "database_unavailable", message: "The workspace PostgreSQL connection is unavailable.")
         }
@@ -319,6 +319,11 @@ struct WorkspaceDatasets: Sendable {
     func mysqlCuration(for workspace: WorkspaceID) throws -> MySQLWorkspaceDatasets {
         if case .postgresql = try? mysql.profiles.activeConnectionProfile(for: workspace) { throw Self.sourceUnavailable }
         return mysql
+    }
+
+    func postgresCuration(for workspace: WorkspaceID) throws -> PostgresWorkspaceDatasets {
+        guard let postgres = try backend(for: workspace) as? PostgresWorkspaceDatasets else { throw Self.inactiveSource }
+        return postgres
     }
 
     func hasDatasetGrant(_ access: WorkspaceAccess) -> Bool { access.role != .viewer }
@@ -412,7 +417,7 @@ struct MySQLWorkspaceDatasets: WorkspaceDatasetBackend {
             let curatedID = DiscoveredDatasetID(kind: .curated, name: candidate.name)
             summaries.append(DatasetSummary(id: id, label: "\(id.name.schema).\(id.name.name)",
                                             grain: DiscoveredDatasetFactory.grain, candidate: candidate))
-            if let saved = try await curated.read(for: access.workspace, id: curatedID) {
+            if let saved = try await curated.read(for: access.workspace, id: curatedID.value) {
                 summaries.append(DatasetSummary(id: curatedID, label: saved.definition.label,
                                                 grain: saved.definition.grain, candidate: candidate))
             }
@@ -431,7 +436,7 @@ struct MySQLWorkspaceDatasets: WorkspaceDatasetBackend {
             let scoped = access.role == .restrictedAnalyst
                 ? restrictedSources(for: access).first { $0.source == dynamic.name } : nil
             if dynamic.kind == .curated {
-                guard let record = try await curated.read(for: access.workspace, id: dynamic) else { throw Self.sourceUnavailable }
+                guard let record = try await curated.read(for: access.workspace, id: dynamic.value) else { throw Self.sourceUnavailable }
                 let (metadata, active) = try await discoveredSource(dynamic, for: access,
                     includeKeys: record.definition.joinPaths?.isEmpty == false, on: loop)
                 connection = active

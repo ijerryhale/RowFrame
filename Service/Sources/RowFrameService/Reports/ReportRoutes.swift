@@ -168,7 +168,8 @@ struct ReportRoutes: Sendable {
         }
         try session.requireActive()
         let pivot = report.definition.pivot
-        let dynamic = DiscoveredDatasetID(pivot.datasetId) != nil || PostgresDatasetID(pivot.datasetId)?.kind == .discovered
+        let postgresKind = PostgresDatasetID(pivot.datasetId)?.kind
+        let dynamic = DiscoveredDatasetID(pivot.datasetId) != nil || postgresKind == .discovered || postgresKind == .curated
         let dataset: AuthorizedDataset
         do {
             dataset = try await pivots.datasets.resolve(pivot.datasetId, for: access, on: request.eventLoop)

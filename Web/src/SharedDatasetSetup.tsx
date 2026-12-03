@@ -11,7 +11,7 @@
 //
 
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import type { CuratedDatasetDraft, CuratedDatasetRecord, Dataset, DatasetSummary, WorkspaceApi } from "./api/client";
+import type { ConnectionProfile, CuratedDatasetDraft, CuratedDatasetRecord, Dataset, DatasetSummary, WorkspaceApi } from "./api/client";
 import { JoinPathReview } from "./JoinPathReview";
 import { JoinedFieldsSetup } from "./JoinedFieldsSetup";
 import { measureLabel } from "./reports/measureDisplay";
@@ -126,16 +126,18 @@ function PercentEditor({ measure, bases, onChange, onRemove }: {
   </div>;
 }
 
-function SharedDefinitionForm({ dataset, initial, connection, onPublished }: {
+function SharedDefinitionForm({ dataset, initial, connection, engine, onPublished }: {
   dataset: Dataset;
   initial?: CuratedDatasetRecord;
   connection: ConnectionApi;
+  engine: ConnectionProfile["engine"];
   onPublished: () => void;
 }) {
   const [record, setRecord] = useState(initial);
   const [draft, setDraft] = useState(() => initial?.definition ?? initialDefinition(dataset));
   const [publishing, setPublishing] = useState(false);
   const [feedback, setFeedback] = useState<{ message: string; error?: boolean }>();
+  const mysql = engine === "mysql";
   const sourceFields = dataset.fields.filter(({ dateBucket }) => !dateBucket);
   const fields = new Map(sourceFields.map((field) => [field.id, field]));
   const availableMeasures = new Map(dataset.measures.map((measure) => [measure.id, measure]));
@@ -191,8 +193,8 @@ function SharedDefinitionForm({ dataset, initial, connection, onPublished }: {
             <input required maxLength={240} value={draft.grain} onChange={({ target }) => update({ grain: target.value })} />
           </label>
         </div>
-        <JoinedFieldsSetup sourceId={dataset.id} grain={draft.grain} paths={draft.joinPaths ?? []} connection={connection}
-          onChange={(joinPaths) => update({ joinPaths })} />
+        {mysql && <JoinedFieldsSetup sourceId={dataset.id} grain={draft.grain} paths={draft.joinPaths ?? []} connection={connection}
+          onChange={(joinPaths) => update({ joinPaths })} />}
         {hasDateBuckets && <details>
           <summary>Date buckets</summary>
           <div className="connection-fields">
@@ -294,14 +296,14 @@ function SharedDefinitionForm({ dataset, initial, connection, onPublished }: {
             return availableMeasures.has(id) ? null :
               <button key={id} type="button" onClick={() => removeMeasure(id)}>Remove unavailable measure {measure.label}</button>;
           })}
-          {numericFields.length > 0 && <button type="button" onClick={() => update({ measures: [...draft.measures, {
+          {mysql && numericFields.length > 0 && <button type="button" onClick={() => update({ measures: [...draft.measures, {
             measureId: `ratio.${crypto.randomUUID()}`, label: "", unit: "%", format: "percentage", decimalScale: 4,
             weightedRatio: {
               numeratorFieldId: "", denominatorFieldId: "", eligibleRows: "pairedNonNull",
               rounding: "halfAwayFromZero", zeroDenominator: "null",
             },
           }] })}>Add weighted ratio</button>}
-          {additiveMeasures.length > 0 && <button type="button" onClick={() => update({ measures: [...draft.measures, {
+          {mysql && additiveMeasures.length > 0 && <button type="button" onClick={() => update({ measures: [...draft.measures, {
             measureId: `percent.${crypto.randomUUID()}`, label: "", unit: "%", format: "percentage", decimalScale: 4,
             percentOfTotal: { baseMeasureId: additiveMeasures[0].measureId, denominator: "grandTotal" },
           }] })}>Add percent of total</button>}
@@ -361,10 +363,11 @@ function SharedDefinitionForm({ dataset, initial, connection, onPublished }: {
   );
 }
 
-function SelectedSource({ id, api, connection, onPublished }: {
+function SelectedSource({ id, api, connection, engine, onPublished }: {
   id: string;
   api: WorkspaceApi;
   connection: ConnectionApi;
+  engine: ConnectionProfile["engine"];
   onPublished: () => void;
 }) {
   const [loaded, setLoaded] = useState<{ dataset: Dataset; record?: CuratedDatasetRecord }>();
@@ -380,14 +383,17 @@ function SelectedSource({ id, api, connection, onPublished }: {
   if (error) return <p className="report-error" role="alert">{error}</p>;
   if (!loaded) return <p role="status">Loading source fields…</p>;
   return <>
-    <SharedDefinitionForm dataset={loaded.dataset} initial={loaded.record} connection={connection} onPublished={onPublished} />
-    <JoinPathReview sourceId={id} grain={loaded.record?.definition.grain ?? loaded.dataset.grain} connection={connection} />
+    <SharedDefinitionForm dataset={loaded.dataset} initial={loaded.record} connection={connection} engine={engine}
+      onPublished={onPublished} />
+    {engine === "mysql" && <JoinPathReview sourceId={id} grain={loaded.record?.definition.grain ?? loaded.dataset.grain}
+      connection={connection} />}
   </>;
 }
 
-export function SharedDatasetSetup({ api, workspaceId, onPublished }: {
+export function SharedDatasetSetup({ api, workspaceId, engine, onPublished }: {
   api: WorkspaceApi;
   workspaceId: string;
+  engine: ConnectionProfile["engine"];
   onPublished: () => void;
 }) {
   const connection = useMemo(() => api.connectionSetup(workspaceId), [api, workspaceId]);
@@ -413,6 +419,6 @@ export function SharedDatasetSetup({ api, workspaceId, onPublished }: {
         {sources.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
       </select>
     </label>
-    {selected && <SelectedSource key={selected} id={selected} api={api} connection={connection} onPublished={onPublished} />}
+    {selected && <SelectedSource key={selected} id={selected} api={api} connection={connection} engine={engine} onPublished={onPublished} />}
   </>;
 }

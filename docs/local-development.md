@@ -165,9 +165,10 @@ and a PostgreSQL workspace through the same dataset and pivot routes. The
 PostgreSQL access check uses real fixture workspace memberships and compares
 broad, restricted, narrowed, and empty-scope row counts with independent SQL.
 It checks field metadata grants and verifies that a policy change invalidates
-an earlier result. The catalog check covers quoted names, column-level
-grants, unsupported types, and pagination. Run the separate MySQL release
-gate to verify MySQL queries and report migrations.
+an earlier result. The catalog and publication checks cover quoted names,
+column privileges, unsupported types, pagination, required inputs, the
+active source, and revalidation after a grant or column type changes.
+Run the separate MySQL release gate to verify MySQL queries and migrations.
 
 ```sh
 POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
@@ -746,6 +747,24 @@ row count. [PostgreSQL column catalog](https://www.postgresql.org/docs/19/catalo
 `nextCursor` to fetch the following page. A source with more than 256
 readable columns returns `catalog_too_large` when opened. Catalog SQL runs in
 read-only transactions with a two-second statement timeout.
+
+### Publish a shared PostgreSQL dataset
+
+In **Connection setup → Shared dataset definitions**, select a discovered
+PostgreSQL source. Enter a dataset label and row grain, add any field labels,
+and select the row counts and numeric sums to share. For monetary sums,
+select a readable currency field or specify an approved normalized currency.
+Add single-value or range inputs and mark the inputs that reports must supply.
+Select **Publish shared definition**. An analyst with unrestricted row
+access can open the shared entry in **Datasets** to review its fields,
+measures, and inputs. Query execution for newly discovered and shared
+PostgreSQL datasets is covered by RF65.
+
+The publication belongs to the configured source. When an analyst opens it,
+RowFrame checks the reporting login's current grants and the referenced
+columns. If a referenced column is missing, becomes unreadable, or changes
+type, update and republish the definition against the current source.
+[PostgreSQL column privileges](https://www.postgresql.org/docs/19/sql-revoke.html)
 
 ### Dataset identity when switching connections
 

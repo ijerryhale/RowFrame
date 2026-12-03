@@ -264,14 +264,14 @@ export function ConnectionSetup({ api, workspaceId, onSaved }: {
       </> : settings
         ? <ConnectionForm settings={settings} api={connection} onSaved={(active) => {
           setSettings(active);
-          if (active.profile.engine === "postgresql") setShowShared(false);
           setRevision((value) => value + 1);
           onSaved();
         }} />
         : <p className="status" role="status">Loading connection settings…</p>}
-      {settings?.profile.engine === "mysql" && <details className="shared-datasets" onToggle={({ currentTarget }) => setShowShared(currentTarget.open)}>
+      {settings && <details className="shared-datasets" onToggle={({ currentTarget }) => setShowShared(currentTarget.open)}>
         <summary>Shared dataset definitions</summary>
-        {showShared && <SharedDatasetSetup key={revision} api={api} workspaceId={workspaceId} onPublished={onSaved} />}
+        {showShared && <SharedDatasetSetup key={revision} api={api} workspaceId={workspaceId}
+          engine={settings.profile.engine} onPublished={onSaved} />}
       </details>}
     </section>
   );

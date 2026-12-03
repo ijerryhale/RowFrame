@@ -61,7 +61,9 @@ struct DiscoveredDatasetID: Sendable {
 }
 
 struct PostgresDatasetID: Sendable {
-    enum Kind: String, Sendable { case discovered = "postgres-source", published = "postgres-published" }
+    enum Kind: String, Sendable {
+        case discovered = "postgres-source", curated = "postgres-curated", published = "postgres-published"
+    }
 
     let kind: Kind
     let sourceID: String
@@ -175,15 +177,23 @@ struct CuratedDatasetRecord: Content {
 }
 
 actor CuratedDatasetStore {
+    struct Stored: Codable, Sendable {
+        let revision: String
+        let definition: CuratedDatasetDraft
+        let sourceBinding: String?
+
+        var record: CuratedDatasetRecord { .init(revision: revision, definition: definition) }
+    }
+
     private let directory: URL
 
     init(directory: URL) {
         self.directory = directory
     }
 
-    func read(for workspace: WorkspaceID, id: DiscoveredDatasetID) throws -> CuratedDatasetRecord? {
+    func read(for workspace: WorkspaceID, id: String) throws -> Stored? {
         do {
-            return try readMySQLSettings(CuratedDatasetRecord.self, from: file(for: workspace, id: id))
+            return try readMySQLSettings(Stored.self, from: file(for: workspace, id: id))
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             return nil
         } catch {
@@ -193,13 +203,13 @@ actor CuratedDatasetStore {
 
     func publish(
         _ definition: CuratedDatasetDraft, replacing revision: String?, for workspace: WorkspaceID,
-        id: DiscoveredDatasetID, authorize: @Sendable () throws -> Void
+        id: String, sourceBinding: String? = nil, authorize: @Sendable () throws -> Void
     ) throws -> CuratedDatasetRecord {
         try authorize()
         guard try read(for: workspace, id: id)?.revision == revision else {
             throw APIProblem(.conflict, code: "dataset_revision_changed", message: "The shared definition changed. Reopen it and try again.")
         }
-        let record = CuratedDatasetRecord(revision: UUID().uuidString.lowercased(), definition: definition)
+        let record = Stored(revision: UUID().uuidString.lowercased(), definition: definition, sourceBinding: sourceBinding)
         let data = try JSONEncoder().encode(record)
         guard data.count <= 16_384 else { throw DiscoveredDatasetFactory.invalidDefinition }
         let path = file(for: workspace, id: id)
@@ -210,11 +220,11 @@ actor CuratedDatasetStore {
         } catch {
             throw Self.unavailable
         }
-        return record
+        return record.record
     }
 
-    private func file(for workspace: WorkspaceID, id: DiscoveredDatasetID) -> URL {
-        let key = SHA256.hash(data: Data(id.value.utf8)).map { String(format: "%02x", Int($0)) }.joined()
+    private func file(for workspace: WorkspaceID, id: String) -> URL {
+        let key = SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", Int($0)) }.joined()
         return directory.appendingPathComponent(workspace.rawValue, isDirectory: true).appendingPathComponent(key + ".json")
     }
 
@@ -247,12 +257,13 @@ struct DiscoveredDatasetFactory {
                              message: "Choose a valid reporting time zone and a fiscal start month from 1 through 12.")
         }
         let currencyColumns = source.columns.map(\.name).filter(isCurrencyColumn)
+        let fieldTypes = fields.mapValues(\.valueType)
         let candidates = [DatasetBinding.rowCount] + supported.flatMap { id, binding in
             let column = binding.valueColumn
             let suffix = DiscoveredDatasetID.encode(column)
             let distinct = DatasetBinding.distinctMeasure("distinctCount." + suffix, field: id, label: column)
             guard let scale = binding.numericScale else { return [distinct] }
-            let currency = inferredCurrency(for: column, markers: currencyColumns, fields: fields)
+            let currency = inferredCurrency(for: column, markers: currencyColumns, fields: fieldTypes)
             return [.sum(id), .min(id), .max(id), .average(id)].map { (aggregation: MeasureAggregation) in
                 DatasetBinding.numericMeasure(aggregation.kind.rawValue + "." + suffix, label: column, aggregation: aggregation,
                                               operand: binding.valueType, scale: scale, currency: currency)
@@ -287,19 +298,7 @@ struct DiscoveredDatasetFactory {
                 if let settings = measure.weightedRatio {
                     return try weightedMeasure(measure, ratio: settings.ratio, fields: fields, currencyColumns: currencyColumns)
                 }
-                guard let available = byID[measure.measureId], measure.format == nil, measure.decimalScale == nil else {
-                    throw invalidDefinition
-                }
-                let currency = try publicationCurrency(measure, available: available, fields: fields)
-                let unit: String
-                switch currency {
-                case .fixed(let code): unit = code
-                case .scoped, .unresolved: unit = "currency"
-                case nil: unit = measure.unit
-                }
-                return MeasureDefinition(id: available.id, label: measure.label, aggregation: available.aggregation,
-                                         format: currency == nil ? available.format : .currency, unit: unit,
-                                         validRollups: available.validRollups, decimalScale: available.decimalScale, currency: currency)
+                return try curatedMeasure(measure, available: byID[measure.measureId], fields: fieldTypes)
             }
             let directByID = Dictionary(uniqueKeysWithValues: direct.map { ($0.id.rawValue, $0) })
             measures = try draft.measures.map { measure in
@@ -377,8 +376,9 @@ struct DiscoveredDatasetFactory {
               let format = measure.format.flatMap(DisplayFormat.init(rawValue:)), let scale = measure.decimalScale,
               measure.currencyFieldId == nil, measure.normalizedCurrency == nil else { throw invalidDefinition }
         // Both field IDs resolve against this single source binding and therefore share its row grain.
+        let fieldTypes = fields.mapValues(\.valueType)
         let currencies = [numerator, denominator].compactMap {
-            inferredCurrency(for: $0.valueColumn, markers: currencyColumns, fields: fields)
+            inferredCurrency(for: $0.valueColumn, markers: currencyColumns, fields: fieldTypes)
         }
         let currency = currencies.first
         guard currency != .unresolved, currencies.allSatisfy({ $0 == currency }) else {
@@ -402,8 +402,25 @@ struct DiscoveredDatasetFactory {
         }
     }
 
+    static func curatedMeasure(
+        _ measure: CuratedDatasetDraft.Measure, available: MeasureDefinition?, fields: [FieldID: ValueType]
+    ) throws -> MeasureDefinition {
+        guard let available, label(measure.label), label(measure.unit), measure.format == nil, measure.decimalScale == nil,
+              measure.weightedRatio == nil, measure.percentOfTotal == nil else { throw invalidDefinition }
+        let currency = try publicationCurrency(measure, available: available, fields: fields)
+        let unit: String
+        switch currency {
+        case .fixed(let code): unit = code
+        case .scoped, .unresolved: unit = "currency"
+        case nil: unit = measure.unit
+        }
+        return .init(id: available.id, label: measure.label, aggregation: available.aggregation,
+                     format: currency == nil ? available.format : .currency, unit: unit,
+                     validRollups: available.validRollups, decimalScale: available.decimalScale, currency: currency)
+    }
+
     private static func publicationCurrency(
-        _ measure: CuratedDatasetDraft.Measure, available: MeasureDefinition, fields: [FieldID: MySQLFieldBinding]
+        _ measure: CuratedDatasetDraft.Measure, available: MeasureDefinition, fields: [FieldID: ValueType]
     ) throws -> MeasureCurrency? {
         if let code = measure.normalizedCurrency {
             guard available.aggregation.kind.isNumericAggregate, measure.currencyFieldId == nil, MeasureCurrency.isCode(code) else {
@@ -412,7 +429,7 @@ struct DiscoveredDatasetFactory {
             return .fixed(code)
         }
         if let field = measure.currencyFieldId.map(FieldID.init) {
-            guard available.aggregation.kind.isNumericAggregate, fields[field]?.valueType == .text else { throw invalidDefinition }
+            guard available.aggregation.kind.isNumericAggregate, fields[field] == .text else { throw invalidDefinition }
             return .scoped(field)
         }
         let unit = measure.unit.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -425,13 +442,13 @@ struct DiscoveredDatasetFactory {
         return available.currency
     }
 
-    private static func isCurrencyColumn(_ column: String) -> Bool {
+    static func isCurrencyColumn(_ column: String) -> Bool {
         let name = column.lowercased()
         return name == "currency" || name == "currency_code" || name.hasSuffix("_currency") || name.hasSuffix("_currency_code")
     }
 
-    private static func inferredCurrency(
-        for column: String, markers: [String], fields: [FieldID: MySQLFieldBinding]
+    static func inferredCurrency(
+        for column: String, markers: [String], fields: [FieldID: ValueType]
     ) -> MeasureCurrency? {
         let name = column.lowercased()
         let related = markers.filter { marker in
@@ -447,12 +464,12 @@ struct DiscoveredDatasetFactory {
         let applicable = related.isEmpty ? global : related
         if applicable.count == 1, let marker = applicable.first {
             let field = FieldID("field." + DiscoveredDatasetID.encode(marker))
-            return fields[field]?.valueType == .text ? .scoped(field) : .unresolved
+            return fields[field] == .text ? .scoped(field) : .unresolved
         }
         return .unresolved
     }
 
-    private static func label(_ value: String, limit: Int = 120) -> Bool {
+    static func label(_ value: String, limit: Int = 120) -> Bool {
         (1...limit).contains(value.unicodeScalars.count) && !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 

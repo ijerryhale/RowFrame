@@ -10,7 +10,6 @@
 //  SPDX-License-Identifier: AGPL-3.0-only
 //
 
-import Crypto
 import NIOCore
 import PostgresNIO
 import RowFrameCore
@@ -42,6 +41,7 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
     let rowPolicy: WorkspaceRowPolicy
     let allowsFixture: Bool
     let discovery: PostgresCatalogDiscovery
+    let curated: CuratedDatasetStore
 
     private var sourceID: String { discovery.active.sourceID }
     private var sourceRevision: String { discovery.active.workRevision }
@@ -61,11 +61,17 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
         }
         let page = try await discovery.list(cursor: cursor, excluding: reservedSource, on: loop)
         guard try rowPolicy.scope(for: access, postgresSourceID: sourceID).rows == .all else { throw WorkspaceDatasets.sourceUnavailable }
-        datasets += page.candidates.map { candidate in
-            DatasetSummary(id: PostgresDatasetID(kind: .discovered, sourceID: sourceID, name: candidate.name).value,
-                           label: Self.label(candidate.name),
-                           grain: DiscoveredDatasetFactory.grain, kind: "discovered", candidate: candidate, metadataOnly: true)
+        for candidate in page.candidates {
+            let discoveredID = PostgresDatasetID(kind: .discovered, sourceID: sourceID, name: candidate.name)
+            let curatedID = PostgresDatasetID(kind: .curated, sourceID: sourceID, name: candidate.name)
+            datasets.append(.init(id: discoveredID.value, label: "\(candidate.name.schema).\(candidate.name.name)",
+                                  grain: DiscoveredDatasetFactory.grain, kind: "discovered", candidate: candidate, metadataOnly: true))
+            if let record = try await curated.read(for: access.workspace, id: curatedID.value) {
+                datasets.append(.init(id: curatedID.value, label: record.definition.label, grain: record.definition.grain,
+                                      kind: "curated", candidate: candidate, metadataOnly: true))
+            }
         }
+        try requireCurrent(for: access)
         return DatasetList(datasets: datasets, nextCursor: page.nextCursor)
     }
 
@@ -80,41 +86,55 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
         guard let binding = PostgresDatasetID(id) else { throw WorkspaceDatasets.notFound }
         guard binding.sourceID == sourceID else { throw WorkspaceDatasets.inactiveSource }
         if allowsFixture, id == fixtureID { return try fixture(for: access) }
-        guard binding.kind == .discovered, try rowPolicy.scope(for: access, postgresSourceID: sourceID).rows == .all else {
+        let source = try await visibleSource(binding, for: access, on: loop)
+        if binding.kind == .discovered {
+            return try authorize(PostgresDatasetDefinition(source, id: binding), for: access)
+        }
+        guard let record = try await curated.read(for: access.workspace, id: id) else {
             throw WorkspaceDatasets.sourceUnavailable
         }
-        let source = try await discovery.read(binding.name, excluding: reservedSource, on: loop)
-        return try discovered(source, id: id, access: access)
+        let definition: PostgresDatasetDefinition
+        do {
+            definition = try PostgresDatasetDefinition(source, id: binding, draft: record.definition)
+        } catch let problem as APIProblem where problem.status == .unprocessableEntity {
+            throw DiscoveredDatasetFactory.changed
+        }
+        guard definition.sourceBinding == record.sourceBinding else { throw DiscoveredDatasetFactory.changed }
+        try requireCurrent(for: access)
+        return try authorize(definition, for: access, revision: record.revision)
     }
 
-    private static func label(_ source: DatasetSourceName) -> String { "\(source.schema).\(source.name)" }
-
-    private func discovered(_ source: PostgresCatalogDiscovery.Source, id: String, access: WorkspaceAccess) throws -> AuthorizedDataset {
-        var fields: [FieldDefinition] = []
-        var metadata: [FieldID: DatasetSourceColumn] = [:]
-        var unsupported: [DatasetSourceColumn] = []
-        for column in source.columns {
-            guard let type = column.valueType else {
-                unsupported.append(column.metadata)
-                continue
-            }
-            let id = FieldID("field." + DiscoveredDatasetID.encode(column.metadata.name))
-            fields.append(.init(id: id, label: column.metadata.name, valueType: type, allowedPlacements: []))
-            metadata[id] = column.metadata
+    func visibleSource(_ id: PostgresDatasetID, for access: WorkspaceAccess, on loop: any EventLoop) async throws
+        -> PostgresCatalogDiscovery.Source {
+        guard id.sourceID == sourceID else { throw WorkspaceDatasets.inactiveSource }
+        guard id.kind != .published, access.role != .viewer,
+              try rowPolicy.scope(for: access, postgresSourceID: sourceID).rows == .all else {
+            throw WorkspaceDatasets.sourceUnavailable
         }
-        let name = source.candidate.name
-        let catalog = DatasetDefinition(id: DatasetID(id), label: Self.label(name), grain: DiscoveredDatasetFactory.grain,
-                                        fields: fields, measures: [])
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        let fingerprint = SHA256.hash(data: try encoder.encode(source.columns.map(\.metadata)))
-        let binding = DatasetBinding(definition: catalog, revision: Data(fingerprint).base64EncodedString(),
-                                     viewName: name.name, fields: [:], inputs: [:], rowPolicy: .unrestricted,
-                                     fieldGrants: [access.role: Set(metadata.keys)], schema: name.schema)
+        let source = try await discovery.read(id.name, excluding: reservedSource, on: loop)
+        guard try rowPolicy.scope(for: access, postgresSourceID: sourceID).rows == .all else {
+            throw WorkspaceDatasets.sourceUnavailable
+        }
+        return source
+    }
+
+    func requireCurrent(for access: WorkspaceAccess) throws {
+        guard try rowPolicy.scope(for: access, postgresSourceID: sourceID).rows == .all else {
+            throw WorkspaceDatasets.sourceUnavailable
+        }
+        try discovery.requireCurrent()
+    }
+
+    private func authorize(_ definition: PostgresDatasetDefinition, for access: WorkspaceAccess,
+                           revision: String? = nil) throws -> AuthorizedDataset {
+        let name = definition.metadata.candidate.name
+        let binding = DatasetBinding(definition: definition.catalog, revision: "\(revision ?? "source").\(definition.catalogRevision)",
+                                     viewName: name.name, fields: [:], inputs: definition.inputBindings, rowPolicy: .unrestricted,
+                                     fieldGrants: [access.role: Set(definition.metadata.fields.keys)], schema: name.schema,
+                                     suggestedMeasures: definition.suggestedMeasures)
         let permissions = try rowPolicy.permissions(for: access, dataset: binding, sourceRevision: sourceRevision, postgresSourceID: sourceID)
-        let datasetSource = DatasetSource(name: name, queries: PostgresCatalogQueries(),
-            metadata: .init(candidate: source.candidate, fields: metadata, unsupportedColumns: unsupported))
-        return AuthorizedDataset(catalog: catalog, published: binding, source: datasetSource, permissions: permissions)
+        let datasetSource = DatasetSource(name: name, queries: PostgresCatalogQueries(), metadata: definition.metadata)
+        return AuthorizedDataset(catalog: definition.catalog, published: binding, source: datasetSource, permissions: permissions)
     }
 
     private func fixture(for access: WorkspaceAccess) throws -> AuthorizedDataset {
@@ -131,7 +151,8 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
 private struct PostgresCatalogQueries: WorkspaceQueries {
     func pivot(_ definition: PivotDefinition, dataset: AuthorizedDataset) throws -> WorkspacePivotPlan {
         try definition.validate(against: dataset.catalog)
-        throw DatasetReadFailure.invalidPlan
+        throw APIProblem(.unprocessableEntity, code: "dataset_query_unavailable",
+                         message: "This PostgreSQL dataset is available for browsing its definition.")
     }
 
     func search(field: FieldID, query: String, cursor: String?, limit: Int, owner: String, dataset: AuthorizedDataset,

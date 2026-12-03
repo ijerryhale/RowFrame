@@ -140,7 +140,7 @@ if [[ ${1:-} == --driver ]]; then
         mysql_port=$ROWFRAME_MYSQL_PORT
     fi
     printf '[{"host":"127.0.0.1","port":%s,"address":"127.0.0.1"}]\n' "$mysql_port" > "$work/mysql-network.json"
-    ROWFRAME_TEST_POSTGRES_FIXTURE="$work" ROWFRAME_TEST_POSTGRES_PORT="$port" \
+    ROWFRAME_TEST_POSTGRES_FIXTURE="$work" ROWFRAME_TEST_POSTGRES_PORT="$port" ROWFRAME_TEST_POSTGRES_PSQL="$bin/psql" \
         ROWFRAME_MYSQL_HOST=127.0.0.1 ROWFRAME_MYSQL_PORT="$mysql_port" \
         ROWFRAME_MYSQL_PROFILE_DIR="$work/mysql-profiles" ROWFRAME_MYSQL_NETWORK_POLICY_FILE="$work/mysql-network.json" \
         swift test --package-path Service --force-resolved-versions --filter PostgresNIOIntegrationTests

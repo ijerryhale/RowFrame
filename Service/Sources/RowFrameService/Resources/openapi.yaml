@@ -241,7 +241,7 @@ paths:
     put:
       operationId: publishCuratedDataset
       summary: Publish a shared definition for an authorized source
-      description: A workspace administrator may publish one shared definition per source. Analysts can also use the discovered source directly. A named reporting time zone for timestamp buckets must be available in MySQL.
+      description: A workspace administrator may publish one shared definition per configured source. PostgreSQL supports field labels, scalar and range inputs, row counts, and numeric sums for definition browsing. MySQL timestamp buckets require a reporting time zone available on that server.
       security: [{ SessionCookie: [] }]
       parameters:
         - { $ref: '#/components/parameters/CSRFHeader' }
@@ -252,6 +252,19 @@ paths:
             schema: { $ref: '#/components/schemas/CuratedDatasetPublication' }
             examples:
               proposal: { $ref: '#/components/examples/CuratedProposal' }
+              postgres:
+                summary: Publish a PostgreSQL definition with a required date range and a sum
+                value:
+                  definition:
+                    label: Shared orders
+                    grain: One row per order
+                    fields:
+                      - { fieldId: field.c2hpcF9kYXRl, label: Ship date }
+                    measures:
+                      - { measureId: row-count, label: Orders, unit: orders }
+                      - { measureId: sum.cXVhbnRpdHk, label: Units shipped, unit: units }
+                    inputs:
+                      - { fieldId: field.c2hpcF9kYXRl, label: Ship period, required: true, kind: range }
       responses:
         '200':
           description: The saved definition and its revision.
@@ -1772,7 +1785,7 @@ components:
           description: Source table or view comment when available.
         metadataOnly:
           type: boolean
-          description: The source can be browsed for field metadata.
+          description: The dataset is available for catalog and definition browsing.
     DatasetList:
       type: object
       additionalProperties: false
@@ -1891,7 +1904,7 @@ components:
         description: { type: string, description: Source table or view comment when available. }
         metadataOnly:
           type: boolean
-          description: The source can be browsed for field metadata.
+          description: The dataset is available for catalog and definition browsing.
         unsupportedColumns:
           type: array
           description: Readable columns whose database types have no RowFrame field mapping.

@@ -364,8 +364,8 @@ function ReportBuilder({ dataset, api, editor, grid, disabled, saveDetails, onEd
 
 function CatalogFields({ dataset }: { dataset: Dataset }) {
   const columns = [
-    ...dataset.fields.flatMap(({ sourceColumn }) => sourceColumn ? [{ ...sourceColumn, supported: true }] : []),
-    ...(dataset.unsupportedColumns ?? []).map((column) => ({ ...column, supported: false })),
+    ...dataset.fields.flatMap(({ label, sourceColumn }) => sourceColumn ? [{ ...sourceColumn, label, supported: true }] : []),
+    ...(dataset.unsupportedColumns ?? []).map((column) => ({ ...column, label: column.name, supported: false })),
   ].sort((left, right) => left.position - right.position);
   return (
     <section aria-labelledby="catalog-fields-heading">
@@ -378,7 +378,7 @@ function CatalogFields({ dataset }: { dataset: Dataset }) {
           </thead>
           <tbody>
             {columns.map((column) => <tr key={column.position}>
-              <th scope="row">{column.name}</th>
+              <th scope="row">{column.label}{column.label !== column.name && <small>{column.name}</small>}</th>
               <td>{column.dataType}{!column.supported && <small>Unsupported field type</small>}</td>
               <td>{column.nullable ? "Yes" : "No"}</td>
               <td>{column.description}</td>
@@ -386,6 +386,19 @@ function CatalogFields({ dataset }: { dataset: Dataset }) {
           </tbody>
         </table>
       </div>
+      {dataset.kind === "curated" && <>
+        {dataset.measures.length > 0 && <>
+          <h4>Shared measures</h4>
+          <ul>{dataset.measures.map((measure) => <li key={measure.id}>
+            {measureLabel(measure, true)} ({measure.unit})
+          </li>)}</ul>
+        </>}
+        {dataset.inputs.length > 0 && <>
+          <h4>Report inputs</h4>
+          <ul>{dataset.inputs.map((input) => <li key={input.id}>{input.label} ({input.valueType}
+            {input.kind === "range" ? " range" : ""}{input.required ? ", required" : ""})</li>)}</ul>
+        </>}
+      </>}
     </section>
   );
 }

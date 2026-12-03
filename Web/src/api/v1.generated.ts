@@ -139,7 +139,7 @@ export interface paths {
         get: operations["readCuratedDataset"];
         /**
          * Publish a shared definition for an authorized source
-         * @description A workspace administrator may publish one shared definition per source. Analysts can also use the discovered source directly. A named reporting time zone for timestamp buckets must be available in MySQL.
+         * @description A workspace administrator may publish one shared definition per configured source. PostgreSQL supports field labels, scalar and range inputs, row counts, and numeric sums for definition browsing. MySQL timestamp buckets require a reporting time zone available on that server.
          */
         put: operations["publishCuratedDataset"];
         post?: never;
@@ -701,7 +701,7 @@ export interface components {
             sourceType: "table" | "view";
             /** @description Source table or view comment when available. */
             description?: string;
-            /** @description The source can be browsed for field metadata. */
+            /** @description The dataset is available for catalog and definition browsing. */
             metadataOnly?: boolean;
         };
         DatasetList: {
@@ -784,7 +784,7 @@ export interface components {
             sourceType?: "table" | "view";
             /** @description Source table or view comment when available. */
             description?: string;
-            /** @description The source can be browsed for field metadata. */
+            /** @description The dataset is available for catalog and definition browsing. */
             metadataOnly?: boolean;
             /** @description Readable columns whose database types have no RowFrame field mapping. */
             unsupportedColumns?: components["schemas"]["DatasetSourceColumn"][];

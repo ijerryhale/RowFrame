@@ -68,4 +68,21 @@ BEGIN
 END $$;
 GRANT SELECT ON "Catalog Sales".too_wide TO rowframe_query;
 
+CREATE SCHEMA rf63_sales;
+GRANT USAGE ON SCHEMA rf63_sales TO rowframe_query;
+CREATE TABLE rf63_sales.curated_orders (
+    order_id BIGINT PRIMARY KEY,
+    "Order Date" DATE NOT NULL,
+    quantity INTEGER NOT NULL,
+    amount NUMERIC(12, 2) NOT NULL,
+    currency_code CHAR(3) NOT NULL,
+    public_note TEXT,
+    private_note TEXT
+);
+GRANT SELECT (order_id, "Order Date", quantity, amount, currency_code, public_note)
+    ON rf63_sales.curated_orders TO rowframe_query;
+INSERT INTO rf63_sales.curated_orders VALUES
+    (1, '2024-02-12', 2, 299.90, 'USD', 'Fulfilled', 'Internal'),
+    (2, '2024-02-13', 1, 59.00, 'USD', 'Fulfilled', 'Internal');
+
 COMMIT;

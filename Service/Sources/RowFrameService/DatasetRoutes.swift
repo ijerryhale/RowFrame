@@ -47,17 +47,37 @@ struct DatasetRoutes: Sendable {
     }
 
     private func publication(_ request: Request) async throws -> PublicationState {
-        let (access, session, id) = try Self.publicationAccess(request)
+        let (access, session, sourceID) = try Self.publicationRequest(request)
+        if let id = Self.postgresPublicationID(sourceID) {
+            let postgres = try datasets.postgresCuration(for: access.workspace)
+            _ = try await postgres.visibleSource(id, for: access, on: request.eventLoop)
+            let published = try await postgres.curated.read(for: access.workspace, id: id.value)
+            try session.requireActive()
+            try postgres.requireCurrent(for: access)
+            return PublicationState(published: published?.record)
+        }
+        let id = try Self.mysqlPublicationID(sourceID)
         let datasets = try self.datasets.mysqlCuration(for: access.workspace)
         _ = try await datasets.discoveredSource(id, for: access, on: request.eventLoop)
-        let published = try await datasets.curated.read(for: access.workspace, id: id)
+        let published = try await datasets.curated.read(for: access.workspace, id: id.value)
         try session.requireActive()
-        return PublicationState(published: published)
+        return PublicationState(published: published?.record)
     }
 
     private func publish(_ request: Request) async throws -> CuratedDatasetRecord {
-        let (access, session, id) = try Self.publicationAccess(request)
+        let (access, session, sourceID) = try Self.publicationRequest(request)
         guard let input = try? request.content.decode(Publication.self) else { throw DiscoveredDatasetFactory.invalidDefinition }
+        if let id = Self.postgresPublicationID(sourceID) {
+            let postgres = try datasets.postgresCuration(for: access.workspace)
+            let source = try await postgres.visibleSource(id, for: access, on: request.eventLoop)
+            let binding = try PostgresDatasetDefinition(source, id: id, draft: input.definition)
+            return try await postgres.curated.publish(input.definition, replacing: input.expectedRevision,
+                for: access.workspace, id: id.value, sourceBinding: binding.sourceBinding) {
+                try session.requireActive()
+                try postgres.requireCurrent(for: access)
+            }
+        }
+        let id = try Self.mysqlPublicationID(sourceID)
         let datasets = try self.datasets.mysqlCuration(for: access.workspace)
         let (metadata, connection) = try await datasets.discoveredSource(id, for: access,
             includeKeys: input.definition.joinPaths?.isEmpty == false, on: request.eventLoop)
@@ -65,13 +85,18 @@ struct DatasetRoutes: Sendable {
         let binding = try await datasets.attachJoins(input.definition.joinPaths ?? [], to: base, base: metadata, id: id,
             connection: connection, access: access, publishing: true, on: request.eventLoop)
         try await datasets.requireBucketTimeZone(for: binding, connection: connection, on: request.eventLoop)
-        return try await datasets.curated.publish(input.definition, replacing: input.expectedRevision, for: access.workspace, id: id) {
+        return try await datasets.curated.publish(input.definition, replacing: input.expectedRevision, for: access.workspace, id: id.value) {
             try session.requireActive()
             try datasets.requireCurrent(connection, access: access)
         }
     }
 
     static func publicationAccess(_ request: Request) throws -> (WorkspaceAccess, BrowserSession, DiscoveredDatasetID) {
+        let (access, session, sourceID) = try publicationRequest(request)
+        return (access, session, try mysqlPublicationID(sourceID))
+    }
+
+    private static func publicationRequest(_ request: Request) throws -> (WorkspaceAccess, BrowserSession, String) {
         let access = try request.auth.require(WorkspaceAccess.self)
         let session = try request.auth.require(BrowserSession.self)
         try session.requireActive()
@@ -79,10 +104,20 @@ struct DatasetRoutes: Sendable {
             throw APIProblem(.forbidden, code: "dataset_publication_forbidden",
                              message: "Publishing definitions requires administrator access in this workspace.")
         }
-        guard let value = request.parameters.get("sourceId"), let id = DiscoveredDatasetID(value), id.kind == .discovered else {
+        guard let value = request.parameters.get("sourceId") else { throw WorkspaceDatasets.sourceUnavailable }
+        return (access, session, value)
+    }
+
+    private static func mysqlPublicationID(_ value: String) throws -> DiscoveredDatasetID {
+        guard let id = DiscoveredDatasetID(value), id.kind == .discovered else {
             throw WorkspaceDatasets.sourceUnavailable
         }
-        return (access, session, .init(kind: .curated, name: id.name))
+        return .init(kind: .curated, name: id.name)
+    }
+
+    private static func postgresPublicationID(_ value: String) -> PostgresDatasetID? {
+        guard let id = PostgresDatasetID(value), id.kind == .discovered else { return nil }
+        return .init(kind: .curated, sourceID: id.sourceID, name: id.name)
     }
 }
 
@@ -245,7 +280,11 @@ private struct DatasetMetadata: Content {
         grain = definition.grain
         revision = dataset.published.revision
         let metadata = dataset.source.metadata
-        kind = metadata != nil ? "discovered" : DiscoveredDatasetID(id).map { $0.kind == .curated ? "curated" : "discovered" }
+        if let postgres = PostgresDatasetID(id), postgres.kind != .published {
+            kind = postgres.kind == .curated ? "curated" : "discovered"
+        } else {
+            kind = DiscoveredDatasetID(id).map { $0.kind == .curated ? "curated" : "discovered" }
+        }
         source = dataset.source.name
         sourceType = metadata?.candidate.kind
         description = metadata?.candidate.description

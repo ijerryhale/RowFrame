@@ -528,6 +528,178 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         XCTAssertEqual(try viewDetail.content.get([CatalogField].self, at: "fields").map(\.sourceColumn.name), ["Order ID"])
     }
 
+    func testPostgresCuratedDefinitionsFollowTheActiveSourceAndColumnGrants() async throws {
+        let fixture = try Fixture()
+        let workspace = FixtureWorkspace.development
+        let profiles = try fixture.savedPostgresProfile(for: workspace, schema: "rf63_sales", allowedSchemas: ["rf63_sales"])
+        let datasets = WorkspaceDatasets(rowPolicy: .init(file: nil, memberships: nil), profiles: profiles)
+        let pivots = PivotRoutes(datasets: datasets)
+        let origin = "https://rowframe.test"
+        let authentication = BrowserAuthentication(origin: origin,
+            providers: [workspace.id: BrowserOIDC(provider: workspace.provider, redirectURI: origin + "/auth/callback", clientSecret: "unused")],
+            workspaces: [workspace.summary], memberships: nil)
+        let sessions = BrowserSessions(jobs: pivots.jobs, lifetime: 30, authentication: authentication)
+        func headers(for account: FixtureAccount) async -> HTTPHeaders {
+            let identity = OIDCIdentity(issuer: workspace.provider.issuer, subject: account.rawValue)
+            let session = await sessions.startSession(identity: identity, workspace: workspace.id, replacing: nil)
+            return ["Cookie": "\(AuthCookie.session)=\(session.id)", "Origin": origin, "X-CSRF-Token": session.csrfToken]
+        }
+        let admin = await headers(for: .developmentAdmin)
+        let analyst = await headers(for: .analyst)
+        let restricted = await headers(for: .restricted)
+        let app = try await Application.make(.testing)
+        do {
+            let routes = app.grouped("api", "v1").grouped(PrivateAPIResponses(), RequireBrowserSession(sessions: sessions),
+                RequireCSRF(origin: origin))
+            DatasetRoutes(datasets: datasets).register(on: routes)
+            pivots.register(on: routes)
+            WorkspaceConnectionSetup(profiles: profiles).register(on: routes)
+            try await checkPostgresPublication(app, workspace: workspace, profiles: profiles, fixture: fixture,
+                                               admin: admin, analyst: analyst, restricted: restricted)
+            try await app.asyncShutdown()
+        } catch {
+            try? await app.asyncShutdown()
+            throw error
+        }
+    }
+
+    private struct PublishFixture: Content {
+        let definition: CuratedDatasetDraft
+        var expectedRevision: String? = nil
+    }
+
+    private func checkPostgresPublication(_ app: Application, workspace: FixtureWorkspace, profiles: WorkspaceConnectionProfiles,
+                                          fixture: Fixture, admin: HTTPHeaders, analyst: HTTPHeaders, restricted: HTTPHeaders) async throws {
+        let source = DatasetSourceName(schema: "rf63_sales", name: "curated_orders")
+        let discovered = try await datasetPage(app, headers: analyst)
+        let summary = try XCTUnwrap(discovered.datasets.first { $0.source == source && $0.kind == "discovered" })
+        let sourceID = try XCTUnwrap(PostgresDatasetID(summary.id)?.sourceID)
+        let curated = PostgresDatasetID(kind: .curated, sourceID: sourceID, name: source).value
+        let path = "/api/v1/workspaces/\(workspace.rawValue)/dataset-definitions/\(summary.id)"
+        let detailPath = "/api/v1/datasets/\(curated)"
+        let date = DiscoveredDatasetID.encode("Order Date")
+        let quantity = DiscoveredDatasetID.encode("quantity")
+        let amount = DiscoveredDatasetID.encode("amount")
+        let currency = DiscoveredDatasetID.encode("currency_code")
+        let draft = try JSONDecoder().decode(CuratedDatasetDraft.self, from: Data("""
+            {"label":"Shared orders","grain":"One row per order",
+             "fields":[{"fieldId":"field.\(date)","label":"Order received"}],
+             "measures":[{"measureId":"row-count","label":"Orders","unit":"orders"},
+                         {"measureId":"sum.\(quantity)","label":"Units sold","unit":"units"},
+                         {"measureId":"sum.\(amount)","label":"Sales value","unit":"currency","currencyFieldId":"field.\(currency)"}],
+             "inputs":[{"fieldId":"field.\(date)","label":"Order period","required":true,"kind":"range"}]}
+            """.utf8))
+        let proposal = PublishFixture(definition: draft)
+        func put(_ proposal: PublishFixture, headers: HTTPHeaders) async throws -> XCTHTTPResponse {
+            try await app.sendRequest(.PUT, path, headers: headers) { request async throws in try request.content.encode(proposal) }
+        }
+
+        let denied = try await put(proposal, headers: analyst)
+        XCTAssertEqual(try denied.content.decode(APIErrorBody.self).code, "dataset_publication_forbidden")
+        var noCSRF = admin
+        noCSRF.remove(name: "X-CSRF-Token")
+        let deniedCSRF = try await put(proposal, headers: noCSRF)
+        XCTAssertEqual(try deniedCSRF.content.decode(APIErrorBody.self).code, "csrf_invalid")
+        let empty = try await app.sendRequest(.GET, path, headers: admin)
+        XCTAssertEqual(empty.status, .ok)
+        XCTAssertThrowsError(try empty.content.get(CuratedDatasetRecord.self, at: "published"))
+
+        let published = try await put(proposal, headers: admin)
+        XCTAssertEqual(published.status, .ok)
+        let saved = try published.content.decode(CuratedDatasetRecord.self)
+        let loaded = try await app.sendRequest(.GET, path, headers: admin)
+        XCTAssertEqual(try loaded.content.get(String.self, at: "published", "revision"), saved.revision)
+        let competing = try await put(proposal, headers: admin)
+        XCTAssertEqual(competing.status, .conflict)
+        XCTAssertEqual(try competing.content.decode(APIErrorBody.self).code, "dataset_revision_changed")
+
+        let page = try await datasetPage(app, headers: analyst)
+        XCTAssertEqual(page.datasets.first { $0.id == curated }?.label, draft.label)
+        let detail = try await app.sendRequest(.GET, detailPath, headers: analyst)
+        XCTAssertEqual(detail.status, .ok)
+        XCTAssertEqual(try detail.content.get(String.self, at: "kind"), "curated")
+        XCTAssertEqual(try detail.content.get(String.self, at: "grain"), draft.grain)
+        XCTAssertEqual(try detail.content.get(Bool.self, at: "metadataOnly"), true)
+        let fields = try detail.content.get([PublishedField].self, at: "fields")
+        XCTAssertEqual(fields.first { $0.id == "field." + date }?.label, "Order received")
+        XCTAssertEqual(fields.first { $0.id == "field." + date }?.sourceColumn.name, "Order Date")
+        XCTAssertFalse(fields.contains { $0.sourceColumn.name == "private_note" })
+        XCTAssertEqual(try detail.content.get(String.self, at: "measures", 1, "label"), "Units sold")
+        XCTAssertEqual(try detail.content.get(String.self, at: "measures", 2, "currencyFieldId"), "field." + currency)
+        XCTAssertEqual(try detail.content.get(Int.self, at: "measures", 2, "decimalScale"), 2)
+        XCTAssertEqual(try detail.content.get(String.self, at: "inputs", 0, "id"), "input." + date)
+        XCTAssertEqual(try detail.content.get(String.self, at: "inputs", 0, "kind"), "range")
+        XCTAssertEqual(try detail.content.get(Bool.self, at: "inputs", 0, "required"), true)
+        let outOfScope = try await app.sendRequest(.GET, detailPath, headers: restricted)
+        XCTAssertEqual(outOfScope.status, .notFound)
+        try await checkCuratedInput(app, analyst: analyst, datasetID: curated, date: date)
+
+        let boundProfile = try profiles.activeConnectionProfile(for: workspace.id)
+        var alternate = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(boundProfile)) as? [String: Any])
+        alternate["host"] = "127.0.0.1"
+        let otherProfile = try JSONDecoder().decode(WorkspaceConnectionProfile.self, from: JSONSerialization.data(withJSONObject: alternate))
+        try await activate(otherProfile, in: workspace, app: app, headers: admin)
+        let otherPage = try await datasetPage(app, headers: analyst)
+        XCTAssertEqual(otherPage.datasets.filter { $0.source == source }.map(\.kind), ["discovered"])
+        let inactive = try await app.sendRequest(.GET, detailPath, headers: analyst)
+        XCTAssertEqual(try inactive.content.decode(APIErrorBody.self).code, "dataset_source_inactive")
+        try await activate(boundProfile, in: workspace, app: app, headers: admin)
+        let restored = try await app.sendRequest(.GET, detailPath, headers: analyst)
+        XCTAssertEqual(restored.status, .ok)
+
+        try fixture.adminSQL("REVOKE SELECT (public_note) ON rf63_sales.curated_orders FROM rowframe_query")
+        let unrelated = try await app.sendRequest(.GET, detailPath, headers: analyst)
+        XCTAssertEqual(unrelated.status, .ok)
+        XCTAssertFalse(try unrelated.content.get([PublishedField].self, at: "fields").contains { $0.sourceColumn.name == "public_note" })
+        try fixture.adminSQL("REVOKE SELECT (currency_code) ON rf63_sales.curated_orders FROM rowframe_query")
+        let narrowed = try await app.sendRequest(.GET, detailPath, headers: analyst)
+        XCTAssertEqual(narrowed.status, .unprocessableEntity)
+        XCTAssertEqual(try narrowed.content.decode(APIErrorBody.self).code, "dataset_definition_changed")
+        let deniedMeasure = try await put(.init(definition: draft, expectedRevision: saved.revision), headers: admin)
+        XCTAssertEqual(try deniedMeasure.content.decode(APIErrorBody.self).code, "invalid_dataset_definition")
+        try fixture.adminSQL("GRANT SELECT (currency_code) ON rf63_sales.curated_orders TO rowframe_query")
+        let restoredGrant = try await app.sendRequest(.GET, detailPath, headers: analyst)
+        XCTAssertEqual(restoredGrant.status, .ok)
+
+        // The same field ID and measure still validate against bigint, but the stored PostgreSQL binding changed.
+        try fixture.adminSQL("ALTER TABLE rf63_sales.curated_orders ALTER COLUMN quantity TYPE BIGINT")
+        let retyped = try await app.sendRequest(.GET, detailPath, headers: analyst)
+        XCTAssertEqual(try retyped.content.decode(APIErrorBody.self).code, "dataset_definition_changed")
+        let repaired = try await put(.init(definition: draft, expectedRevision: saved.revision), headers: admin)
+        XCTAssertEqual(repaired.status, .ok)
+        XCTAssertNotEqual(try repaired.content.decode(CuratedDatasetRecord.self).revision, saved.revision)
+        let repairedDetail = try await app.sendRequest(.GET, detailPath, headers: analyst)
+        XCTAssertEqual(repairedDetail.status, .ok)
+    }
+
+    private struct PublishedField: Decodable {
+        let id: String
+        let label: String
+        let sourceColumn: DatasetSourceColumn
+    }
+
+    private func checkCuratedInput(_ app: Application, analyst: HTTPHeaders, datasetID: String, date: String) async throws {
+        func pivot(inputs: String) async throws -> APIErrorBody {
+            let definition = Data("""
+                {"datasetId":"\(datasetID)","rows":[],"columns":[],"measures":["row-count"],"filters":[],"inputs":\(inputs)}
+                """.utf8)
+            let response = try await app.sendRequest(.POST, "/api/v1/pivots",
+                headers: analyst, body: ByteBuffer(bytes: definition)) { request async throws in
+                request.headers.contentType = .json
+            }
+            XCTAssertEqual(response.status, .unprocessableEntity)
+            return try response.content.decode(APIErrorBody.self)
+        }
+        let missing = try await pivot(inputs: "[]")
+        XCTAssertEqual(missing.code, "invalid_pivot")
+        XCTAssertEqual(missing.details?.first?.path, "/inputs")
+        XCTAssertTrue(missing.message.contains("Order period"))
+        let supplied = try await pivot(inputs: """
+            [{"inputId":"input.\(date)","lower":{"type":"date","value":"2024-01-01"},"upper":{"type":"date","value":"2024-12-31"}}]
+            """)
+        XCTAssertEqual(supplied.code, "dataset_query_unavailable")
+    }
+
     func testMixedEngineActivationRestoresSourcesAndInvalidatesRetainedWork() async throws {
         let fixture = try Fixture()
         guard ProcessInfo.processInfo.environment["ROWFRAME_TEST_MIXED_ENGINES"] == "1" else {
@@ -914,6 +1086,20 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         }
 
         func path(_ relative: String) -> String { "\(directory)/\(relative)" }
+
+        func adminSQL(_ sql: String) throws {
+            let binary = try XCTUnwrap(ProcessInfo.processInfo.environment["ROWFRAME_TEST_POSTGRES_PSQL"])
+            let process = Process()
+            let errors = Pipe()
+            process.executableURL = URL(fileURLWithPath: binary)
+            process.arguments = ["-X", "-w", "-q", "-v", "ON_ERROR_STOP=1", "-h", directory, "-p", String(port),
+                                 "-U", "rowframe_fixture_admin", "-d", "rowframe_fixture", "-c", "SET lock_timeout = '2s'", "-c", sql]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = errors
+            try process.run()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0, String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+        }
 
         func rowCounts() throws -> RowCounts {
             let values = try String(contentsOfFile: path("row-counts"), encoding: .utf8)

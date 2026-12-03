@@ -25,6 +25,7 @@ struct PostgresCatalogDiscovery: Sendable {
 
     struct Source: Sendable {
         let candidate: DatasetCatalogCandidate
+        let relation: Int64
         let columns: [Column]
     }
 
@@ -106,7 +107,7 @@ struct PostgresCatalogDiscovery: Sendable {
                                                    description: description)
                 return Column(metadata: metadata, valueType: Self.valueType(builtin))
             }
-            return Source(candidate: candidate, columns: columns)
+            return Source(candidate: candidate, relation: relation, columns: columns)
         }
     }
 
