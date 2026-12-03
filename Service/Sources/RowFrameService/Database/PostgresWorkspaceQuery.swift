@@ -34,12 +34,24 @@ struct PostgresWorkspaceQuery: WorkspaceQueries {
 
     func search(field: FieldID, query: String, cursor: String?, limit: Int, owner: String, dataset: AuthorizedDataset,
                 inputs: [PivotInput], transport: [PivotRequest.Input]?) throws -> WorkspaceMemberSearch {
-        throw WorkspaceMemberSearch.invalidParameters
+        if transport != nil { try dataset.catalog.validateInputs(inputs) }
+        guard let binding = fields[field] else { throw WorkspaceMemberSearch.invalidParameters }
+        let scope = try PostgresPivotScope(dataset: dataset, fields: fields, inputs: inputs)
+        let plan = try PostgresMemberSearch(field: field, binding: binding, query: query, cursor: cursor, limit: limit,
+                                            owner: owner, dataset: dataset, scope: scope, inputs: transport)
+        return .init(permissions: dataset.permissions) { control, loop, _ in
+            try await read(on: loop, control: control, run: plan.read)
+        }
     }
 
-    func profile(_ fields: [String], inputs: [PivotInput], dataset: AuthorizedDataset) throws -> WorkspaceFieldProfile {
+    func profile(_ ids: [String], inputs: [PivotInput], dataset: AuthorizedDataset) throws -> WorkspaceFieldProfile {
         try dataset.catalog.validateInputs(inputs)
-        throw FieldProfileResponse.invalidFields
+        let scope = try PostgresPivotScope(dataset: dataset, fields: fields, inputs: inputs)
+        let plan = try PostgresFieldProfile(ids: ids, dataset: dataset, bindings: fields, scope: scope)
+        let budget = PostgresFieldProfile.statementMilliseconds
+        return .init(permissions: dataset.permissions, statementMilliseconds: budget) { control, loop, _ in
+            try await read(on: loop, control: control, milliseconds: budget, run: plan.read)
+        }
     }
 
     func canStillRead(_ columns: [String], on loop: any EventLoop) async throws -> Bool {
@@ -60,10 +72,10 @@ struct PostgresWorkspaceQuery: WorkspaceQueries {
     }
 
     private func read<Result: Sendable>(on loop: any EventLoop, control: DatasetReadControl,
-                                        run: (PostgresConnection) async throws -> Result) async throws -> Result {
+                                        milliseconds: Int = 2_000, run: (PostgresConnection) async throws -> Result) async throws -> Result {
         try await control.check()
         do {
-            return try await database.withReadOnlyTransaction(on: loop) { connection in
+            return try await database.withReadOnlyTransaction(on: loop, milliseconds: milliseconds) { connection in
                 do {
                     _ = try await connection.query("SET LOCAL search_path TO pg_catalog", logger: LocalPostgres.driverLogger).collect()
                     _ = try await connection.query("SET LOCAL DateStyle TO 'ISO, YMD'", logger: LocalPostgres.driverLogger).collect()

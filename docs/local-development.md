@@ -800,7 +800,35 @@ present in the selected data. A null channel appears as a detail member.
 When no rows match a two-axis report, the result has no detail cells and the
 grand total has a null sum and zero row count. A sum configured with a
 currency field requires one valid currency code throughout the selected rows.
-PostgreSQL member search, field profiles, and date buckets are covered by RF66.
+
+### Search and estimate PostgreSQL fields
+
+Member search and field estimates apply the signed-in user's row scope and
+the current report inputs. The member picker returns cursor-based pages.
+An empty search lists members in source-key order, with null first and
+text sorted bytewise. A blank is the empty string. Whitespace-only text and
+real nulls are distinct values. PostgreSQL fixed-width character columns
+follow their SQL padding rules. Members that share a label keep their own
+IDs. Search matches substrings of the label or key using Unicode case
+folding and canonical normalization in UTF-8 databases. Spelling with and
+without accents remains distinct. Use **Is null** or **Is blank** to filter
+scalar fields directly.
+
+Under **Field estimates**, choose up to eight axis fields. RowFrame samples
+up to 1,000 accessible rows under a one-second budget and counts distinct
+members, including one member for null when present. These counts are sample
+estimates. [PostgreSQL Unicode string functions](https://www.postgresql.org/docs/19/functions-string.html)
+
+### Configure PostgreSQL date buckets
+
+Date, timestamp, and timestamptz columns offer Gregorian month, quarter,
+and year fields. In a shared dataset definition, open **Date buckets** to
+set the reporting time zone and choose the fiscal year start month. Fiscal
+labels use the year in which the fiscal year ends. Dates use their calendar
+day and timestamp without time zone uses its stored local day. RowFrame
+converts timestamptz instants to the reporting time zone before taking the
+local day. The default zone is UTC. Null and infinite temporal values
+have no finite bucket. [PostgreSQL date and time functions](https://www.postgresql.org/docs/19/functions-datetime.html)
 
 ### Dataset identity when switching connections
 

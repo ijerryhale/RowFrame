@@ -281,13 +281,13 @@ export interface paths {
         };
         /**
          * Search authorized members by ID or label
-         * @description Matches a literal substring within the caller's permitted rows and returns members in ascending member ID order. Date buckets return the NULL choice first, followed by period start dates.
+         * @description Searches within the caller's permitted rows. MySQL matches a literal substring and returns ascending member IDs. PostgreSQL matches case-folded Unicode substrings and orders by the stored member key, with null first and text in byte order. Date buckets place null first, followed by period start dates.
          */
         get: operations["searchMembers"];
         put?: never;
         /**
          * Search filter choices using the current dataset inputs
-         * @description Applies row permissions and the supplied inputs. Return the preceding page's cursor with the same search text and inputs. Each choice includes the typed value for the pivot filter.
+         * @description Applies row permissions and the supplied inputs. Use the preceding page's cursor with the same search text and inputs. Choices include typed filter values when available. Use isNull for a scalar null.
          */
         post: operations["searchFilterMembers"];
         delete?: never;
@@ -850,7 +850,7 @@ export interface components {
         DateBucketSettings: {
             /** @constant */
             calendar: "gregorian";
-            /** @description Reporting IANA time zone for TIMESTAMP columns. DATE columns retain their stored calendar days. */
+            /** @description Reporting IANA time zone for MySQL TIMESTAMP and PostgreSQL timestamptz values. PostgreSQL timestamps without time zone and date columns retain their stored calendar days. */
             timeZone: string;
             fiscalYearStartMonth?: number;
         };
@@ -862,7 +862,7 @@ export interface components {
             /** @description Catalog field ID of the underlying date when it is available as a dimension. */
             sourceFieldId?: components["schemas"]["Identifier"];
             /** @enum {string} */
-            sourceType: "date" | "timestamp";
+            sourceType: "date" | "timestamp" | "timestamptz";
             /** @enum {string} */
             period: "month" | "quarter" | "year" | "fiscalMonth" | "fiscalQuarter" | "fiscalYear";
             timeZone?: string;

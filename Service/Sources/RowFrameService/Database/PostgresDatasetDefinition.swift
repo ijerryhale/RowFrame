@@ -36,18 +36,23 @@ struct PostgresDatasetDefinition {
 
     let catalog: DatasetDefinition
     let metadata: DatasetSourceMetadata
+    let buckets: [FieldID: PostgresDateBucket]
     let inputBindings: [InputID: DatasetBinding.Input]
     let suggestedMeasures: Set<MeasureID>
     let catalogRevision: String
     let sourceBinding: String
 
     init(_ source: PostgresCatalogDiscovery.Source, id: PostgresDatasetID, draft: CuratedDatasetDraft? = nil) throws {
+        let settings = draft?.dateBuckets ?? .standard
+        guard settings.isValid else { throw DiscoveredDatasetFactory.invalidDefinition }
         var fields: [FieldDefinition] = []
         var metadata: [FieldID: DatasetSourceColumn] = [:]
         var unsupported: [DatasetSourceColumn] = []
         for column in source.columns {
             guard let type = column.valueType else {
-                unsupported.append(column.metadata)
+                if column.builtin.flatMap(PostgresDateBucket.SourceType.init(rawValue:)) == nil {
+                    unsupported.append(column.metadata)
+                }
                 continue
             }
             let id = FieldID("field." + DiscoveredDatasetID.encode(column.metadata.name))
@@ -64,7 +69,7 @@ struct PostgresDatasetDefinition {
         var referenced: Set<FieldID> = []
         if let draft {
             guard DiscoveredDatasetFactory.label(draft.label), DiscoveredDatasetFactory.label(draft.grain, limit: 240),
-                  !draft.measures.isEmpty, draft.dateBuckets == nil,
+                  !draft.measures.isEmpty,
                   Set(draft.measures.map(\.measureId)).count == draft.measures.count else {
                 throw DiscoveredDatasetFactory.invalidDefinition
             }
@@ -99,11 +104,26 @@ struct PostgresDatasetDefinition {
                 inputs.append(.init(id: id, label: input.label, valueType: type, isRequired: input.required, kind: kind))
             }
         }
+        var definitions = fields.map { field in
+            FieldDefinition(id: field.id, label: labels[field.id] ?? field.label,
+                            valueType: field.valueType, allowedPlacements: field.allowedPlacements)
+        }
+        var buckets: [FieldID: PostgresDateBucket] = [:]
+        for column in source.columns {
+            guard let type = column.builtin.flatMap(PostgresDateBucket.SourceType.init(rawValue:)) else { continue }
+            let name = column.metadata.name
+            let field = FieldID("field." + DiscoveredDatasetID.encode(name))
+            for period in PostgresDateBucket.periods(for: settings) {
+                let bucket = PostgresDateBucket(sourceColumn: name, sourceType: type, period: period, settings: settings)
+                buckets[bucket.id] = bucket
+                definitions.append(bucket.definition(label: labels[field] ?? name))
+                if type != .date, period == .month { metadata[bucket.id] = column.metadata }
+            }
+        }
+        self.buckets = buckets
         let name = source.candidate.name
         catalog = DatasetDefinition(id: DatasetID(id.value), label: draft?.label ?? "\(name.schema).\(name.name)",
-            grain: draft?.grain ?? DiscoveredDatasetFactory.grain, fields: fields.map { field in
-                .init(id: field.id, label: labels[field.id] ?? field.label, valueType: field.valueType, allowedPlacements: [.rows, .columns, .filters])
-            }, measures: measures, inputs: inputs)
+            grain: draft?.grain ?? DiscoveredDatasetFactory.grain, fields: definitions, measures: measures, inputs: inputs)
         for measure in measures {
             do { try catalog.validateMeasure(measure) } catch { throw DiscoveredDatasetFactory.invalidDefinition }
         }

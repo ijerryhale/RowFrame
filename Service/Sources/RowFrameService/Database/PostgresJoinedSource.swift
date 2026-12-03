@@ -77,3 +77,33 @@ struct PostgresJoinedSource: Sendable {
         "\"" + identifier.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 }
+
+struct PostgresReadSource {
+    let from: String
+    let valid: String
+    private let ctes: [String]
+
+    init(dataset: AuthorizedDataset, columns: [String]) {
+        let paths = dataset.published.joinPaths
+        if paths.isEmpty {
+            from = PostgresJoinedSource.qualified(dataset.source.name)
+            valid = "TRUE"
+            ctes = []
+        } else {
+            let joined = PostgresJoinedSource(base: dataset.source.name, paths: paths, columns: Self.uniqueColumns(columns))
+            from = joined.from
+            valid = joined.valid
+            ctes = joined.ctes
+        }
+    }
+
+    func with(_ extraCTEs: [String]) -> String {
+        "WITH \((ctes + extraCTEs).joined(separator: ",\n"))"
+    }
+
+    static func uniqueColumns(_ columns: [String]) -> [String] {
+        // PostgreSQL can distinguish identifiers whose UTF-8 forms Swift treats as canonically equivalent.
+        var seen: Set<Data> = []
+        return columns.filter { seen.insert(Data($0.utf8)).inserted }
+    }
+}

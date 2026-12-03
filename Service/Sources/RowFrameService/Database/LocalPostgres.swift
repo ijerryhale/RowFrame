@@ -176,11 +176,12 @@ struct LocalPostgres: Sendable {
     }
 
     func withReadOnlyTransaction<Result: Sendable>(
-        on loop: any EventLoop, _ run: (PostgresConnection) async throws -> Result
+        on loop: any EventLoop, milliseconds: Int = 2_000, _ run: (PostgresConnection) async throws -> Result
     ) async throws -> Result {
         try await withConnection(on: loop) { connection in
             _ = try await connection.query("BEGIN READ ONLY", logger: Self.driverLogger).collect()
-            _ = try await connection.query("SET LOCAL statement_timeout = '2s'", logger: Self.driverLogger).collect()
+            let timeout = PostgresQuery(unsafeSQL: "SET LOCAL statement_timeout = '\(milliseconds)ms'")
+            _ = try await connection.query(timeout, logger: Self.driverLogger).collect()
             let result = try await run(connection)
             _ = try await connection.query("COMMIT", logger: Self.driverLogger).collect()
             return result

@@ -18,9 +18,10 @@ enum PostgresPivotField: Sendable {
     case scalar(String, ValueType)
     case member(id: String, label: String)
     case joined(value: String, missing: String)
+    case dateBucket(PostgresDateBucket)
 
     private static func text(_ expression: String) -> String {
-        "(\(expression)::text COLLATE pg_catalog.\"C\")"
+        "((\(expression))::text COLLATE pg_catalog.\"C\")"
     }
 
     var columns: [String] {
@@ -28,6 +29,7 @@ enum PostgresPivotField: Sendable {
         case .scalar(let column, _): [column]
         case .member(let id, let label): [id, label]
         case .joined(let value, let missing): [value, missing]
+        case .dateBucket(let bucket): [bucket.sourceColumn]
         }
     }
 
@@ -36,6 +38,7 @@ enum PostgresPivotField: Sendable {
         switch self {
         case .scalar(let column, .text): return Self.text(quote(column))
         case .scalar(let column, _), .member(let column, _): return quote(column)
+        case .dateBucket(let bucket): return bucket.key
         case .joined(let value, let missing):
             return Self.text("(CASE WHEN \(quote(missing)) THEN 'unmatched' ELSE 'value.' || \(quote(value))::text END)")
         }
@@ -50,6 +53,7 @@ enum PostgresPivotField: Sendable {
         let quote = PostgresJoinedSource.quote
         switch self {
         case .member(_, let label): return Self.text(quote(label))
+        case .dateBucket(let bucket): return Self.text(bucket.display)
         case .joined(let value, let missing):
             return Self.text("(CASE WHEN \(quote(missing)) THEN 'Unmatched' ELSE \(quote(value))::text END)")
         default: return Self.text(groupKey)
@@ -65,17 +69,59 @@ enum PostgresPivotField: Sendable {
         return .init(fieldId: field, memberId: id, label: label)
     }
 
+    private var allowsNullMember: Bool {
+        switch self {
+        case .joined, .dateBucket: true
+        default: false
+        }
+    }
+
+    private func isNullMember(_ value: PivotValue) -> Bool {
+        guard allowsNullMember, case .member(let id) = value else { return false }
+        return id.rawValue == "null"
+    }
+
+    func filterValue(key: String?) -> PivotValue? {
+        guard let key else { return allowsNullMember ? .member(MemberID("null")) : nil }
+        switch self {
+        case .member, .joined: return .member(MemberID(key))
+        case .dateBucket(let bucket): return bucket.accepts(key) ? .member(MemberID(key)) : nil
+        case .scalar(_, .text): return .text(key)
+        case .scalar(_, .integer): return .integer(key)
+        case .scalar(_, .decimal):
+            return ["NaN", "Infinity", "-Infinity"].contains(key) ? nil : .decimal(key)
+        case .scalar(_, .date): return key.utf8.count == 10 && key.utf8.first.map { (48...57).contains($0) } == true ? .date(key) : nil
+        case .scalar(_, .boolean): return .boolean(key == "true")
+        case .scalar(_, .member): return nil
+        }
+    }
+
+    var searchKeyType: String {
+        switch self {
+        case .member, .scalar(_, .integer): "bigint"
+        case .scalar(_, .decimal): "numeric"
+        case .dateBucket, .scalar(_, .date): "date"
+        case .scalar(_, .boolean): "boolean"
+        default: "text"
+        }
+    }
+
     func condition(_ predicate: PivotFilter.Predicate, bindings: inout PostgresBindings,
                    failure: DatasetReadFailure) throws -> String {
         let column = comparison
-        let parameters = try predicate.operands.map { value in
+        let hasNullMember = predicate.operands.contains(where: isNullMember)
+        let parameters = try predicate.operands.filter { !isNullMember($0) }.map { value in
             try bind(value, into: &bindings, failure: failure)
         }
         switch predicate {
-        case .equals: return "\(column) = \(parameters[0])"
-        case .oneOf: return "\(column) IN (\(parameters.joined(separator: ", ")))"
+        case .equals: return hasNullMember ? "\(column) IS NULL" : "\(column) = \(parameters[0])"
+        case .oneOf:
+            guard !parameters.isEmpty else { return "\(column) IS NULL" }
+            let match = "\(column) IN (\(parameters.joined(separator: ", ")))"
+            return hasNullMember ? "(\(match) OR \(column) IS NULL)" : match
         case .between: return "\(column) BETWEEN \(parameters[0]) AND \(parameters[1])"
         case .compare(let comparison, _):
+            if hasNullMember { return "\(column) IS NOT NULL" }
             let symbol: String
             switch comparison {
             case .notEquals: symbol = "<>"
@@ -112,6 +158,10 @@ enum PostgresPivotField: Sendable {
             let key = member.rawValue
             guard (key == "unmatched" || key.hasPrefix("value.")), !key.utf8.contains(0) else { throw failure }
             bindings.append(key)
+        case (.dateBucket(let bucket), .member(let member)):
+            guard bucket.accepts(member.rawValue) else { throw failure }
+            bindings.append(member.rawValue)
+            return "\(parameter)::text::date"
         case (.scalar(_, .decimal), .decimal(let text)):
             bindings.append(text)
             return "\(parameter)::text::numeric"
@@ -216,18 +266,16 @@ struct PostgresPivotPlan: Sendable {
                 """
         }
 
-        let scope = try PostgresPivotScope(definition, dataset: dataset, fields: fields)
-        readColumns = Self.uniqueColumns(projected + scope.columns)
+        let scope = try PostgresPivotScope(dataset: dataset, fields: fields, inputs: definition.inputs, filters: definition.filters)
+        readColumns = PostgresReadSource.uniqueColumns(projected + scope.columns)
         let budget = PivotResultAssembly.planBudget(rowDepth: rows.count, columnDepth: columns.count, measures: metrics.count)
         budgetFailure = budget
         guard budget == nil else { query = nil; return }
 
-        let base = dataset.source.name
-        let joined = paths.isEmpty ? nil : PostgresJoinedSource(base: base, paths: paths, columns: readColumns)
-        let source = joined?.from ?? PostgresJoinedSource.qualified(base)
-        let projection = projected.isEmpty ? "1" : Self.uniqueColumns(projected).map(PostgresJoinedSource.quote).joined(separator: ", ")
-        var ctes = joined?.ctes ?? []
-        ctes.append("scoped_rows AS MATERIALIZED (SELECT \(projection) FROM \(source)\(scope.whereClause))")
+        let source = PostgresReadSource(dataset: dataset, columns: readColumns)
+        let projection = projected.isEmpty ? "1"
+            : PostgresReadSource.uniqueColumns(projected).map(PostgresJoinedSource.quote).joined(separator: ", ")
+        var ctes = ["scoped_rows AS MATERIALIZED (SELECT \(projection) FROM \(source.from)\(scope.whereClause))"]
         let currencySQL: String
         if currencyChecks.isEmpty {
             currencySQL = "'[]'"
@@ -235,7 +283,7 @@ struct PostgresPivotPlan: Sendable {
             ctes.append("rf_currency_scope AS (SELECT \(Self.array(currencyChecks)) AS codes FROM scoped_rows)")
             currencySQL = "(SELECT codes FROM rf_currency_scope)"
         }
-        let valid = joined?.valid ?? "TRUE"
+        let valid = source.valid
         // Each prefix has explicit levels, including the empty prefix used for totals.
         let branches = (0...rows.count).reversed().flatMap { rowLevel in
             (0...columns.count).reversed().map { columnLevel in
@@ -257,17 +305,11 @@ struct PostgresPivotPlan: Sendable {
             }
         }
         let sql = """
-            WITH \(ctes.joined(separator: ",\n"))
+            \(source.with(ctes))
             SELECT * FROM (\(branches.joined(separator: "\nUNION ALL\n"))) AS rf_groups
             LIMIT \(PivotResultAssembly.maxGroups + 1)
             """
         query = .init(unsafeSQL: sql, binds: scope.bindings)
-    }
-
-    private static func uniqueColumns(_ columns: [String]) -> [String] {
-        // PostgreSQL can distinguish identifiers whose UTF-8 forms Swift treats as canonically equivalent.
-        var seen: Set<Data> = []
-        return columns.filter { seen.insert(Data($0.utf8)).inserted }
     }
 
     private static func array(_ values: [String]) -> String {
@@ -333,7 +375,7 @@ struct PostgresPivotPlan: Sendable {
     }
 }
 
-private struct PostgresPivotScope {
+struct PostgresPivotScope {
     private(set) var bindings = PostgresBindings()
     private(set) var columns: [String] = []
     private var conditions: [String] = []
@@ -342,7 +384,8 @@ private struct PostgresPivotScope {
         conditions.isEmpty ? "" : " WHERE " + conditions.joined(separator: " AND ")
     }
 
-    init(_ definition: PivotDefinition, dataset: AuthorizedDataset, fields: [FieldID: PostgresPivotField]) throws {
+    init(dataset: AuthorizedDataset, fields: [FieldID: PostgresPivotField], inputs: [PivotInput],
+         filters: [PivotFilter] = []) throws {
         let published = dataset.published
         let scope = dataset.permissions.rows
         if case .customers(let ids) = scope {
@@ -359,7 +402,7 @@ private struct PostgresPivotScope {
             guard let policyID = UInt64(exactly: id) else { return true }
             return !allowed.contains(policyID)
         }
-        for input in definition.inputs {
+        for input in inputs {
             guard let mapping = published.inputs[input.inputID], let field = fields[mapping.field] else {
                 throw DatasetReadFailure.invalidPlan
             }
@@ -376,7 +419,7 @@ private struct PostgresPivotScope {
             }
             try append(predicate, field: field, failure: .invalidInput(input.inputID))
         }
-        for filter in definition.filters {
+        for filter in filters {
             guard let field = fields[filter.fieldID] else { throw DatasetReadFailure.invalidPlan }
             if filter.predicate.operands.contains(where: { denies($0, field: filter.fieldID) }) {
                 throw DatasetReadFailure.deniedFilter(filter.fieldID)

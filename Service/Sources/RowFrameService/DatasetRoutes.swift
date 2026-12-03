@@ -163,26 +163,6 @@ struct DatasetSummary: Content {
 }
 
 private struct DatasetMetadata: Content {
-    struct DateBucket: Content {
-        let sourceColumn: String
-        let sourceFieldId: String?
-        let sourceType: MySQLDateBucket.SourceType
-        let period: MySQLDateBucket.Period
-        let calendar: DateBucketSettings.Calendar
-        let timeZone: String?
-        let fiscalYearStartMonth: Int?
-
-        init(_ bucket: MySQLDateBucket, sourceFieldId: String?) {
-            sourceColumn = bucket.sourceColumn
-            self.sourceFieldId = sourceFieldId
-            sourceType = bucket.sourceType
-            period = bucket.period
-            calendar = bucket.calendar
-            timeZone = bucket.timeZone
-            fiscalYearStartMonth = bucket.fiscalYearStartMonth
-        }
-    }
-
     struct Field: Content {
         let id: String
         let label: String
@@ -190,7 +170,7 @@ private struct DatasetMetadata: Content {
         let format: String
         let allowedPlacements: [String]
         let filterOperators: [PivotFilter.Operator]
-        let dateBucket: DateBucket?
+        let dateBucket: DateBucketMetadata?
         let joined: JoinedField?
         let sourceColumn: DatasetSourceColumn?
     }
@@ -293,12 +273,14 @@ private struct DatasetMetadata: Content {
         })
         let fieldIDs = Set(definition.fields.map(\.id))
         fields = definition.fields.map { field in
-            let bucket: DateBucket?
+            let bucket: DateBucketMetadata?
             if case .dateBucket(let value) = dataset.published.fields[field.id] {
                 let sourceID = "field." + DiscoveredDatasetID.encode(value.sourceColumn)
-                bucket = DateBucket(value, sourceFieldId: fieldIDs.contains(FieldID(sourceID)) ? sourceID : nil)
+                bucket = .init(sourceColumn: value.sourceColumn, sourceFieldId: fieldIDs.contains(FieldID(sourceID)) ? sourceID : nil,
+                               sourceType: value.sourceType, period: value.period, calendar: value.calendar,
+                               timeZone: value.timeZone, fiscalYearStartMonth: value.fiscalYearStartMonth)
             } else {
-                bucket = nil
+                bucket = dataset.source.dateBuckets[field.id]
             }
             return Field(
                 id: field.id.rawValue,

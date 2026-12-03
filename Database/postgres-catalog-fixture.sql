@@ -85,4 +85,28 @@ INSERT INTO rf63_sales.curated_orders VALUES
     (1, '2024-02-12', 2, 299.90, 'USD', 'Fulfilled', 'Internal'),
     (2, '2024-02-13', 1, 59.00, 'USD', 'Fulfilled', 'Internal');
 
+CREATE TABLE rf63_sales.calendar_events (
+    id INTEGER PRIMARY KEY,
+    business_date DATE,
+    wall_at TIMESTAMP,
+    event_at TIMESTAMPTZ
+);
+INSERT INTO rf63_sales.calendar_events VALUES
+    (1, '2024-02-29', '2024-02-29 23:59:59', '2024-03-01 04:59:59+00'),
+    (2, '2024-03-01', '2024-03-01 00:00:00', '2024-03-01 05:00:00+00'),
+    (3, '2024-03-10', '2024-03-10 01:59:59', '2024-03-10 06:59:59+00'),
+    (4, '2024-03-10', '2024-03-10 03:00:00', '2024-03-10 07:00:00+00'),
+    (5, '2024-03-31', '2024-03-31 23:59:59', '2024-04-01 03:59:59+00'),
+    (6, '2024-04-01', '2024-04-01 00:00:00', '2024-04-01 04:00:00+00'),
+    (7, '2024-11-03', '2024-11-03 01:30:00', '2024-11-03 05:30:00+00'),
+    (8, '2024-11-03', '2024-11-03 01:30:00', '2024-11-03 06:30:00+00'),
+    (9, '2024-11-30', '2024-11-30 23:59:59', '2024-12-01 04:59:59+00'),
+    (10, '2024-12-01', '2024-12-01 00:00:00', '2024-12-01 05:00:00+00'),
+    (11, NULL, NULL, NULL);
+CREATE TABLE rf63_sales.profile_sample AS SELECT n AS sample_id FROM generate_series(1, 1005) AS n;
+CREATE TABLE rf63_sales.search_sample (choice TEXT);
+INSERT INTO rf63_sales.search_sample VALUES
+    (NULL), (''), ('Café'), (U&'Cafe\0301'), ('Straße'), (repeat('z', 4096)), (repeat('z', 4097));
+GRANT SELECT ON rf63_sales.calendar_events, rf63_sales.profile_sample, rf63_sales.search_sample TO rowframe_query;
+
 COMMIT;

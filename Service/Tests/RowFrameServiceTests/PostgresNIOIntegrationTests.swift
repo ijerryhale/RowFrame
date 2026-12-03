@@ -16,6 +16,7 @@ import NIOPosix
 import NIOSSL
 import NIOTLS
 import PostgresNIO
+import RowFrameCore
 import XCTVapor
 @testable import RowFrameService
 
@@ -319,7 +320,10 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         let dataset = try XCTUnwrap(list.content.decode(DatasetList.self).datasets.first?.id)
         let source = try XCTUnwrap(PostgresDatasetID(dataset)?.sourceID)
         let detailPath = "\(listPath)/\(dataset)"
-        let sharedFields = ["sales-channel", "order-date", "quantity-ordered"]
+        let fixtureBuckets = DateBucketPeriod.allCases.filter { !$0.isFiscal }.map {
+            "bucket.\($0.rawValue)." + DiscoveredDatasetID.encode("order_date")
+        }
+        let sharedFields = ["sales-channel", "order-date", "quantity-ordered"] + fixtureBuckets
         for (headers, fields) in [(broad, ["customer", "product-line"] + sharedFields), (restricted, ["customer"] + sharedFields)] {
             let list = try await app.sendRequest(.GET, listPath, headers: headers)
             XCTAssertEqual(list.status, .ok)
@@ -342,8 +346,9 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         let deniedField = try await app.sendRequest(.GET, detailPath + "/fields/product-line/members", headers: restricted)
         XCTAssertEqual(deniedField.status, .notFound)
         XCTAssertEqual(try deniedField.content.get(String.self, at: "code"), "field_not_found")
-        let unsupportedField = try await app.sendRequest(.GET, detailPath + "/fields/product-line/members", headers: broad)
-        XCTAssertEqual(unsupportedField.status, .badRequest)
+        let productLines = try await app.sendRequest(.GET, detailPath + "/fields/product-line/members", headers: broad)
+        XCTAssertEqual(productLines.status, .ok)
+        XCTAssertEqual(try productLines.content.decode(MemberPage.self).members.map(\.id), ["12", "13"])
 
         let definition = PivotRequest(datasetId: dataset, rows: [], columns: [], measures: ["row-count"], filters: [], inputs: [])
         let deniedPivot = try await app.sendRequest(.POST, "/api/v1/pivots", headers: nonmember) { request async throws in
@@ -376,6 +381,7 @@ final class PostgresNIOIntegrationTests: XCTestCase {
             return response.status
         }
         try await checkScopedPivot(fixture, app: app, dataset: dataset, broad: broad, restricted: restricted)
+        let scopeCursor = try await checkScopedFieldTools(fixture, app: app, dataset: dataset, broad: broad, restricted: restricted)
         let verified = try await verifyInitialCount()
         XCTAssertEqual(verified, .noContent)
         // Customer 145 is outside the account's original grant.
@@ -384,6 +390,9 @@ final class PostgresNIOIntegrationTests: XCTestCase {
             try JSONEncoder().encode([key: ["fixture-restricted": customers]]).write(to: policy, options: .atomic)
         }
         try narrow(to: ["141", "145"], key: key)
+        let staleCursor = URLQueryItem(name: "cursor", value: scopeCursor).query
+        let oldMembers = try await app.sendRequest(.GET, "\(detailPath)/fields/customer/members?\(staleCursor)", headers: restricted)
+        XCTAssertEqual(oldMembers.status, .badRequest)
         let revoked = try await verifyInitialCount()
         XCTAssertEqual(revoked, .notFound)
         let priorCount = try await app.sendRequest(.GET, "/api/v1/pivots/\(initial.queryId)", headers: restricted)
@@ -395,6 +404,82 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         _ = try await runCount(restricted, matches: expected.empty)
         try narrow(to: ["141"], key: "fixture:postgresql:other-source")
         _ = try await runCount(restricted, matches: expected.restricted)
+    }
+
+    private func checkScopedFieldTools(_ fixture: Fixture, app: Application, dataset: String,
+                                       broad: HTTPHeaders, restricted: HTTPHeaders) async throws -> String {
+        let route = "/api/v1/datasets/\(dataset)"
+        let source = "rowframe_fixture.sales_order_items"
+        try fixture.adminSQL("UPDATE \(source) SET customer_name = 'Café Supply' WHERE customer_number IN (141, 145)")
+        defer {
+            try? fixture.adminSQL("""
+                UPDATE \(source) SET customer_name = CASE customer_number
+                    WHEN 141 THEN 'Harbor Trail Supply' ELSE 'Juniper Market' END WHERE customer_number IN (141, 145)
+                """)
+        }
+        var restrictedCursor: String?
+        for (headers, customers, marchChannels) in [(broad, ["124", "141", "145"], ["store", "web"]),
+                                                   (restricted, ["124", "141"], ["store"])] {
+            var seen: [String] = []
+            var next: String?
+            repeat {
+                let query = [URLQueryItem(name: "limit", value: "1"), URLQueryItem(name: "cursor", value: next)].query
+                let response = try await app.sendRequest(.GET, "\(route)/fields/customer/members?\(query)", headers: headers)
+                XCTAssertEqual(response.status, .ok)
+                let page = try response.content.decode(MemberPage.self)
+                seen += page.members.map(\.id)
+                next = page.nextCursor
+                if customers.count == 2, restrictedCursor == nil { restrictedCursor = next }
+            } while next != nil && seen.count <= customers.count
+            XCTAssertEqual(seen, customers)
+            let search = URLQueryItem(name: "q", value: "CAFE\u{301}").query
+            let response = try await app.sendRequest(.GET, "\(route)/fields/customer/members?\(search)", headers: headers)
+            XCTAssertEqual(response.status, .ok)
+            let matches = try response.content.decode(MemberPage.self).members
+            XCTAssertEqual(matches.map(\.id), Array(customers.dropFirst()))
+            XCTAssertTrue(matches.allSatisfy { $0.label == "Café Supply" })
+
+            let inputs = """
+                [{"inputId":"order-period","lower":{"type":"date","value":"2024-03-01"},
+                  "upper":{"type":"date","value":"2024-03-31"}}]
+                """
+            let members = try await postJSON("""
+                {"q":"","limit":1,"inputs":\(inputs)}
+                """, to: "\(route)/fields/sales-channel/members", app: app, headers: headers)
+            XCTAssertEqual(members.status, .ok)
+            var page = try members.content.decode(MemberPage.self)
+            var values = page.members
+            if let cursor = page.nextCursor {
+                let nextPage = try await postJSON("""
+                    {"cursor":"\(cursor)","limit":1,"inputs":\(inputs)}
+                    """, to: "\(route)/fields/sales-channel/members", app: app, headers: headers)
+                page = try nextPage.content.decode(MemberPage.self)
+                values += page.members
+                XCTAssertNil(page.nextCursor)
+            }
+            XCTAssertEqual(try values.map { try XCTUnwrap($0.value?.scalar) }, marchChannels.map(PivotValue.text))
+
+            let month = "bucket.month." + DiscoveredDatasetID.encode("order_date")
+            let profile = try await postJSON("""
+                {"fieldIds":["customer","sales-channel","\(month)"],"inputs":\(inputs)}
+                """, to: "\(route)/field-profile", app: app, headers: headers)
+            XCTAssertEqual(profile.status, .ok)
+            let sample = try profile.content.decode(FieldProfileResponse.self)
+            XCTAssertEqual(sample.status, .available)
+            XCTAssertEqual(sample.sampleSize, marchChannels.count)
+            XCTAssertEqual(sample.fields?.map(\.sampledDistinctCount), [marchChannels.count, marchChannels.count, 1])
+            let allRows = try await postJSON("""
+                {"fieldIds":["sales-channel"],"inputs":[]}
+                """, to: "\(route)/field-profile", app: app, headers: headers)
+            let all = try allRows.content.decode(FieldProfileResponse.self)
+            XCTAssertEqual(all.sampleSize, customers.count == 2 ? 4 : 5)
+            XCTAssertEqual(all.fields?.first?.sampledDistinctCount, 3)
+        }
+        let cursor = try XCTUnwrap(restrictedCursor)
+        let query = URLQueryItem(name: "cursor", value: cursor).query
+        let borrowed = try await app.sendRequest(.GET, "\(route)/fields/customer/members?\(query)", headers: broad)
+        XCTAssertEqual(borrowed.status, .badRequest)
+        return cursor
     }
 
     private struct ScopedGroup: Hashable, Decodable {
@@ -599,7 +684,7 @@ final class PostgresNIOIntegrationTests: XCTestCase {
 
     private struct CatalogField: Decodable {
         let valueType: String
-        let sourceColumn: DatasetSourceColumn
+        let sourceColumn: DatasetSourceColumn?
     }
 
     private func checkPostgresColumns(_ app: Application, headers: HTTPHeaders, table: DatasetSummary, view: DatasetSummary) async throws {
@@ -608,20 +693,20 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         XCTAssertEqual(try detail.content.get(String.self, at: "source", "name"), table.source.name)
         XCTAssertEqual(try detail.content.get(String.self, at: "sourceType"), "table")
         XCTAssertEqual(try detail.content.get(String.self, at: "description"), table.description)
-        let fields = try detail.content.get([CatalogField].self, at: "fields")
-        XCTAssertEqual(fields.map(\.sourceColumn.name), ["Order ID", "Amount", "label", "is_paid", "shipped_on"])
-        XCTAssertEqual(fields.map(\.sourceColumn.position), [1, 2, 3, 4, 5])
+        let fields = try detail.content.get([CatalogField].self, at: "fields").filter { $0.sourceColumn != nil }
+        XCTAssertEqual(fields.compactMap { $0.sourceColumn?.name }, ["Order ID", "Amount", "label", "is_paid", "shipped_on"])
+        XCTAssertEqual(fields.compactMap { $0.sourceColumn?.position }, [1, 2, 3, 4, 5])
         XCTAssertEqual(fields.map(\.valueType), ["integer", "decimal", "text", "boolean", "date"])
-        XCTAssertEqual(fields.map(\.sourceColumn.nullable), [false, true, true, false, true])
-        XCTAssertEqual(fields.map(\.sourceColumn.dataType), ["bigint", "numeric(12,2)", "character varying(40)", "boolean", "date"])
-        XCTAssertEqual(fields.dropFirst().first?.sourceColumn.description, "Amount before tax.")
+        XCTAssertEqual(fields.compactMap { $0.sourceColumn?.nullable }, [false, true, true, false, true])
+        XCTAssertEqual(fields.compactMap { $0.sourceColumn?.dataType }, ["bigint", "numeric(12,2)", "character varying(40)", "boolean", "date"])
+        XCTAssertEqual(fields.dropFirst().first?.sourceColumn?.description, "Amount before tax.")
         let unsupported = try detail.content.get([DatasetSourceColumn].self, at: "unsupportedColumns")
         XCTAssertEqual(unsupported.map(\.name), ["metadata"])
         XCTAssertEqual(unsupported.map(\.dataType), ["jsonb"])
         let viewDetail = try await app.sendRequest(.GET, "/api/v1/datasets/\(view.id)", headers: headers)
         XCTAssertEqual(viewDetail.status, .ok)
         XCTAssertEqual(try viewDetail.content.get(String.self, at: "sourceType"), "view")
-        XCTAssertEqual(try viewDetail.content.get([CatalogField].self, at: "fields").map(\.sourceColumn.name), ["Order ID"])
+        XCTAssertEqual(try viewDetail.content.get([CatalogField].self, at: "fields").compactMap { $0.sourceColumn?.name }, ["Order ID"])
     }
 
     func testPostgresCuratedDefinitionsFollowTheActiveSourceAndColumnGrants() async throws {
@@ -833,6 +918,13 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         XCTAssertEqual(groupedResult.rows.filter { $0.members.first?.memberId == nil }.count, 1)
         XCTAssertEqual(groupedResult.cells.count, 5)
         XCTAssertEqual((groupedResult.totals.first { $0.rowLevel == 0 && $0.columnLevel == 0 }?.values.first ?? nil)?.value, "5")
+        let joinedChoices = try await postJSON("""
+            {"inputs":[]}
+            """, to: "/api/v1/datasets/\(routes.curated)/fields/\(badge)/members", app: app, headers: analyst)
+        XCTAssertEqual(joinedChoices.status, .ok)
+        let members = try joinedChoices.content.decode(MemberPage.self).members
+        XCTAssertEqual(members.map(\.id), ["null", "unmatched", "value.North", "value.Remote", "value.South"])
+        XCTAssertEqual(members.first?.value?.scalar, .member(MemberID("null")))
         try fixture.adminSQL(#"REVOKE SELECT (badge) ON rf64_joins."Location Directory" FROM rowframe_query"#)
         let narrowed = try await app.sendRequest(.GET, "/api/v1/datasets/\(routes.curated)", headers: analyst)
         XCTAssertEqual(narrowed.status, .ok)
@@ -973,8 +1065,8 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         XCTAssertEqual(try detail.content.get(Bool.self, at: "metadataOnly"), false)
         let fields = try detail.content.get([PublishedField].self, at: "fields")
         XCTAssertEqual(fields.first { $0.id == "field." + date }?.label, "Order received")
-        XCTAssertEqual(fields.first { $0.id == "field." + date }?.sourceColumn.name, "Order Date")
-        XCTAssertFalse(fields.contains { $0.sourceColumn.name == "private_note" })
+        XCTAssertEqual(fields.first { $0.id == "field." + date }?.sourceColumn?.name, "Order Date")
+        XCTAssertFalse(fields.contains { $0.sourceColumn?.name == "private_note" })
         XCTAssertEqual(try detail.content.get(String.self, at: "measures", 1, "label"), "Units sold")
         XCTAssertEqual(try detail.content.get(String.self, at: "measures", 2, "currencyFieldId"), "field." + currency)
         XCTAssertEqual(try detail.content.get(Int.self, at: "measures", 2, "decimalScale"), 2)
@@ -984,6 +1076,8 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         let outOfScope = try await app.sendRequest(.GET, detailPath, headers: restricted)
         XCTAssertEqual(outOfScope.status, .notFound)
         try await checkCuratedInput(app, analyst: analyst, datasetID: curated, date: date)
+        try await checkPostgresCalendar(app, workspace: workspace, sourceID: sourceID, admin: admin, analyst: analyst)
+        try await checkPostgresSearchAndSample(app, sourceID: sourceID, analyst: analyst)
 
         let boundProfile = try profiles.activeConnectionProfile(for: workspace.id)
         var alternate = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(boundProfile)) as? [String: Any])
@@ -1001,7 +1095,7 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         try fixture.adminSQL("REVOKE SELECT (public_note) ON rf63_sales.curated_orders FROM rowframe_query")
         let unrelated = try await app.sendRequest(.GET, detailPath, headers: analyst)
         XCTAssertEqual(unrelated.status, .ok)
-        XCTAssertFalse(try unrelated.content.get([PublishedField].self, at: "fields").contains { $0.sourceColumn.name == "public_note" })
+        XCTAssertFalse(try unrelated.content.get([PublishedField].self, at: "fields").contains { $0.sourceColumn?.name == "public_note" })
         try fixture.adminSQL("REVOKE SELECT (currency_code) ON rf63_sales.curated_orders FROM rowframe_query")
         let narrowed = try await app.sendRequest(.GET, detailPath, headers: analyst)
         XCTAssertEqual(narrowed.status, .unprocessableEntity)
@@ -1023,10 +1117,117 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         XCTAssertEqual(repairedDetail.status, .ok)
     }
 
+    private func postJSON(_ json: String, to path: String, app: Application, headers: HTTPHeaders) async throws -> XCTHTTPResponse {
+        try await app.sendRequest(.POST, path, headers: headers, body: ByteBuffer(bytes: Data(json.utf8))) { request async throws in
+            request.headers.contentType = .json
+        }
+    }
+
+    private func checkPostgresCalendar(_ app: Application, workspace: FixtureWorkspace, sourceID: String,
+                                       admin: HTTPHeaders, analyst: HTTPHeaders) async throws {
+        let source = DatasetSourceName(schema: "rf63_sales", name: "calendar_events")
+        let discovered = PostgresDatasetID(kind: .discovered, sourceID: sourceID, name: source).value
+        let curated = PostgresDatasetID(kind: .curated, sourceID: sourceID, name: source).value
+        let response = try await app.sendRequest(.GET, "/api/v1/datasets/\(discovered)", headers: analyst)
+        let discoveredFields = try response.content.get([CalendarField].self, at: "fields")
+        XCTAssertEqual(discoveredFields.first { $0.dateBucket?.sourceColumn == "event_at" }?.dateBucket?.timeZone, "UTC")
+        let draft = try JSONDecoder().decode(CuratedDatasetDraft.self, from: Data("""
+            {"label":"Event calendar","grain":"One row per event","fields":[],"inputs":[],
+             "measures":[{"measureId":"row-count","label":"Events","unit":"events"}],
+             "dateBuckets":{"calendar":"gregorian","timeZone":"America/New_York","fiscalYearStartMonth":4}}
+            """.utf8))
+        let published = try await sendJoinFixture(.PUT, "/api/v1/workspaces/\(workspace.rawValue)/dataset-definitions/\(discovered)",
+                                                  body: PublishFixture(definition: draft), app: app, headers: admin)
+        XCTAssertEqual(published.status, .ok)
+        let result = try await app.sendRequest(.GET, "/api/v1/datasets/\(curated)", headers: analyst)
+        let fields = try result.content.get([CalendarField].self, at: "fields")
+        let fixtures: [(String, DateBucketSourceType, String?)] = [
+            ("business_date", .date, nil), ("wall_at", .timestamp, "America/New_York"),
+            ("event_at", .timestamptz, "America/New_York"),
+        ]
+        let monthCounts = ["2024-02-01": "2024-02:1", "2024-03-01": "2024-03:4", "2024-04-01": "2024-04:1",
+                           "2024-11-01": "2024-11:3", "2024-12-01": "2024-12:1", "null": "NULL:1"]
+        let quarterCounts = ["2024-01-01": "FY2024 Q4:5", "2024-04-01": "FY2025 Q1:1", "2024-10-01": "FY2025 Q3:4", "null": "NULL:1"]
+        let fiscalYearCounts = ["2023-04-01": "FY2024:5", "2024-04-01": "FY2025:5", "null": "NULL:1"]
+        for (column, type, timeZone) in fixtures {
+            for (period, expected) in [(DateBucketPeriod.month, monthCounts), (.fiscalQuarter, quarterCounts), (.fiscalYear, fiscalYearCounts)] {
+                let field = try XCTUnwrap(fields.first { $0.dateBucket?.sourceColumn == column && $0.dateBucket?.period == period })
+                XCTAssertEqual(field.dateBucket?.sourceType, type)
+                XCTAssertEqual(field.dateBucket?.timeZone, timeZone)
+                XCTAssertEqual(field.dateBucket?.fiscalYearStartMonth, period.isFiscal ? 4 : nil)
+                let request = PivotRequest(datasetId: curated, rows: [field.id], columns: [], measures: ["row-count"], filters: [], inputs: [])
+                let accepted = try await sendJoinFixture(.POST, "/api/v1/pivots", body: request, app: app, headers: analyst)
+                let job = try await completedPivot(accepted.content.decode(PivotJobStatus.self).queryId, app: app, headers: analyst)
+                let pivot = try XCTUnwrap(job.result)
+                let counts = try pivot.cells.map { cell -> (String, String) in
+                    let member = try XCTUnwrap(pivot.rows[cell.row].members.first)
+                    let count = try XCTUnwrap(cell.values.first ?? nil)
+                    return (member.memberId ?? "null", "\(member.label):\(count.value)")
+                }
+                XCTAssertEqual(Dictionary(uniqueKeysWithValues: counts), expected)
+            }
+        }
+        let quarter = try XCTUnwrap(fields.first { $0.dateBucket?.sourceColumn == "event_at" && $0.dateBucket?.period == .fiscalQuarter })
+        let choices = try await postJSON("""
+            {"q":"FY2025 Q1","inputs":[]}
+            """, to: "/api/v1/datasets/\(curated)/fields/\(quarter.id)/members", app: app, headers: analyst)
+        XCTAssertEqual(choices.status, .ok)
+        let selected = try XCTUnwrap(choices.content.decode(MemberPage.self).members.first)
+        XCTAssertEqual(selected.id, "2024-04-01")
+        XCTAssertEqual(selected.value?.scalar, .member(MemberID("2024-04-01")))
+        let filtered = try await postJSON("""
+            {"datasetId":"\(curated)","rows":[],"columns":[],"measures":["row-count"],"inputs":[],
+             "filters":[{"fieldId":"\(quarter.id)","operator":"oneOf","values":[
+                 {"type":"member","value":"\(selected.id)"},{"type":"member","value":"null"}]}]}
+            """, to: "/api/v1/pivots", app: app, headers: analyst)
+        let job = try await completedPivot(filtered.content.decode(PivotJobStatus.self).queryId, app: app, headers: analyst)
+        XCTAssertEqual((job.result?.cells.first?.values.first ?? nil)?.value, "2")
+    }
+
+    private struct CalendarField: Decodable {
+        let id: String
+        let dateBucket: DateBucketMetadata?
+    }
+
+    private func checkPostgresSearchAndSample(_ app: Application, sourceID: String, analyst: HTTPHeaders) async throws {
+        func id(_ table: String) -> String {
+            PostgresDatasetID(kind: .discovered, sourceID: sourceID, name: .init(schema: "rf63_sales", name: table)).value
+        }
+        let sample = try await postJSON("""
+            {"fieldIds":["field.\(DiscoveredDatasetID.encode("sample_id"))"],"inputs":[]}
+            """, to: "/api/v1/datasets/\(id("profile_sample"))/field-profile", app: app, headers: analyst)
+        let profile = try sample.content.decode(FieldProfileResponse.self)
+        XCTAssertEqual(profile.sampleSize, 1_000)
+        XCTAssertEqual(profile.fields?.first?.sampledDistinctCount, 1_000)
+
+        let path = "/api/v1/datasets/\(id("search_sample"))/fields/field.\(DiscoveredDatasetID.encode("choice"))/members"
+        let first = try await app.sendRequest(.GET, path + "?limit=1", headers: analyst)
+        let nullPage = try first.content.decode(MemberPage.self)
+        XCTAssertEqual(nullPage.members.map(\.id), ["null"])
+        let cursor = try XCTUnwrap(nullPage.nextCursor)
+        let blankQuery = [URLQueryItem(name: "limit", value: "1"), URLQueryItem(name: "cursor", value: cursor)].query
+        let blank = try await app.sendRequest(.GET, path + "?" + blankQuery, headers: analyst)
+        XCTAssertEqual(try blank.content.decode(MemberPage.self).members.map(\.label), [""])
+        for (needle, count) in [("CAFÉ", 2), ("STRASSE", 1)] {
+            let query = URLQueryItem(name: "q", value: needle).query
+            let response = try await app.sendRequest(.GET, path + "?" + query, headers: analyst)
+            let matches = try response.content.decode(MemberPage.self).members
+            XCTAssertEqual(matches.count, count)
+            XCTAssertEqual(Set(matches.map(\.id)).count, count)
+        }
+        let longPage = try await app.sendRequest(.GET, path + "?q=zzz&limit=1", headers: analyst)
+        let firstLong = try longPage.content.decode(MemberPage.self)
+        XCTAssertEqual(firstLong.members.first?.label.count, 4096)
+        let longCursor = try XCTUnwrap(firstLong.nextCursor)
+        let nextQuery = [URLQueryItem(name: "q", value: "zzz"), URLQueryItem(name: "cursor", value: longCursor)].query
+        let nextPage = try await app.sendRequest(.GET, path + "?" + nextQuery, headers: analyst)
+        XCTAssertEqual(try nextPage.content.decode(MemberPage.self).members.first?.label.count, 4097)
+    }
+
     private struct PublishedField: Decodable {
         let id: String
         let label: String
-        let sourceColumn: DatasetSourceColumn
+        let sourceColumn: DatasetSourceColumn?
     }
 
     private func checkCuratedInput(_ app: Application, analyst: HTTPHeaders, datasetID: String, date: String) async throws {
@@ -1519,6 +1720,18 @@ private struct EngineRoutingTestProof: Content {
 private struct FixtureConnectionSettings: Content, Equatable {
     let profile: WorkspaceConnectionProfile
     let selections: [WorkspaceConnectionSelection]
+}
+
+private extension Array where Element == URLQueryItem {
+    var query: String {
+        var components = URLComponents()
+        components.queryItems = filter { $0.value != nil }
+        return (components.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
+    }
+}
+
+private extension URLQueryItem {
+    var query: String { [self].query }
 }
 
 private struct EngineRoutingTestSession: AsyncMiddleware {

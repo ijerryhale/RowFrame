@@ -22,6 +22,10 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
     private static let orderDate = FieldID("order-date")
     private static let quantity = FieldID("quantity-ordered")
     private static let orderPeriod = InputID("order-period")
+    private static let fixtureBuckets = PostgresDateBucket.periods(for: .standard).map {
+        PostgresDateBucket(sourceColumn: "order_date", sourceType: .date, period: $0, settings: .standard)
+    }
+
     private static let fixtureFields: [FieldID: PostgresPivotField] = [
         customer: .member(id: "customer_number", label: "customer_name"),
         productLine: .member(id: "product_line_id", label: "product_line"),
@@ -31,7 +35,7 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
     ]
 
     private func fixtureBinding() -> DatasetBinding {
-        let shared = Set([Self.customer, Self.salesChannel, Self.orderDate, Self.quantity])
+        let shared = Set([Self.customer, Self.salesChannel, Self.orderDate, Self.quantity] + Self.fixtureBuckets.map(\.id))
         let broad = shared.union([Self.productLine])
         let placements: Set<FieldPlacement> = [.rows, .columns, .filters]
         return DatasetBinding(
@@ -43,13 +47,13 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
                                   .init(id: Self.salesChannel, label: "Sales channel", valueType: .text, allowedPlacements: placements),
                                   .init(id: Self.orderDate, label: "Order date", valueType: .date, allowedPlacements: placements),
                                   .init(id: Self.quantity, label: "Quantity ordered", valueType: .integer, allowedPlacements: [.filters]),
-                              ], measures: [DatasetBinding.rowCount,
+                              ] + Self.fixtureBuckets.map { $0.definition(label: "Order date") }, measures: [DatasetBinding.rowCount,
                                 .init(id: MeasureID("sum-quantity-ordered"), label: "Quantity ordered",
                                       aggregation: .sum(Self.quantity), format: .decimal, unit: "units",
                                       validRollups: DatasetBinding.rollups, decimalScale: 0)],
                               inputs: [.init(id: Self.orderPeriod, label: "Order period", valueType: .date,
                                              isRequired: false, kind: .range)]),
-            revision: "3", viewName: Self.fixtureView.name,
+            revision: "4", viewName: Self.fixtureView.name,
             fields: [
                 Self.customer: .unsignedMember(id: "customer_number", label: "customer_name"),
                 Self.productLine: .unsignedMember(id: "product_line_id", label: "product_line"),
@@ -165,11 +169,11 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
                                              unsupportedColumns: definition.metadata.unsupportedColumns)
         let binding = DatasetBinding(definition: catalog, revision: "\(revision ?? "source").\(definition.catalogRevision).\(joined.revision)",
                                      viewName: name.name, fields: [:], inputs: definition.inputBindings, rowPolicy: .unrestricted,
-                                     fieldGrants: [access.role: Set(fieldMetadata.keys)], schema: name.schema,
+                                     fieldGrants: [access.role: Set(catalog.fields.map(\.id))], schema: name.schema,
                                      suggestedMeasures: definition.suggestedMeasures, joinPaths: joined.paths)
         let permissions = try rowPolicy.permissions(for: access, dataset: binding, sourceRevision: sourceRevision, postgresSourceID: sourceID)
-        var fields: [FieldID: PostgresPivotField] = [:]
-        for field in original.fields {
+        var fields: [FieldID: PostgresPivotField] = definition.buckets.mapValues(PostgresPivotField.dateBucket)
+        for field in original.fields where fields[field.id] == nil {
             guard let column = fieldMetadata[field.id] else { throw DatasetReadFailure.invalidPlan }
             fields[field.id] = .scalar(column.name, field.valueType)
         }
@@ -179,7 +183,12 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
             }
         }
         let queries = PostgresWorkspaceQuery(database: discovery.active.database, source: name, fields: fields)
-        let datasetSource = DatasetSource(name: name, queries: queries, metadata: metadata)
+        let fieldIDs = Set(original.fields.map(\.id))
+        let bucketMetadata = definition.buckets.mapValues { bucket in
+            let sourceField = FieldID("field." + DiscoveredDatasetID.encode(bucket.sourceColumn))
+            return bucket.metadata(sourceField: fieldIDs.contains(sourceField) ? sourceField : nil)
+        }
+        let datasetSource = DatasetSource(name: name, queries: queries, metadata: metadata, dateBuckets: bucketMetadata)
         return AuthorizedDataset(catalog: catalog, published: binding, source: datasetSource, permissions: permissions)
     }
 
@@ -187,9 +196,12 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
         let published = fixtureBinding()
         guard let catalog = published.catalog(for: access.role) else { throw WorkspaceDatasets.notFound }
         let permissions = try rowPolicy.permissions(for: access, dataset: published, sourceRevision: sourceRevision, postgresSourceID: sourceID)
+        var fields = Self.fixtureFields
+        let buckets = Dictionary(uniqueKeysWithValues: Self.fixtureBuckets.map { ($0.id, $0.metadata(sourceField: Self.orderDate)) })
+        for bucket in Self.fixtureBuckets { fields[bucket.id] = .dateBucket(bucket) }
         let queries = PostgresWorkspaceQuery(database: discovery.active.database, source: Self.fixtureView,
-                                             fields: Self.fixtureFields, verifyColumns: true)
-        let source = DatasetSource(name: Self.fixtureView, queries: queries)
+                                             fields: fields, verifyColumns: true)
+        let source = DatasetSource(name: Self.fixtureView, queries: queries, dateBuckets: buckets)
         return AuthorizedDataset(catalog: catalog, published: published, source: source, permissions: permissions)
     }
 }

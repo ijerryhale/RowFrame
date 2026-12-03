@@ -49,10 +49,21 @@ struct DatasetSourceMetadata: Sendable {
     let unsupportedColumns: [DatasetSourceColumn]
 }
 
+struct DateBucketMetadata: Content {
+    let sourceColumn: String
+    let sourceFieldId: String?
+    let sourceType: DateBucketSourceType
+    let period: DateBucketPeriod
+    let calendar: DateBucketSettings.Calendar
+    let timeZone: String?
+    let fiscalYearStartMonth: Int?
+}
+
 struct DatasetSource: Sendable {
     let name: DatasetSourceName
     let queries: any WorkspaceQueries
     var metadata: DatasetSourceMetadata? = nil
+    var dateBuckets: [FieldID: DateBucketMetadata] = [:]
 }
 
 typealias WorkspaceRead<Result: Sendable> = @Sendable (DatasetReadControl, any EventLoop, Logger) async throws -> Result

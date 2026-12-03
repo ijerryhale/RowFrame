@@ -218,8 +218,7 @@ struct PivotRoutes: Sendable {
         let access = try request.auth.require(WorkspaceAccess.self)
         let dataset = try await datasets.resolve(request.parameters.get("datasetId"), for: access, on: request.eventLoop)
         let field = FieldID(try request.parameters.require("fieldId"))
-        guard dataset.catalog.fields.contains(where: { $0.id == field && (inputs == nil || $0.allowedPlacements.contains(.filters)) }),
-              dataset.published.fields[field] != nil else {
+        guard dataset.catalog.fields.contains(where: { $0.id == field && (inputs == nil || $0.allowedPlacements.contains(.filters)) }) else {
             throw APIProblem(.notFound, code: "field_not_found", message: "Searchable field not found.")
         }
         let selections = try PivotRequest.inputDefinitions(inputs ?? [])

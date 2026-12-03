@@ -538,7 +538,10 @@ paths:
     get:
       operationId: searchMembers
       summary: Search authorized members by ID or label
-      description: Matches a literal substring within the caller's permitted rows and returns members in ascending member ID order. Date buckets return the NULL choice first, followed by period start dates.
+      description: >
+        Searches within the caller's permitted rows. MySQL matches a literal substring and returns ascending member IDs.
+        PostgreSQL matches case-folded Unicode substrings and orders by the stored member key, with null first and text in byte order.
+        Date buckets place null first, followed by period start dates.
       security: [{ SessionCookie: [] }]
       parameters:
         - name: q
@@ -572,7 +575,9 @@ paths:
     post:
       operationId: searchFilterMembers
       summary: Search filter choices using the current dataset inputs
-      description: Applies row permissions and the supplied inputs. Return the preceding page's cursor with the same search text and inputs. Each choice includes the typed value for the pivot filter.
+      description: >
+        Applies row permissions and the supplied inputs. Use the preceding page's cursor with the same search text and inputs.
+        Choices include typed filter values when available. Use isNull for a scalar null.
       security: [{ SessionCookie: [] }]
       parameters:
         - { $ref: '#/components/parameters/CSRFHeader' }
@@ -2016,7 +2021,7 @@ components:
           minLength: 1
           maxLength: 64
           pattern: '^[A-Za-z0-9_+/\-]+$'
-          description: Reporting IANA time zone for TIMESTAMP columns. DATE columns retain their stored calendar days.
+          description: Reporting IANA time zone for MySQL TIMESTAMP and PostgreSQL timestamptz values. PostgreSQL timestamps without time zone and date columns retain their stored calendar days.
         fiscalYearStartMonth: { type: integer, minimum: 1, maximum: 12 }
     DateBucket:
       type: object
@@ -2029,7 +2034,7 @@ components:
         sourceFieldId:
           description: Catalog field ID of the underlying date when it is available as a dimension.
           $ref: '#/components/schemas/Identifier'
-        sourceType: { type: string, enum: [date, timestamp] }
+        sourceType: { type: string, enum: [date, timestamp, timestamptz] }
         period: { type: string, enum: [month, quarter, year, fiscalMonth, fiscalQuarter, fiscalYear] }
         timeZone: { type: string }
         fiscalYearStartMonth: { type: integer, minimum: 1, maximum: 12 }

@@ -149,7 +149,8 @@ function SharedDefinitionForm({ dataset, initial, connection, engine, onPublishe
   const dateBuckets: NonNullable<CuratedDatasetDraft["dateBuckets"]> =
     draft.dateBuckets ?? { calendar: "gregorian", timeZone: "UTC" };
   const hasDateBuckets = dataset.fields.some(({ dateBucket }) => dateBucket);
-  const hasTimestampBuckets = dataset.fields.some(({ dateBucket }) => dateBucket?.sourceType === "timestamp");
+  const hasTimestampBuckets = dataset.fields.some(({ dateBucket }) =>
+    mysql ? dateBucket?.sourceType === "timestamp" : dateBucket?.sourceType === "timestamptz");
 
   function update(changes: Partial<CuratedDatasetDraft>) {
     setDraft((current) => ({ ...current, ...changes }));
@@ -210,7 +211,9 @@ function SharedDefinitionForm({ dataset, initial, connection, engine, onPublishe
               </select>
             </label>
           </div>
-          <p>Calendar buckets use the Gregorian calendar. The reporting time zone applies to timestamp columns.</p>
+          <p>Calendar buckets use the Gregorian calendar. {mysql
+            ? "The reporting time zone applies to timestamp columns."
+            : "The reporting time zone applies to timestamps with time zone."}</p>
         </details>}
         <details>
           <summary>Field labels</summary>
