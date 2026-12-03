@@ -146,6 +146,7 @@ actor WorkspaceConnectionSetup {
         }
         let message: String
         switch (engine, error) {
+        case (.postgresql, .engineUnavailable): message = "PostgreSQL connection activation is paused by the server operator."
         case (.postgresql, .targetNotAllowed): message = "The PostgreSQL host and port are outside the approved network policy."
         case (.postgresql, .trustUnavailable): message = "Check the server-side PostgreSQL CA reference."
         case (.postgresql, .tlsVerificationFailed): message = "Verify the PostgreSQL certificate chain and hostname."

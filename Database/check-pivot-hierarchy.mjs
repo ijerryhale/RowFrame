@@ -39,7 +39,7 @@ function checkPaths(paths, detail, depth) {
   return byKey;
 }
 
-export function compareHierarchy(result, { rows, columns, measures, source, sql }) {
+export function compareHierarchy(result, { rows, columns, measures, source, sql, engine = "mysql" }) {
   const hierarchy = result.hierarchy;
   assert.equal(Boolean(hierarchy), rows.length > 1 || columns.length > 1);
   const rowPaths = hierarchy && checkPaths(hierarchy.rowPaths, result.rows, rows.length);
@@ -54,13 +54,15 @@ export function compareHierarchy(result, { rows, columns, measures, source, sql 
       const measureAliases = measures.map((_, index) => `m${index}`);
       const group = [...rowAliases, ...colAliases];
       // Serialize aggregates before their derived columns can narrow decimal precision.
-      const exactMeasures = measures.map((measure) => `CAST(${measure} AS CHAR(90) CHARACTER SET ascii)`);
+      const postgres = engine === "postgresql";
+      const exactMeasures = measures.map((measure) => postgres ? `CAST(${measure} AS text)` : `CAST(${measure} AS CHAR(90) CHARACTER SET ascii)`);
       const expressions = [...rows.slice(0, rowLevel), ...columns.slice(0, columnLevel), ...exactMeasures];
       const projection = [...group, ...measureAliases].map((alias, index) => `${expressions[index]} AS ${alias}`).join(", ");
-      const selectGroups = group.length ? "SELECT SQL_BIG_RESULT" : "SELECT";
+      const selectGroups = group.length && !postgres ? "SELECT SQL_BIG_RESULT" : "SELECT";
       const groupBy = group.length ? " GROUP BY " + group.join(", ") : "";
-      const json = (aliases) => "JSON_ARRAY(" + aliases.map((alias) => `CAST(${alias} AS CHAR)`).join(", ") + ")";
-      const select = `SELECT JSON_ARRAY(${rowLevel}, ${columnLevel}, ${json(rowAliases)}, ${json(colAliases)}, JSON_ARRAY(${measureAliases.join(", ")}))`;
+      const array = postgres ? "json_build_array" : "JSON_ARRAY";
+      const json = (aliases) => `${array}(${aliases.map((alias) => `CAST(${alias} AS ${postgres ? "text" : "CHAR"})`).join(", ")})`;
+      const select = `SELECT ${array}(${rowLevel}, ${columnLevel}, ${json(rowAliases)}, ${json(colAliases)}, ${array}(${measureAliases.join(", ")}))`;
       const scopedSource = typeof source === "function" ? source(rowLevel, columnLevel) : source;
       expected.push(...sql(`${select} FROM (${selectGroups} ${projection} FROM ${scopedSource}${groupBy}) reference`).map((line) =>
         JSON.stringify(JSON.parse(line))));

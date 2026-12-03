@@ -34,6 +34,10 @@ across service restarts.
 For the Safari and Edge workflow and performance budgets, run the browser
 qualification after building the release. [Browser qualification](rf53-browser-qualification.md)
 
+Use the mixed-engine qualification to run the same browser budgets with both
+reporting engines and rehearse pausing new PostgreSQL activations.
+[Mixed-engine staging qualification](rf73-mixed-staging-qualification.md)
+
 ## Prepare the instance
 
 Package the binary, Swift resource bundles, and compiled web assets together.

@@ -18,8 +18,8 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 mode=${1:-}
-if [[ $# -gt 1 || ( -n "$mode" && "$mode" != --mysql-only && "$mode" != --staging && "$mode" != --pilot-sql && "$mode" != --qualify ) ]]; then
-    printf 'Usage: bash Database/check-release.sh [--mysql-only|--staging|--pilot-sql|--qualify]\n' >&2
+if [[ $# -gt 1 || ( -n "$mode" && "$mode" != --mysql-only && "$mode" != --staging && "$mode" != --pilot-sql && "$mode" != --qualify && "$mode" != --qualify-mixed ) ]]; then
+    printf 'Usage: bash Database/check-release.sh [--mysql-only|--staging|--pilot-sql|--qualify|--qualify-mixed]\n' >&2
     exit 2
 fi
 export ROWFRAME_TEST_MYSQL_VERSION=26.10.0.1
@@ -31,7 +31,7 @@ if [[ ! -x "$ROWFRAME_MYSQL_VERIFIER" ]]; then
     exit 1
 fi
 
-if [[ "$mode" == --qualify ]]; then
+if [[ "$mode" == --qualify || "$mode" == --qualify-mixed ]]; then
     : "${ROWFRAME_OIDC_TRUST_FILE:?Use the PEM CA already trusted by Safari for the loopback certificate.}"
     export ROWFRAME_TLS_CERT="${ROWFRAME_TLS_CERT:-$PWD/.tls/localhost.pem}"
     export ROWFRAME_TLS_KEY="${ROWFRAME_TLS_KEY:-$PWD/.tls/localhost-key.pem}"
@@ -46,7 +46,7 @@ fi
 export NODE_EXTRA_CA_CERTS="$ROWFRAME_OIDC_TRUST_FILE"
 
 case "$mode" in
-    --staging|--pilot-sql|--qualify)
+    --staging|--pilot-sql|--qualify|--qualify-mixed)
         bash Database/check-workspace-workflow.sh "$mode"
         ;;
     ''|--mysql-only)

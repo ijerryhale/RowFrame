@@ -93,6 +93,7 @@ struct WorkspaceConnectionProfiles: Sendable {
     private let fixturePort: Int
     private let network: WorkspaceNetworkPolicy
     private let resourcesFile: String?
+    private let postgresActivationEnabled: Bool
     var curatedDirectory: URL { directory.appendingPathComponent("datasets", isDirectory: true) }
     private var resources: Resources? {
         resourcesFile.flatMap { try? readMySQLSettings(Resources.self, from: URL(fileURLWithPath: $0)) }
@@ -106,6 +107,7 @@ struct WorkspaceConnectionProfiles: Sendable {
         fixturePort = port
         network = .init(file: environment["ROWFRAME_MYSQL_NETWORK_POLICY_FILE"], fixtureHost: host, fixturePort: port)
         resourcesFile = environment["ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE"]
+        postgresActivationEnabled = environment["ROWFRAME_POSTGRES_ACTIVATION_ENABLED"] != "0"
     }
 
     func activeMySQLConnection(for workspace: WorkspaceID) throws -> WorkspaceMySQLConnection {
@@ -141,7 +143,8 @@ struct WorkspaceConnectionProfiles: Sendable {
         var fixture = workspace.fixture.map { [fixtureProfile(for: $0).selection] } ?? []
         if workspace.fixture != nil, case .mysql = current { fixture.append(current.selection) }
         return (fixture + configured).filter {
-            Self.isReference($0.tlsTrust) && Self.isReference($0.secretRef) && unique.insert($0).inserted
+            ($0.engine != .postgresql || postgresActivationEnabled) &&
+                Self.isReference($0.tlsTrust) && Self.isReference($0.secretRef) && unique.insert($0).inserted
         }
     }
 
@@ -262,6 +265,7 @@ struct WorkspaceConnectionProfiles: Sendable {
             }
             return .mysql(connection)
         case .postgresql(let postgres):
+            guard postgresActivationEnabled else { throw MySQLProfileError.engineUnavailable }
             return .postgresql(try postgresConnection(postgres, for: workspace))
         }
     }

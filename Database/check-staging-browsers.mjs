@@ -70,10 +70,21 @@ async function caller(browser, account, workspace) {
   }) };
 }
 
-async function prepare(browser, workspace) {
+async function prepare(browser, workspace, sql, engine) {
   const operator = await caller(browser, "sales-operator", workspace);
   const analyst = await caller(browser, "sales-analyst", workspace);
-  const publication = dataset("source", groupingSource);
+  const ids = new Map();
+  if (engine === "postgresql") {
+    const { datasets } = await json(await analyst.get("/api/v1/datasets"), 200);
+    for (const source of [gridSource, groupingSource]) {
+      const match = datasets.find(({ id, label }) => id.startsWith("postgres-source.") && label === source);
+      assert.ok(match, `Expected the PostgreSQL source ${source}`);
+      ids.set(source, match.id);
+    }
+  } else {
+    for (const source of [gridSource, groupingSource]) ids.set(source, dataset("source", source));
+  }
+  const publication = ids.get(groupingSource);
   await json(await operator.write("PUT", `/api/v1/workspaces/${workspace}/dataset-definitions/${publication}`, { definition: {
     label: "Grouping benchmark", grain: "One row per benchmark sample item", fields: [], inputs: [],
     measures: groupingMeasures.map((measureId, index) => ({ measureId,
@@ -88,7 +99,7 @@ async function prepare(browser, workspace) {
     const target = entry.sample ? `${groupingSource} WHERE sample = ${entry.sample}` : gridSource;
     assert.deepEqual(sql(`SELECT COUNT(*) FROM ${target}`), [String(entry.inputRows)]);
     const definition = savedDefinition({
-      datasetId: dataset(entry.sample ? "curated" : "source", entry.source), rows: entry.rows.map(field),
+      datasetId: entry.sample ? publication.replace("source.", "curated.") : ids.get(entry.source), rows: entry.rows.map(field),
       columns: entry.columns.map(field), measures: entry.sample ? groupingMeasures : gridMeasures,
       filters: entry.sample ? [{ fieldId: field("sample"), operator: "equals", value: { type: "integer", value: String(entry.sample) } }] : [],
       inputs: [],
@@ -99,9 +110,12 @@ async function prepare(browser, workspace) {
       assert.ok(query.status !== "failed", JSON.stringify(query));
       return query.status === "completed" && query.result;
     }, `${entry.name} query result`);
-    const keys = (names) => names.map((name) => entry.sample || name.endsWith("_item") ? "BINARY " + name : name);
+    const keys = (names) => engine === "postgresql" ? names :
+      names.map((name) => entry.sample || name.endsWith("_item") ? "BINARY " + name : name);
+    const aggregates = engine === "postgresql" ?
+      ["SUM(amount)", "COUNT(*)", "ROUND(AVG(amount::numeric(38,16)), 6)", "COUNT(DISTINCT customer)"] : groupingSQL;
     compareHierarchy(result, { rows: keys(entry.rows), columns: keys(entry.columns),
-      measures: entry.sample ? groupingSQL : gridSQL, source: target, sql });
+      measures: entry.sample ? aggregates : gridSQL, source: target, sql, engine });
     const report = await json(await analyst.write("POST", "/api/v1/reports", { name: entry.name, definition }), 201);
     saved.push({ ...entry, id: report.id });
   }
@@ -110,7 +124,7 @@ async function prepare(browser, workspace) {
 
 const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 
-async function checkBrowser(browser, app, workspace, certificate, entries) {
+async function checkBrowser(browser, app, workspace, certificate, entries, sql, engine) {
   await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, clickAt, rendererMemory }) => {
     const wait = (fn, ...args) => until(() => evaluate(fn, ...args), "Waiting for " + fn.toString());
     const select = (selector, value) => wait((selector, value) => {
@@ -188,7 +202,8 @@ async function checkBrowser(browser, app, workspace, certificate, entries) {
         ...(entry.scroll ? { frameP95Ms: median(samples.map(({ scroll }) => scroll.p95Ms)), memoryMiB: median(samples.map(({ memoryMiB }) => memoryMiB)) } : {}) };
       const limits = { fetchMs: entry.fetchMs, layoutMs: budgets.layoutMs,
         ...(entry.scroll ? { frameP95Ms: budgets.frameP95Ms, memoryMiB: budgets.memoryMiB[browser] } : {}) };
-      console.log("RF53 benchmark", JSON.stringify({ browser, fixture: entry.name, inputRows: entry.inputRows, result, limits, samples }));
+      console.log(engine === "mysql" ? "RF53 benchmark" : "RF73 benchmark",
+        JSON.stringify({ engine, browser, fixture: entry.name, inputRows: entry.inputRows, result, limits, samples }));
       for (const [metric, limit] of Object.entries(limits)) {
         if (!Number.isFinite(result[metric]) || result[metric] > limit) {
           violations.push(`${entry.name} ${metric}: ${result[metric]} exceeds limit ${limit} or is unavailable`);
@@ -246,7 +261,7 @@ async function checkBrowser(browser, app, workspace, certificate, entries) {
     } finally {
       sql(`UPDATE ${gridSource} SET sample_value = sample_value - 0.05 WHERE id = 1`);
     }
-    console.log(`RF53 ${browser} passed configured sign-in, native pointer and keyboard grid navigation, exact copy, reopen, and saved refresh.`);
+    console.log(`${engine} ${browser} passed configured sign-in, native pointer and keyboard grid navigation, exact copy, reopen, and saved refresh.`);
     assert.deepEqual(violations, [], `${browser} exceeded a performance budget`);
   }, { measureMemory: true });
 }
@@ -259,15 +274,15 @@ function enterGrid(selector, wait) {
   }, selector);
 }
 
-export async function qualifyBrowsers({ browser, app, workspace, certificate }) {
-  const entries = await prepare(browser, workspace);
+export async function qualifyBrowsers({ browser, app, workspace, certificate, engine = "mysql", referenceSQL = sql }) {
+  const entries = await prepare(browser, workspace, referenceSQL, engine);
   const failures = [];
   for (const name of ["safari", "edge"]) {
     try {
-      await checkBrowser(name, app, workspace, certificate, entries);
+      await checkBrowser(name, app, workspace, certificate, entries, referenceSQL, engine);
     } catch (error) {
       failures.push(new Error(`${name} qualification failed`, { cause: error }));
     }
   }
-  if (failures.length) throw new AggregateError(failures, "RF53 browser qualification failed");
+  if (failures.length) throw new AggregateError(failures, `${engine} browser qualification failed`);
 }

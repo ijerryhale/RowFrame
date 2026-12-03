@@ -21,13 +21,15 @@ import { configureWorkspaceDatabases } from "../Database/check-configured-worksp
 import { until, withDesktop } from "../Database/fixture-desktop.mjs";
 import { checkPilotSQL, pilotOperators, pilotRestriction } from "../Database/check-pilot-sql.mjs";
 import { qualifyBrowsers } from "../Database/check-staging-browsers.mjs";
+import { benchmarkPostgresGrouping, postgresBenchmarkSQL } from "../Database/postgres-grouping-benchmark.mjs";
 import { savedDefinition } from "../Database/report-fixture.mjs";
 import { FixtureBrowser, signIn } from "./fixture-browser.mjs";
 import { startProvider } from "./provider.mjs";
 
 const [, , work, mode] = process.argv;
 const pilot = mode === "--pilot-sql";
-const qualification = mode === "--qualify";
+const mixed = mode === "--qualify-mixed";
+const qualification = mode === "--qualify" || mixed;
 const { ROWFRAME_MYSQL_TEST_ADMIN_CNF: adminConfig, ROWFRAME_TLS_CERT: certificate } = process.env;
 assert.ok(work && adminConfig && certificate, "Run the disposable staging rehearsal through Database/check-release.sh.");
 const workspace = "sales-staging";
@@ -43,6 +45,10 @@ const roster = [
 ].map(([workspace, subject, displayName, role]) => ({ workspace, issuer, subject, displayName, role }));
 const operators = pilot ? pilotOperators : qualification ? pilotOperators.filter(({ role }) => role === "administrator") : [];
 roster.push(...operators.map((member) => ({ ...member, workspace, issuer })));
+if (mixed) {
+  roster.push(...roster.filter(({ subject }) => ["sales-analyst", "sales-operator"].includes(subject))
+    .map((member) => ({ ...member, workspace: review })));
+}
 const workspaces = [{ id: workspace, label: "Sales staging", environment: "test",
   ...(pilot ? { restrictedSources: [pilotRestriction] } : {}) },
   { id: review, label: "Sales review", environment: "test" }];
@@ -83,6 +89,23 @@ const schemas = qualification ? ["rowframe_catalog", "rowframe_grouping"] : unde
 const env = { ...process.env, ...configureWorkspaceDatabases(state, workspaces.map(({ id }) => id), schemas),
   ROWFRAME_OIDC_CONFIG_FILE: config };
 delete env.ROWFRAME_FIXTURE_ROW_POLICY_FILE;
+const postgresReferences = { tlsTrust: "pg-staging-ca", secretRef: "pg-staging-reader" };
+const postgresProfile = { engine: "postgresql", name: "Staging PostgreSQL", host: "localhost",
+  port: Number(env.ROWFRAME_TEST_POSTGRES_PORT), database: "rowframe_fixture", schema: "rowframe_fixture", ...postgresReferences,
+  allowedSchemas: ["rowframe_catalog", "rowframe_grouping"],
+  allowedViews: [{ schema: "rowframe_fixture", view: "approved_order_details" }] };
+if (mixed) {
+  env.ROWFRAME_POSTGRES_ACTIVATION_ENABLED = "1";
+  const resources = JSON.parse(readFileSync(env.ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE));
+  resources.trust[postgresReferences.tlsTrust] = join(env.ROWFRAME_TEST_POSTGRES_FIXTURE, "tls", "ca.pem");
+  resources.secrets[postgresReferences.secretRef] = { username: "rowframe_query",
+    passwordFile: join(env.ROWFRAME_TEST_POSTGRES_FIXTURE, "reporting-password") };
+  write(env.ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE, JSON.stringify(resources));
+  const network = JSON.parse(readFileSync(env.ROWFRAME_MYSQL_NETWORK_POLICY_FILE));
+  network.push({ engine: "postgresql", host: postgresProfile.host, port: postgresProfile.port, address: "127.0.0.1",
+    workspaceProfiles: { [workspace]: [postgresReferences], [review]: [postgresReferences] } });
+  write(env.ROWFRAME_MYSQL_NETWORK_POLICY_FILE, JSON.stringify(network));
+}
 const release = (name) => join(work, "releases", name);
 const executable = (name) => join(release(name), "RowFrameService");
 for (const { id } of workspaces) {
@@ -99,10 +122,10 @@ function browser() {
 }
 
 let service, provider;
-async function startRelease(slot, seconds = "3600") {
+async function startRelease(slot, seconds = "3600", overrides = {}) {
   const directory = release(slot);
   const child = spawn(executable(slot), ["serve", "--env", "production", "--hostname", "127.0.0.1", "--port", "8447"], {
-    cwd: directory, env: { ...env, ROWFRAME_WEB_ROOT: join(directory, "web"), ROWFRAME_SESSION_LIFETIME_SECONDS: seconds },
+    cwd: directory, env: { ...env, ...overrides, ROWFRAME_WEB_ROOT: join(directory, "web"), ROWFRAME_SESSION_LIFETIME_SECONDS: seconds },
     stdio: ["ignore", "pipe", "pipe"],
   });
   service = { child, closed: once(child, "close") };
@@ -143,12 +166,16 @@ async function json(response, status) {
 }
 
 async function analyst(client = browser()) {
-  await signIn(client, "sales-analyst", workspace);
+  return signedIn(workspace, "sales-analyst", client);
+}
+
+async function signedIn(id, account, client = browser()) {
+  await signIn(client, account, id);
   const session = await json(await client.request(sessionPath), 200);
   assert.equal(session.status, "signedIn");
   assert.equal(session.user.issuer, issuer);
-  assert.equal(session.user.id, "sales-analyst");
-  assert.equal(session.workspace.id, workspace);
+  assert.equal(session.user.id, account);
+  assert.equal(session.workspace.id, id);
   return {
     get: (path) => client.request(path),
     write: (method, path, body, revision) => client.request(path, { method,
@@ -163,11 +190,55 @@ async function analyst(client = browser()) {
 async function refresh(owner, path, report) {
   const { queryId, report: received } = await json(await owner.write("POST", path + "/refresh"), 202);
   assert.deepEqual(received, report);
+  await assertCount(owner, queryId, expectedCount);
+}
+
+async function assertCount(owner, queryId, count) {
   const result = await until(async () => {
     const query = await json(await owner.get(`/api/v1/pivots/${queryId}`), 200);
     return query.status === "completed" && query.result;
-  }, "Staged saved report did not refresh");
-  assert.deepEqual(result.cells, [{ row: 0, column: 0, values: [{ type: "integer", value: expectedCount }] }]);
+  }, "Staged pivot did not complete");
+  assert.deepEqual(result.cells, [{ row: 0, column: 0, values: [{ type: "integer", value: count }] }]);
+}
+
+async function rehearseActivationPause() {
+  const connection = (id) => `/api/v1/workspaces/${id}/connection`;
+  const admin = await signedIn(review, "sales-operator");
+  const active = await json(await admin.write("PUT", connection(review), postgresProfile), 200);
+  assert.deepEqual(active.profile, postgresProfile);
+  const original = await json(await (await analyst()).write("POST", reports, input), 201);
+  const path = `${reports}/${original.id}`;
+  await stopRelease();
+  await startRelease("initial", "3600", { ROWFRAME_POSTGRES_ACTIVATION_ENABLED: "0" });
+
+  for (const id of [workspace, review]) {
+    const operator = await signedIn(id, "sales-operator");
+    const settings = await json(await operator.get(connection(id)), 200);
+    assert.equal(settings.profile.engine, id === review ? "postgresql" : "mysql");
+    assert.ok(settings.selections.every(({ engine }) => engine !== "postgresql"));
+    for (const [method, suffix] of [["POST", "/test"], ["PUT", ""]]) {
+      const outcome = await json(await operator.write(method, connection(id) + suffix, postgresProfile), 422);
+      assert.equal(outcome.code, "connection_engine_unavailable");
+    }
+  }
+  const mysqlAnalyst = await analyst();
+  const run = await json(await mysqlAnalyst.write("POST", "/api/v1/pivots", input.definition.pivot), 202);
+  await assertCount(mysqlAnalyst, run.queryId, expectedCount);
+  assert.deepEqual(await json(await mysqlAnalyst.get(path), 200), original);
+  await refresh(mysqlAnalyst, path, original);
+
+  const pgAnalyst = await signedIn(review, "sales-analyst");
+  const { datasets } = await json(await pgAnalyst.get("/api/v1/datasets"), 200);
+  const approved = datasets.find(({ label }) => label === "rowframe_fixture.approved_order_details");
+  assert.ok(approved);
+  const pgRun = await json(await pgAnalyst.write("POST", "/api/v1/pivots", { ...input.definition.pivot, datasetId: approved.id }), 202);
+  await assertCount(pgAnalyst, pgRun.queryId, postgresBenchmarkSQL("SELECT COUNT(*) FROM rowframe_fixture.approved_order_details")[0]);
+  await stopRelease();
+  await startRelease("initial");
+  const resumed = await signedIn(review, "sales-operator");
+  const tested = await json(await resumed.write("POST", connection(review) + "/test", postgresProfile), 200);
+  assert.match(tested.tlsVersion, /^TLSv1\.[23]$/);
+  console.log("RF73 staging recovery passed. Pausing PostgreSQL activation preserved the active PostgreSQL profile and MySQL sign-in, Run, and saved Refresh.");
 }
 
 async function checkBrowser(report, lifetime) {
@@ -321,7 +392,20 @@ try {
     await checkPilotSQL({ browser, workspace });
   } else if (qualification) {
     await startRelease("initial");
-    await qualifyBrowsers({ browser, app, workspace, certificate });
+    if (mixed) {
+      await rehearseActivationPause();
+      benchmarkPostgresGrouping(postgresBenchmarkSQL);
+    }
+    const plans = [{ workspace }, ...(mixed ? [{ workspace: review, engine: "postgresql", referenceSQL: postgresBenchmarkSQL }] : [])];
+    const failures = [];
+    for (const plan of plans) {
+      try {
+        await qualifyBrowsers({ browser, app, certificate, ...plan });
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length) throw new AggregateError(failures, "Browser qualification failed");
   } else {
     await checkDeployment();
   }

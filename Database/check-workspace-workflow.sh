@@ -21,12 +21,12 @@ umask 077
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 unset ROWFRAME_OIDC_CONFIG_FILE
 if [[ $# -gt 1 ]]; then
-    printf 'Usage: bash Database/check-workspace-workflow.sh [--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql|--qualify|--postgres-driver|--mixed-smoke|--postgres-browser=safari|--postgres-browser=edge]\n' >&2
+    printf 'Usage: bash Database/check-workspace-workflow.sh [--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql|--qualify|--qualify-mixed|--postgres-driver|--mixed-smoke|--postgres-browser=safari|--postgres-browser=edge]\n' >&2
     exit 2
 fi
 verification_mode=${1:-}
 case "$verification_mode" in
-    ''|--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql|--qualify|--postgres-driver|--mixed-smoke|--postgres-browser=safari|--postgres-browser=edge) ;;
+    ''|--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql|--qualify|--qualify-mixed|--postgres-driver|--mixed-smoke|--postgres-browser=safari|--postgres-browser=edge) ;;
     *) printf 'Unknown verification mode: %s\n' "$verification_mode" >&2; exit 2 ;;
 esac
 
@@ -55,7 +55,7 @@ node --input-type=module - "$verification_mode" <<'JS'
 import { createServer } from "node:net";
 const mode = process.argv[2];
 const httpsPorts = mode === "--postgres-driver" ? [] :
-  ["--staging", "--pilot-sql", "--qualify"].includes(mode) ? [8446, 8447] : [8443, 8444, 8445];
+  ["--staging", "--pilot-sql", "--qualify", "--qualify-mixed"].includes(mode) ? [8446, 8447] : [8443, 8444, 8445];
 const ports = [...httpsPorts, Number(process.env.ROWFRAME_MYSQL_PORT)];
 for (const port of ports) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid fixture port.");
@@ -192,7 +192,7 @@ case "$verification_mode" in
         ROWFRAME_TEST_MIXED_ENGINES=1 ROWFRAME_MYSQL_VERIFIER="$verifier" bash Database/check-postgres-fixture.sh --mixed-smoke
         exit
         ;;
-    --staging|--pilot-sql|--qualify)
+    --staging|--pilot-sql|--qualify|--qualify-mixed)
         bash Service/package-release.sh "$work/releases/initial"
         if [[ "$verification_mode" == --staging ]]; then
             bash Service/package-release.sh "$work/releases/candidate"
@@ -202,7 +202,11 @@ case "$verification_mode" in
             "${mysql[@]}" < Database/grid-benchmark-fixture.sql
             "${mysql[@]}" < Database/grouping-benchmark-fixture.sql
         fi
-        node Identity/check-staging.mjs "$work" "$verification_mode"
+        if [[ "$verification_mode" == --qualify-mixed ]]; then
+            ROWFRAME_TEST_STAGING_WORK="$work" bash Database/check-postgres-fixture.sh --qualify-mixed
+        else
+            node Identity/check-staging.mjs "$work" "$verification_mode"
+        fi
         exit
         ;;
 esac

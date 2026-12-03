@@ -17,12 +17,12 @@ umask 077
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 if [[ $# -gt 1 ]]; then
-    printf 'Usage: bash Database/check-postgres-fixture.sh [--driver|--mixed-smoke|--browser=safari|--browser=edge]\n' >&2
+    printf 'Usage: bash Database/check-postgres-fixture.sh [--driver|--mixed-smoke|--grouping-benchmark|--qualify-mixed|--browser=safari|--browser=edge]\n' >&2
     exit 2
 fi
 case ${1:-} in
-    ''|--driver|--mixed-smoke|--browser=safari|--browser=edge) ;;
-    *) printf 'Usage: bash Database/check-postgres-fixture.sh [--driver|--mixed-smoke|--browser=safari|--browser=edge]\n' >&2; exit 2 ;;
+    ''|--driver|--mixed-smoke|--grouping-benchmark|--qualify-mixed|--browser=safari|--browser=edge) ;;
+    *) printf 'Unknown PostgreSQL fixture mode: %s\n' "$1" >&2; exit 2 ;;
 esac
 with_report_store=false
 if [[ ${1:-} == --driver || ${1:-} == --mixed-smoke ]]; then
@@ -135,6 +135,14 @@ printf 'Approved view over verified TLS: 5 rows totaling 734.35. Restricted SQL 
 printf 'Base-table reads, view writes, object creation, and plaintext connections denied.\n'
 
 export ROWFRAME_TEST_POSTGRES_FIXTURE="$work" ROWFRAME_TEST_POSTGRES_PORT="$port" ROWFRAME_TEST_POSTGRES_PSQL="$bin/psql"
+if [[ ${1:-} == --grouping-benchmark || ${1:-} == --qualify-mixed ]]; then
+    "${admin[@]}" -d rowframe_fixture -f Database/postgres-benchmark-fixture.sql
+    if [[ $1 == --grouping-benchmark ]]; then
+        node --input-type=module -e 'import { benchmarkPostgresGrouping, postgresBenchmarkSQL } from "./Database/postgres-grouping-benchmark.mjs"; benchmarkPostgresGrouping(postgresBenchmarkSQL);'
+    else
+        node Identity/check-staging.mjs "${ROWFRAME_TEST_STAGING_WORK:?Run the mixed release qualification.}" --qualify-mixed
+    fi
+fi
 if [[ ${1:-} == --browser=* ]]; then
     node Database/check-mixed-browser.mjs "${1#*=}"
 fi
