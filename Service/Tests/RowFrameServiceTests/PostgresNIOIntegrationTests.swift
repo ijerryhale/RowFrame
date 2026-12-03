@@ -1504,11 +1504,21 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         XCTAssertEqual(result.measures.last?.currencyCode, "USD")
     }
 
-    func testMySQLAndPostgresReportsShareOneStoreAcrossWorkspaces() async throws {
+    func testMySQLAndPostgresReportsShareMySQLStoreAcrossWorkspaces() async throws {
+        try await verifyMixedReportStore(engine: nil)
+    }
+
+    func testMySQLAndPostgresReportsSharePostgresStoreAcrossWorkspaces() async throws {
+        try await verifyMixedReportStore(engine: .postgresql)
+    }
+
+    private func verifyMixedReportStore(engine: ConnectionEngine?) async throws {
         let fixture = try Fixture()
         guard ProcessInfo.processInfo.environment["ROWFRAME_TEST_MIXED_ENGINES"] == "1" else {
             throw XCTSkip("Run Database/check-workspace-workflow.sh --postgres-driver.")
         }
+        let store = try XCTUnwrap(ReportStoreConfiguration.open(engine: engine?.rawValue))
+        XCTAssertEqual(store is PostgresReportStore, engine == .postgresql)
         let mysqlWorkspace = FixtureWorkspace.development
         let postgresWorkspace = FixtureWorkspace.test
         let profiles = try fixture.savedPostgresProfile(for: postgresWorkspace)
@@ -1538,7 +1548,7 @@ final class PostgresNIOIntegrationTests: XCTestCase {
                                                          RequireCSRF(origin: origin))
             DatasetRoutes(datasets: datasets).register(on: routes)
             pivots.register(on: routes)
-            ReportRoutes(pivots: pivots).register(on: routes)
+            ReportRoutes(pivots: pivots, store: store).register(on: routes)
 
             let mysql = await headers(mysqlWorkspace)
             let postgres = await headers(postgresWorkspace)
@@ -1552,8 +1562,8 @@ final class PostgresNIOIntegrationTests: XCTestCase {
 
             let initial = try await runAndSaveMixedReports(app, fixture: fixture, mysql: mysql, postgres: postgres,
                                                            mysqlDefinition: mysqlDefinition, pgDefinition: pgDefinition)
-            try assertMixedReportsInMySQL(fixture, mysql: initial.mysql, postgres: initial.postgres)
-            try await assertReportCredentialsAreSeparated(fixture)
+            try await assertStoredMixedReports(fixture, initial: initial, engine: engine)
+            if engine == nil { try await assertReportCredentialsAreSeparated(fixture) }
 
             let reopenedMySQL = await headers(mysqlWorkspace)
             let reopenedPostgres = await headers(postgresWorkspace)
@@ -1563,7 +1573,9 @@ final class PostgresNIOIntegrationTests: XCTestCase {
                                               otherWorkspace: reopenedMySQL, otherOwner: headers(postgresWorkspace, .testAdmin))
 
             try await refreshAfterFixtureChanges(app, fixture: fixture, mysql: reopenedMySQL, postgres: reopenedPostgres, initial: initial)
-            try assertMixedReportsInMySQL(fixture, mysql: initial.mysql, postgres: initial.postgres)
+            try await assertStoredMixedReports(fixture, initial: initial, engine: engine)
+            try await assertReportEdits(app, store: store, report: initial.mysql, workspace: mysqlWorkspace, headers: reopenedMySQL)
+            try await assertReportEdits(app, store: store, report: initial.postgres, workspace: postgresWorkspace, headers: reopenedPostgres)
             XCTAssertEqual(try profiles.activeConnectionProfile(for: postgresWorkspace.id), configured)
             try await app.asyncShutdown()
         } catch {
@@ -1664,7 +1676,90 @@ final class PostgresNIOIntegrationTests: XCTestCase {
                 XCTAssertEqual(unavailable.status, .notFound)
                 XCTAssertEqual(try unavailable.content.decode(APIErrorBody.self).code, "report_not_found")
             }
+            var deniedWrite = denied
+            deniedWrite.replaceOrAdd(name: "If-Match", value: report.entityTag)
+            let deletion = try await app.sendRequest(.DELETE, path, headers: deniedWrite)
+            XCTAssertEqual(deletion.status, .notFound)
         }
+    }
+
+    private func assertReportEdits(_ app: Application, store: any ReportStore, report: SavedReport,
+                                   workspace: FixtureWorkspace, headers: HTTPHeaders) async throws {
+        let path = "/api/v1/reports/\(report.id)"
+        func matching(_ report: SavedReport) -> HTTPHeaders {
+            var requestHeaders = headers
+            requestHeaders.replaceOrAdd(name: "If-Match", value: report.entityTag)
+            return requestHeaders
+        }
+        func saved(_ response: XCTHTTPResponse, status: HTTPStatus = .ok) throws -> SavedReport {
+            XCTAssertEqual(response.status, status, response.body.getString(at: 0, length: response.body.readableBytes) ?? "")
+            let result = try response.content.decode(SavedReport.self)
+            XCTAssertEqual(UUID(uuidString: result.id)?.uuidString.lowercased(), result.id)
+            XCTAssertNotNil(result.updatedAt.range(of: #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$"#, options: .regularExpression))
+            XCTAssertEqual(response.headers.first(name: "ETag"), result.entityTag)
+            return result
+        }
+        let definition = ReportDefinition(formatVersion: 2, pivot: report.definition.pivot,
+            display: .init(memberLabels: .id, measureAxis: .columns, excludeZeros: false), layout: report.definition.layout)
+        let update = SaveReportRequest(name: "Edited sales", definition: definition)
+        let updated = try saved(try await sendJoinFixture(.PUT, path, body: update, app: app, headers: matching(report)))
+        XCTAssertEqual(updated.id, report.id)
+        XCTAssertEqual(updated.name, update.name)
+        XCTAssertGreaterThan(updated.updatedAt, report.updatedAt)
+        XCTAssertEqual(try encodedReport(updated.definition), try encodedReport(definition))
+
+        let rename = ReportNameRequest(name: "Renamed sales")
+        let renamed = try saved(try await sendJoinFixture(.PATCH, path, body: rename, app: app, headers: matching(updated)))
+        XCTAssertEqual(renamed.id, report.id)
+        XCTAssertEqual(renamed.name, rename.name)
+        XCTAssertGreaterThan(renamed.updatedAt, updated.updatedAt)
+        XCTAssertEqual(try encodedReport(renamed.definition), try encodedReport(definition))
+
+        let copyName = ReportNameRequest(name: "Copied sales")
+        let copied = try saved(try await sendJoinFixture(.POST, path + "/duplicate", body: copyName, app: app,
+                                                         headers: matching(renamed)), status: .created)
+        XCTAssertNotEqual(copied.id, report.id)
+        XCTAssertEqual(copied.name, copyName.name)
+        XCTAssertEqual(try encodedReport(copied.definition), try encodedReport(definition))
+        let copyPath = "/api/v1/reports/\(copied.id)"
+        let reopened = try saved(try await app.sendRequest(.GET, copyPath, headers: headers))
+        XCTAssertEqual(reopened.entityTag, copied.entityTag)
+        let deleted = try await app.sendRequest(.DELETE, copyPath, headers: matching(copied))
+        XCTAssertEqual(deleted.status, .noContent)
+        let absent = try await app.sendRequest(.GET, copyPath, headers: headers)
+        XCTAssertEqual(absent.status, .notFound)
+
+        // Both edits use the same snapshot, reaching the store's conditional write even if one commits first.
+        let identity = OIDCIdentity(issuer: workspace.provider.issuer, subject: FixtureAccount.analyst.rawValue)
+        let owner = ReportOwner(try XCTUnwrap(workspace.access(for: identity)))
+        let eventLoop = loop
+        @Sendable func compete(_ name: String) async throws -> SavedReport? {
+            do {
+                return try await store.rename(renamed, name: name, owner: owner, on: eventLoop)
+            } catch ReportStoreError.changed {
+                return nil
+            }
+        }
+        async let left = compete("Edit from first connection")
+        async let right = compete("Edit from second connection")
+        let winners = try await [left, right].compactMap { $0 }
+        XCTAssertEqual(winners.count, 1)
+        let winningReport = try XCTUnwrap(winners.first)
+        XCTAssertGreaterThan(winningReport.updatedAt, renamed.updatedAt)
+        let current = try saved(try await app.sendRequest(.GET, path, headers: headers))
+        XCTAssertEqual(current.entityTag, winningReport.entityTag)
+        XCTAssertEqual(current.name, winningReport.name)
+        let staleDelete = try await app.sendRequest(.DELETE, path, headers: matching(renamed))
+        XCTAssertEqual(staleDelete.status, .preconditionFailed)
+        XCTAssertEqual(try staleDelete.content.decode(APIErrorBody.self).code, "report_changed")
+        let finalDelete = try await app.sendRequest(.DELETE, path, headers: matching(current))
+        XCTAssertEqual(finalDelete.status, .noContent)
+
+        let list = try await app.sendRequest(.GET, "/api/v1/reports", headers: headers)
+        XCTAssertEqual(list.status, .ok)
+        let ids = try list.content.decode(ReportList.self).reports.map(\.id)
+        XCTAssertFalse(ids.contains(report.id))
+        XCTAssertFalse(ids.contains(copied.id))
     }
 
     private func refreshAfterFixtureChanges(_ app: Application, fixture: Fixture, mysql: HTTPHeaders, postgres: HTTPHeaders,
@@ -1784,13 +1879,31 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         let storedDataset: String
     }
 
-    private func assertMixedReportsInMySQL(_ fixture: Fixture, mysql: SavedReport, postgres: SavedReport) throws {
+    private func assertStoredMixedReports(_ fixture: Fixture, initial: MixedSavedReports, engine: ConnectionEngine?) async throws {
+        let (mysql, postgres) = (initial.mysql, initial.postgres)
         let ids = try [mysql.id, postgres.id].map { try XCTUnwrap(UUID(uuidString: $0)).uuidString.lowercased() }
-        let result = try fixture.mysqlSQL("""
-            SELECT JSON_ARRAYAGG(JSON_OBJECT('id', id, 'workspace', workspace_id, 'issuer', owner_issuer, 'owner', owner_id,
-                'dataset', dataset_id, 'storedDataset', JSON_UNQUOTE(JSON_EXTRACT(definition, '$.pivot.datasetId'))))
-            FROM rowframe_reports.saved_reports WHERE id IN ('\(ids[0])', '\(ids[1])')
-            """)
+        let result: Data
+        if engine == .postgresql {
+            let password = try String(contentsOfFile: fixture.path("report-store-password"), encoding: .utf8)
+                .trimmingCharacters(in: .newlines)
+            let database = try LocalPostgres(hostname: "localhost", address: .init(ipAddress: "127.0.0.1", port: fixture.port),
+                                             username: "rowframe_report_store", database: "rowframe_reports", password: password,
+                                             caPath: fixture.path("tls/ca.pem"))
+            let json = try await database.withReadOnlyTransaction(on: loop) { connection in
+                try await self.scalar("""
+                    SELECT json_agg(json_build_object('id', id, 'workspace', workspace_id, 'issuer', owner_issuer, 'owner', owner_id,
+                        'dataset', dataset_id, 'storedDataset', definition->'pivot'->>'datasetId'))::text
+                    FROM rowframe_reports.saved_reports WHERE id IN (\(ids[0])::text::uuid, \(ids[1])::text::uuid)
+                    """, as: String.self, on: connection)
+            }
+            result = Data(json.utf8)
+        } else {
+            result = try fixture.mysqlSQL("""
+                SELECT JSON_ARRAYAGG(JSON_OBJECT('id', id, 'workspace', workspace_id, 'issuer', owner_issuer, 'owner', owner_id,
+                    'dataset', dataset_id, 'storedDataset', JSON_UNQUOTE(JSON_EXTRACT(definition, '$.pivot.datasetId'))))
+                FROM rowframe_reports.saved_reports WHERE id IN ('\(ids[0])', '\(ids[1])')
+                """)
+        }
         let stored = try JSONDecoder().decode([StoredReportScope].self, from: result)
         XCTAssertEqual(stored.count, 2)
         for (report, workspace) in [(mysql, FixtureWorkspace.development), (postgres, .test)] {
@@ -1811,7 +1924,7 @@ final class PostgresNIOIntegrationTests: XCTestCase {
     private func assertReportCredentialsAreSeparated(_ fixture: Fixture) async throws {
         let reader = try LocalMySQL(username: "rowframe_query", database: "rowframe_fixture",
                                     passwordKey: "ROWFRAME_MYSQL_QUERY_PASSWORD_FILE", defaultPasswordPath: ".mysql/query-password")
-        let writer = try LocalMySQL(username: MySQLReportStore.username, database: "rowframe_reports",
+        let writer = try LocalMySQL(username: ReportStoreConfiguration.username, database: "rowframe_reports",
                                     passwordKey: "ROWFRAME_MYSQL_REPORT_PASSWORD_FILE", defaultPasswordPath: ".mysql/report-password")
         func requireDenied(_ query: String, using account: LocalMySQL) async throws {
             let connection = try await account.open(on: loop)
@@ -1864,7 +1977,7 @@ final class PostgresNIOIntegrationTests: XCTestCase {
             WorkspaceConnectionSetup(profiles: profiles).register(on: routes)
             DatasetRoutes(datasets: datasets).register(on: routes)
             pivots.register(on: routes)
-            ReportRoutes(pivots: pivots).register(on: routes)
+            ReportRoutes(pivots: pivots, store: try MySQLReportStore()).register(on: routes)
             let fixture = try await checkMixedEngineRoundTrip(app, headers: headers, workspace: workspace,
                                                              mysql: mysql, postgres: postgres, otherPostgres: otherPostgres)
             try await checkMixedReportRestoration(app, headers: headers, fixture: fixture, workspace: workspace, postgres: postgres)

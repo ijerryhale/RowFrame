@@ -83,6 +83,9 @@ cat > "$data/pg_hba.conf" <<'CONFIG'
 local   all               rowframe_fixture_admin                         trust
 hostssl rowframe_fixture  rowframe_query          127.0.0.1/32           scram-sha-256
 CONFIG
+if [[ ${1:-} == --driver ]]; then
+    printf 'hostssl rowframe_reports rowframe_report_store 127.0.0.1/32 scram-sha-256\n' >> "$data/pg_hba.conf"
+fi
 
 "$bin/pg_ctl" -D "$data" -s -w -t 15 -l "$work/postgresql.log" start ||
     { cat "$work/postgresql.log" >&2; exit 1; }
@@ -124,6 +127,27 @@ printf 'Approved view over verified TLS: 5 rows totaling 734.35. Restricted SQL 
 printf 'Base-table reads, view writes, object creation, and plaintext connections denied.\n'
 
 if [[ ${1:-} == --driver ]]; then
+    "${admin[@]}" -d postgres -c 'CREATE DATABASE rowframe_reports;'
+    writer_password=$(openssl rand -hex 32)
+    printf "CREATE ROLE rowframe_report_store LOGIN PASSWORD '%s';\n" "$writer_password" | "${admin[@]}" -d postgres
+    printf '%s\n' "$writer_password" > "$work/report-store-password"
+    unset writer_password
+    "${admin[@]}" -d rowframe_reports -f Database/postgres-report-store.sql
+    "${admin[@]}" -d rowframe_reports <<'SQL'
+REVOKE ALL ON DATABASE rowframe_reports FROM PUBLIC;
+GRANT CONNECT ON DATABASE rowframe_reports TO rowframe_report_store;
+GRANT USAGE ON SCHEMA rowframe_reports TO rowframe_report_store;
+GRANT SELECT, INSERT, UPDATE, DELETE ON rowframe_reports.saved_reports TO rowframe_report_store;
+SQL
+    store_privileges=$("${admin[@]}" -At -d rowframe_reports -c "SELECT
+        has_database_privilege('rowframe_query', 'rowframe_reports', 'CONNECT'),
+        has_database_privilege('rowframe_report_store', 'rowframe_fixture', 'CONNECT'),
+        has_schema_privilege('rowframe_report_store', 'rowframe_reports', 'CREATE'),
+        has_table_privilege('rowframe_report_store', 'rowframe_reports.saved_reports', 'TRUNCATE');")
+    if [[ "$store_privileges" != 'f|f|f|f' ]]; then
+        printf 'Unexpected reporting or report-store privileges: %s\n' "$store_privileges" >&2
+        exit 1
+    fi
     "${admin[@]}" -d rowframe_fixture -f Database/postgres-catalog-fixture.sql
     "${admin[@]}" -d rowframe_fixture -f Database/postgres-join-fixture.sql > "$work/join-fixture.log" 2>&1 ||
         { cat "$work/join-fixture.log" >&2; exit 1; }
@@ -144,11 +168,14 @@ if [[ ${1:-} == --driver ]]; then
     printf '[{"host":"127.0.0.1","port":%s,"address":"127.0.0.1"}]\n' "$mysql_port" > "$work/mysql-network.json"
     status=0
     ROWFRAME_TEST_POSTGRES_FIXTURE="$work" ROWFRAME_TEST_POSTGRES_PORT="$port" ROWFRAME_TEST_POSTGRES_PSQL="$bin/psql" \
+        ROWFRAME_POSTGRES_REPORT_STORE_HOST=localhost ROWFRAME_POSTGRES_REPORT_STORE_ADDRESS=127.0.0.1 \
+        ROWFRAME_POSTGRES_REPORT_STORE_PORT="$port" ROWFRAME_POSTGRES_REPORT_STORE_CA="$work/tls/ca.pem" \
+        ROWFRAME_POSTGRES_REPORT_STORE_PASSWORD_FILE="$work/report-store-password" \
         ROWFRAME_MYSQL_HOST=127.0.0.1 ROWFRAME_MYSQL_PORT="$mysql_port" \
         ROWFRAME_MYSQL_PROFILE_DIR="$work/mysql-profiles" ROWFRAME_MYSQL_NETWORK_POLICY_FILE="$work/mysql-network.json" \
         swift test --package-path Service --force-resolved-versions --filter PostgresNIOIntegrationTests > "$work/driver.log" 2>&1 || status=$?
 
-    if grep -Fq -f "$work/reporting-password" -e 'rf68-private-filter-e42d' -e 'rf68-private-result-78a2' \
+    if grep -Fq -f "$work/reporting-password" -f "$work/report-store-password" -e 'rf68-private-filter-e42d' -e 'rf68-private-result-78a2' \
         -e 'rf68-private-server-error-1c79' "$work/driver.log"; then
         printf 'PostgreSQL driver diagnostics exposed a protected fixture value.\n' >&2
         exit 1

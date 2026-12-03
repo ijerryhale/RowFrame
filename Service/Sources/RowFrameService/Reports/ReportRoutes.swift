@@ -95,7 +95,7 @@ struct ReportList: Content {
 
 struct ReportRoutes: Sendable {
     let pivots: PivotRoutes
-    private let store = try? MySQLReportStore()
+    let store: (any ReportStore)?
     private static let forbidden = APIProblem(.forbidden, code: "report_forbidden", message: "This account cannot access the saved report.")
     private static let changed = APIProblem(.preconditionFailed, code: "report_changed", message: "The saved report changed. Reopen it and try again.")
 
@@ -307,7 +307,7 @@ struct ReportRoutes: Sendable {
         return name
     }
 
-    private func withStore<T>(_ perform: (MySQLReportStore) async throws -> T) async throws -> T {
+    private func withStore<T>(_ perform: (any ReportStore) async throws -> T) async throws -> T {
         guard let store else {
             throw APIProblem(.serviceUnavailable, code: "report_store_unavailable", message: "The report store is not configured.")
         }

@@ -184,7 +184,7 @@ struct WorkspaceConnectionProfiles: Sendable {
         let secret = profile.secretRef == "fixture-reporting"
             ? ReportingSecret(username: "rowframe_query", passwordFile: Environment.get("ROWFRAME_MYSQL_QUERY_PASSWORD_FILE") ?? ".mysql/query-password")
             : resources?.secrets[profile.secretRef]
-        guard let secret, !secret.username.isEmpty, secret.username != MySQLReportStore.username,
+        guard let secret, !secret.username.isEmpty, secret.username != ReportStoreConfiguration.username,
               let password = try? LocalMySQL.password(from: secret.passwordFile) else {
             throw MySQLProfileError.credentialsUnavailable
         }
@@ -206,7 +206,7 @@ struct WorkspaceConnectionProfiles: Sendable {
         try requireConfiguredSelection(.postgresql(profile), for: workspace)
         let resources = self.resources
         guard let secret = resources?.secrets[profile.secretRef], !secret.username.isEmpty,
-              secret.username != MySQLReportStore.username, let password = try? LocalMySQL.password(from: secret.passwordFile) else {
+              secret.username != ReportStoreConfiguration.username, let password = try? LocalMySQL.password(from: secret.passwordFile) else {
             throw MySQLProfileError.credentialsUnavailable
         }
         guard let caPath = resources?.trust[profile.tlsTrust],

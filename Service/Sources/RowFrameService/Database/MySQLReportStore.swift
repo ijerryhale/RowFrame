@@ -15,35 +15,18 @@ import MySQLKit
 import NIOCore
 import Vapor
 
-enum ReportStoreError: Error {
-    case notFound
-    case invalidRecord
-    case changed
-}
-
-struct ReportOwner: Sendable {
-    private let workspaceID: String
-    private let issuer: String
-    private let subject: String
-
-    init(_ access: WorkspaceAccess) {
-        workspaceID = access.workspace.rawValue
-        issuer = access.identity.issuer
-        subject = access.identity.subject
-    }
-
-    fileprivate var bindings: [MySQLData] {
+private extension ReportOwner {
+    var bindings: [MySQLData] {
         [.init(string: workspaceID), .init(string: issuer), .init(string: subject)]
     }
 }
 
-struct MySQLReportStore: Sendable {
-    static let username = "rowframe_report_store"
+struct MySQLReportStore: ReportStore {
     private let mysql: LocalMySQL
 
     init() throws {
         mysql = try LocalMySQL(
-            username: Self.username, database: "rowframe_reports",
+            username: ReportStoreConfiguration.username, database: "rowframe_reports",
             passwordKey: "ROWFRAME_MYSQL_REPORT_PASSWORD_FILE", defaultPasswordPath: ".mysql/report-password"
         )
     }
@@ -164,11 +147,7 @@ struct MySQLReportStore: Sendable {
               let json = row.column("definition")?.string else {
             throw ReportStoreError.invalidRecord
         }
-        let definition = try JSONDecoder().decode(ReportDefinition.self, from: Data(json.utf8))
-        guard definition.isSupported, definition.pivot.datasetId == dataset else {
-            throw ReportStoreError.invalidRecord
-        }
-        return SavedReport(id: id, name: name, updatedAt: updatedAt, definition: definition)
+        return try SavedReport(storedID: id, name: name, datasetID: dataset, updatedAt: updatedAt, json: json)
     }
 
     private static func encode(_ definition: ReportDefinition) throws -> MySQLData {

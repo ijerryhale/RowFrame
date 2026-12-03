@@ -26,14 +26,17 @@ struct BrowserAuthRoutes: Sendable {
     private let sessions: BrowserSessions
     private let pivots: PivotRoutes
     private let connectionSetup: WorkspaceConnectionSetup
+    private let reportStore: (any ReportStore)?
     private let sessionLifetime: Int
 
-    init(authentication: BrowserAuthentication, sessionLifetime: Int, rowPolicy: WorkspaceRowPolicy) {
+    init(authentication: BrowserAuthentication, sessionLifetime: Int, rowPolicy: WorkspaceRowPolicy,
+         reportStore: (any ReportStore)?) {
         let profiles = WorkspaceConnectionProfiles()
         let pivots = PivotRoutes(datasets: .init(rowPolicy: rowPolicy, profiles: profiles))
         self.authentication = authentication
         self.pivots = pivots
         connectionSetup = WorkspaceConnectionSetup(profiles: profiles)
+        self.reportStore = reportStore
         self.sessionLifetime = sessionLifetime
         sessions = BrowserSessions(jobs: pivots.jobs, lifetime: sessionLifetime, authentication: authentication)
     }
@@ -52,7 +55,7 @@ struct BrowserAuthRoutes: Sendable {
         let signedIn = api.grouped(RequireBrowserSession(sessions: sessions), RequireCSRF(origin: authentication.origin))
         DatasetRoutes(datasets: pivots.datasets).register(on: signedIn)
         pivots.register(on: signedIn)
-        ReportRoutes(pivots: pivots).register(on: signedIn)
+        ReportRoutes(pivots: pivots, store: reportStore).register(on: signedIn)
         connectionSetup.register(on: signedIn)
         signedIn.post("session", "sign-out") { request -> Response in
             let session = try request.auth.require(BrowserSession.self)

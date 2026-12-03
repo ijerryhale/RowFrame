@@ -94,7 +94,9 @@ enum RowFrameService {
         let sessionLifetime = try BrowserSessions.configuredLifetime()
         let rowPolicy = WorkspaceRowPolicy(file: Environment.get("ROWFRAME_FIXTURE_ROW_POLICY_FILE"),
                                            memberships: authentication.memberships)
-        BrowserAuthRoutes(authentication: authentication, sessionLifetime: sessionLifetime, rowPolicy: rowPolicy).register(on: app, v1: v1)
+        let reportStore = try ReportStoreConfiguration.open()
+        BrowserAuthRoutes(authentication: authentication, sessionLifetime: sessionLifetime, rowPolicy: rowPolicy,
+                          reportStore: reportStore).register(on: app, v1: v1)
         v1.get("health") { _ in
             HealthResponse(status: "ok", service: RowFrameCore.productName)
         }

@@ -197,9 +197,22 @@ struct LocalPostgres: Sendable {
     func withReadOnlyTransaction<Result: Sendable>(
         on loop: any EventLoop, milliseconds: Int = Self.statementMilliseconds, _ run: (PostgresConnection) async throws -> Result
     ) async throws -> Result {
+        try await withTransaction(on: loop, begin: "BEGIN READ ONLY", milliseconds: milliseconds, run)
+    }
+
+    func withWriteTransaction<Result: Sendable>(
+        on loop: any EventLoop, _ run: (PostgresConnection) async throws -> Result
+    ) async throws -> Result {
+        try await withTransaction(on: loop, begin: "BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE",
+                                  milliseconds: Self.statementMilliseconds, run)
+    }
+
+    private func withTransaction<Result: Sendable>(
+        on loop: any EventLoop, begin: PostgresQuery, milliseconds: Int, _ run: (PostgresConnection) async throws -> Result
+    ) async throws -> Result {
         let transportBudget = TimeAmount.milliseconds(Int64(milliseconds) + 1_000)
         return try await withConnection(on: loop, operationTimeout: transportBudget) { connection in
-            _ = try await connection.reportingRows("BEGIN READ ONLY")
+            _ = try await connection.reportingRows(begin)
             let lockMilliseconds = max(1, milliseconds / 2)
             let statementTimeout = PostgresQuery(unsafeSQL: "SET LOCAL statement_timeout = '\(milliseconds)ms'")
             let lockTimeout = PostgresQuery(unsafeSQL: "SET LOCAL lock_timeout = '\(lockMilliseconds)ms'")

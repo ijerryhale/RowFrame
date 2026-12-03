@@ -178,12 +178,12 @@ POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
 ```
 
 Use both disposable database fixtures to verify mixed-engine workspaces
-and connection switching. One service runs a MySQL workspace and a PostgreSQL
-workspace and saves both reports in the MySQL report store. The check reopens
-the reports in new sessions, changes rows in each source, and compares the
-refreshed results with independent SQL. It also checks that earlier jobs,
-result proofs, and cursors stay invalid after returning to a previous
-connection.
+and connection switching. The check runs one MySQL workspace and one
+PostgreSQL workspace with each report store in turn. It reopens reports in
+new sessions, verifies concurrent edits and owner and workspace isolation,
+and compares results after changes to each source with independent SQL.
+It also checks that earlier jobs, result proofs, and cursors stay invalid
+after returning to a previous connection.
 
 ```sh
 POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
@@ -1069,15 +1069,17 @@ catalog and ownership. The API returns an `ETag` for the revision you opened.
 Updates, renames, duplicates, and deletes require that value in `If-Match`.
 If another tab changed the report, reopen it to get the current revision.
 
-A mixed-engine deployment uses one MySQL report store for both reporting
-engines. `ROWFRAME_MYSQL_HOST`, `ROWFRAME_MYSQL_PORT`, and
-`ROWFRAME_MYSQL_CA` configure the store's endpoint and TLS trust.
+Each RowFrame service uses one report store for every workspace, including
+workspaces that use different reporting engines. Saving writes the definition
+to the store. Refresh runs that definition on the workspace's active
+reporting connection using the approved read-only credential.
+
+MySQL is the default. Set `ROWFRAME_REPORT_STORE_ENGINE=mysql` to select it
+explicitly. `ROWFRAME_MYSQL_HOST`, `ROWFRAME_MYSQL_PORT`, and
+`ROWFRAME_MYSQL_CA` configure the MySQL store's endpoint and TLS trust.
 `ROWFRAME_MYSQL_REPORT_PASSWORD_FILE` supplies the password for
 `rowframe_report_store`, which needs read and write access to
-`rowframe_reports.saved_reports`. Use approved read-only credentials for
-the data connections in **Connection setup**. Saving writes the definition
-to the store. Refresh runs that definition on the workspace's active
-reporting connection.
+`rowframe_reports.saved_reports`.
 
 The disposable workflow verifies report refresh against SQL, versioned
 settings, concurrent writes, report actions, and isolation across owners and
@@ -1085,6 +1087,44 @@ workspaces. For a manual refresh check, run the workflow with `--browser` and
 use its printed environment settings with
 `bash Database/check-browser-refresh.sh`. The script temporarily adds a
 `0.05` Camping & Shelter item for customer 124 and removes it after the refresh.
+
+### Use a PostgreSQL report store
+
+Run the following in `psql` as a database administrator from the repository
+root, starting in the `postgres` database. The schema belongs to the
+administrator. The application login gets access to the saved-report table.
+
+```sql
+CREATE ROLE rowframe_report_store LOGIN;
+\password rowframe_report_store
+CREATE DATABASE rowframe_reports;
+REVOKE ALL ON DATABASE rowframe_reports FROM PUBLIC;
+GRANT CONNECT ON DATABASE rowframe_reports TO rowframe_report_store;
+\connect rowframe_reports
+\i Database/postgres-report-store.sql
+GRANT USAGE ON SCHEMA rowframe_reports TO rowframe_report_store;
+GRANT SELECT, INSERT, UPDATE, DELETE ON rowframe_reports.saved_reports TO rowframe_report_store;
+```
+
+Configure PostgreSQL 19 with TLS and a `hostssl` rule allowing
+`rowframe_report_store` to connect only to `rowframe_reports` from the RowFrame
+service address. Give the report writer a separate password and keep it in a
+file readable only by the RowFrame service account. Use a host that matches
+the server certificate and specify the numeric address to dial.
+
+```sh
+export ROWFRAME_REPORT_STORE_ENGINE=postgresql
+export ROWFRAME_POSTGRES_REPORT_STORE_HOST=localhost
+export ROWFRAME_POSTGRES_REPORT_STORE_ADDRESS=127.0.0.1
+export ROWFRAME_POSTGRES_REPORT_STORE_PORT=5432
+export ROWFRAME_POSTGRES_REPORT_STORE_CA=/absolute/path/to/postgres-ca.pem
+export ROWFRAME_POSTGRES_REPORT_STORE_PASSWORD_FILE=/absolute/path/to/report-store-password
+bash launch-local.sh
+```
+
+The port defaults to `5432`. This setup starts with an empty saved-report
+library. To reopen reports saved in MySQL, select `mysql` and restart with
+the original MySQL store settings.
 
 ## Desktop browser targets
 
