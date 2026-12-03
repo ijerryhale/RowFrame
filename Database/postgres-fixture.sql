@@ -25,20 +25,21 @@ CREATE TABLE rowframe_fixture.sales_order_items (
     order_date DATE NOT NULL,
     quantity_ordered INTEGER NOT NULL,
     unit_price NUMERIC(10, 2) NOT NULL,
+    sales_channel TEXT,
     PRIMARY KEY (order_number, product_code)
 );
 
 INSERT INTO rowframe_fixture.sales_order_items VALUES
-    (10001, 'CAMP_TENT_2', 124, 'Cedar & Coast Outfitters', 'USA', 12, 'Camping & Shelter', '2024-02-12', 2, 149.95),
-    (10001, 'CAMP_TARP_10', 124, 'Cedar & Coast Outfitters', 'USA', 12, 'Camping & Shelter', '2024-02-12', 1, 48.50),
-    (10002, 'PACK_DAY_18', 141, 'Harbor Trail Supply', 'Canada', 13, 'Packs & Storage', '2024-03-10', 3, 59.00),
-    (10003, 'PACK_DAY_18', 145, 'Juniper Market', 'USA', 13, 'Packs & Storage', '2024-03-12', 1, 59.00),
-    (10004, 'CAMP_TENT_2', 141, 'Harbor Trail Supply', 'Canada', 12, 'Camping & Shelter', '2024-04-21', 1, 149.95);
+    (10001, 'CAMP_TENT_2', 124, 'Cedar & Coast Outfitters', 'USA', 12, 'Camping & Shelter', '2024-02-12', 2, 149.95, 'web'),
+    (10001, 'CAMP_TARP_10', 124, 'Cedar & Coast Outfitters', 'USA', 12, 'Camping & Shelter', '2024-02-12', 1, 48.50, NULL),
+    (10002, 'PACK_DAY_18', 141, 'Harbor Trail Supply', 'Canada', 13, 'Packs & Storage', '2024-03-10', 3, 59.00, 'store'),
+    (10003, 'PACK_DAY_18', 145, 'Juniper Market', 'USA', 13, 'Packs & Storage', '2024-03-12', 1, 59.00, 'web'),
+    (10004, 'CAMP_TENT_2', 141, 'Harbor Trail Supply', 'Canada', 12, 'Camping & Shelter', '2024-04-21', 1, 149.95, NULL);
 
 CREATE VIEW rowframe_fixture.approved_order_details AS
 SELECT order_number, product_code, customer_number, customer_name, customer_country,
        product_line_id, product_line, order_date, quantity_ordered,
-       CAST(quantity_ordered * unit_price AS NUMERIC(24, 2)) AS line_amount
+       CAST(quantity_ordered * unit_price AS NUMERIC(24, 2)) AS line_amount, sales_channel
 FROM rowframe_fixture.sales_order_items;
 
 COMMENT ON VIEW rowframe_fixture.approved_order_details IS

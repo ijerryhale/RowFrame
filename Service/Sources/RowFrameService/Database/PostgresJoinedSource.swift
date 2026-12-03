@@ -10,16 +10,16 @@
 //  SPDX-License-Identifier: AGPL-3.0-only
 //
 
-import PostgresNIO
+import Foundation
 
 struct PostgresJoinedSource: Sendable {
     let ctes: [String]
     let from = "rf_joined_rows"
     let valid = "(SELECT valid FROM rf_join_guard)"
 
-    init(base: DatasetSourceName, paths: [AttachedJoin], columns: Set<String>) {
+    init(base: DatasetSourceName, paths: [AttachedJoin], columns: [String]) {
         let generated = Set(paths.flatMap { [$0.missing] + $0.fields.map(\.alias) })
-        var projection = columns.subtracting(generated).sorted().map { "rf_base.\(Self.quote($0))" }
+        var projection = columns.filter { !generated.contains($0) }.map { "rf_base.\(Self.quote($0))" }
         var relations: [String] = []
         var joins: [String] = []
         var checks: [String] = []
@@ -53,18 +53,6 @@ struct PostgresJoinedSource: Sendable {
             )
             """,
         ]
-    }
-
-    var countQuery: PostgresQuery {
-        .init(unsafeSQL: "WITH \(ctes.joined(separator: ",\n")) SELECT \(valid), (SELECT count(*) FROM \(from))")
-    }
-
-    func count(using connection: PostgresConnection) async throws -> Int64 {
-        let rows = try await connection.query(countQuery, logger: LocalPostgres.driverLogger).collect()
-        guard let row = rows.first else { throw DatasetReadFailure.invalidPlan }
-        let (valid, count) = try row.decode((Bool, Int64).self)
-        guard valid else { throw DatasetReadFailure.joinFanOut }
-        return count
     }
 
     static func keyValues(target: DatasetSourceName, columns: [String], values: [String] = []) -> (select: String, aliases: [String]) {

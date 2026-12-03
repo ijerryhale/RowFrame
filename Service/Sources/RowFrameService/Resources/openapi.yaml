@@ -1820,7 +1820,7 @@ components:
           description: Source table or view comment when available.
         metadataOnly:
           type: boolean
-          description: The dataset is available for catalog and definition browsing.
+          description: Whether the dataset is limited to catalog and definition browsing.
     DatasetList:
       type: object
       additionalProperties: false
@@ -1939,7 +1939,7 @@ components:
         description: { type: string, description: Source table or view comment when available. }
         metadataOnly:
           type: boolean
-          description: The dataset is available for catalog and definition browsing.
+          description: Whether the dataset is limited to catalog and definition browsing.
         unsupportedColumns:
           type: array
           description: Readable columns whose database types have no RowFrame field mapping.

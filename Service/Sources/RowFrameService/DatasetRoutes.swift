@@ -285,7 +285,7 @@ private struct DatasetMetadata: Content {
         source = dataset.source.name
         sourceType = metadata?.candidate.kind
         description = metadata?.candidate.description
-        metadataOnly = metadata == nil ? nil : true
+        metadataOnly = metadata == nil ? nil : false
         unsupportedColumns = metadata?.unsupportedColumns
         let paths = dataset.published.joinPaths
         let joined = Dictionary(uniqueKeysWithValues: paths.flatMap { path in

@@ -300,7 +300,7 @@ final class PostgresNIOIntegrationTests: XCTestCase {
             DatasetRoutes(datasets: datasets).register(on: routes)
             pivots.register(on: routes)
             try await checkPostgresScope(app, broad: broad, restricted: restricted, viewer: viewer, nonmember: nonmember,
-                policy: policy, expected: fixture.rowCounts())
+                policy: policy, expected: fixture.rowCounts(), fixture: fixture)
             try await app.asyncShutdown()
         } catch {
             try? await app.asyncShutdown()
@@ -309,7 +309,7 @@ final class PostgresNIOIntegrationTests: XCTestCase {
     }
 
     private func checkPostgresScope(_ app: Application, broad: HTTPHeaders, restricted: HTTPHeaders, viewer: HTTPHeaders,
-                                   nonmember: HTTPHeaders, policy: URL, expected: RowCounts) async throws {
+                                   nonmember: HTTPHeaders, policy: URL, expected: RowCounts, fixture: Fixture) async throws {
         struct Field: Decodable {
             let id: String
             let allowedPlacements: [String]
@@ -319,7 +319,8 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         let dataset = try XCTUnwrap(list.content.decode(DatasetList.self).datasets.first?.id)
         let source = try XCTUnwrap(PostgresDatasetID(dataset)?.sourceID)
         let detailPath = "\(listPath)/\(dataset)"
-        for (headers, fields) in [(broad, ["customer", "product-line"]), (restricted, ["customer"])] {
+        let sharedFields = ["sales-channel", "order-date", "quantity-ordered"]
+        for (headers, fields) in [(broad, ["customer", "product-line"] + sharedFields), (restricted, ["customer"] + sharedFields)] {
             let list = try await app.sendRequest(.GET, listPath, headers: headers)
             XCTAssertEqual(list.status, .ok)
             XCTAssertEqual(try list.content.decode(DatasetList.self).datasets.map(\.id), [dataset])
@@ -327,7 +328,9 @@ final class PostgresNIOIntegrationTests: XCTestCase {
             XCTAssertEqual(detail.status, .ok)
             let granted = try detail.content.get([Field].self, at: "fields")
             XCTAssertEqual(granted.map(\.id), fields)
-            XCTAssertTrue(granted.allSatisfy(\.allowedPlacements.isEmpty))
+            XCTAssertTrue(granted.allSatisfy { field in
+                Set(field.allowedPlacements) == (field.id == "quantity-ordered" ? ["filters"] : ["rows", "columns", "filters"])
+            })
         }
 
         let viewerList = try await app.sendRequest(.GET, listPath, headers: viewer)
@@ -372,6 +375,7 @@ final class PostgresNIOIntegrationTests: XCTestCase {
             }
             return response.status
         }
+        try await checkScopedPivot(fixture, app: app, dataset: dataset, broad: broad, restricted: restricted)
         let verified = try await verifyInitialCount()
         XCTAssertEqual(verified, .noContent)
         // Customer 145 is outside the account's original grant.
@@ -391,6 +395,96 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         _ = try await runCount(restricted, matches: expected.empty)
         try narrow(to: ["141"], key: "fixture:postgresql:other-source")
         _ = try await runCount(restricted, matches: expected.restricted)
+    }
+
+    private struct ScopedGroup: Hashable, Decodable {
+        let rowLevel: Int
+        let columnLevel: Int
+        let customer: String?
+        let channel: String?
+        let sum: String?
+        let count: String
+    }
+
+    private func checkScopedPivot(_ fixture: Fixture, app: Application, dataset: String,
+                                  broad: HTTPHeaders, restricted: HTTPHeaders) async throws {
+        func submit(_ headers: HTTPHeaders, from: String, through: String, filters: String) async throws -> XCTHTTPResponse {
+            let request = Data("""
+                {"datasetId":"\(dataset)","rows":["customer"],"columns":["sales-channel"],
+                 "measures":["sum-quantity-ordered","row-count"],"filters":\(filters),
+                 "inputs":[{"inputId":"order-period","lower":{"type":"date","value":"\(from)"},
+                            "upper":{"type":"date","value":"\(through)"}}]}
+                """.utf8)
+            return try await app.sendRequest(.POST, "/api/v1/pivots", headers: headers,
+                body: ByteBuffer(bytes: request)) { request async throws in
+                request.headers.contentType = .json
+            }
+        }
+        let filters = """
+            [{"fieldId":"quantity-ordered","operator":"notEquals","value":{"type":"integer","value":"2"}},
+             {"fieldId":"order-date","operator":"lessThan","value":{"type":"date","value":"2024-06-01"}}]
+            """
+        let database = try fixture.connection()
+        for (headers, scope) in [(broad, "TRUE"), (restricted, "customer_number IN (124, 141)")] {
+            for (from, through) in [("2024-02-01", "2024-03-31"), ("2024-05-01", "2024-05-31")] {
+                let sql = PostgresQuery(unsafeSQL: """
+                    SELECT coalesce(json_agg(expected), '[]')::text FROM (
+                        SELECT 1 - grouping(customer_number) AS "rowLevel",
+                               1 - grouping(sales_channel) AS "columnLevel",
+                               customer_number::text AS customer, sales_channel AS channel,
+                               sum(quantity_ordered)::text AS sum, count(*)::text AS count
+                        FROM rowframe_fixture.approved_order_details
+                        WHERE \(scope) AND quantity_ordered <> 2
+                          AND order_date < DATE '2024-06-01'
+                          AND order_date BETWEEN DATE '\(from)' AND DATE '\(through)'
+                        GROUP BY GROUPING SETS ((customer_number, sales_channel), (customer_number), (sales_channel), ())
+                    ) AS expected
+                    """)
+                let expected = try await database.withReadOnlyTransaction(on: loop) { connection in
+                    let json = try await self.scalar(sql, as: String.self, on: connection)
+                    return try JSONDecoder().decode([ScopedGroup].self, from: Data(json.utf8))
+                }
+                let accepted = try await submit(headers, from: from, through: through, filters: filters)
+                XCTAssertEqual(accepted.status, .accepted)
+                let job = try await completedPivot(accepted.content.decode(PivotJobStatus.self).queryId, app: app, headers: headers)
+                XCTAssertEqual(job.status, .completed)
+                let result = try XCTUnwrap(job.result)
+                XCTAssertEqual(result.measures.map(\.valueType), [.decimal, .integer])
+                let actual = try pivotGroups(result)
+                XCTAssertEqual(actual.count, expected.count)
+                XCTAssertEqual(Set(actual), Set(expected))
+                if from == "2024-02-01" {
+                    XCTAssertTrue(result.columns.contains { $0.members.first?.label == "NULL" && $0.members.first?.memberId == nil })
+                    XCTAssertLessThan(result.cells.count, result.rows.count * result.columns.count)
+                } else {
+                    XCTAssertTrue(result.rows.isEmpty && result.columns.isEmpty && result.cells.isEmpty)
+                    XCTAssertEqual(result.totals.count, 1)
+                }
+            }
+        }
+        let denied = try await submit(restricted, from: "2024-02-01", through: "2024-05-31", filters: """
+            [{"fieldId":"customer","operator":"equals","value":{"type":"member","value":"145"}}]
+            """)
+        XCTAssertEqual(denied.status, .forbidden)
+        let overflow = try await submit(broad, from: "2024-02-01", through: "2024-05-31", filters: """
+            [{"fieldId":"quantity-ordered","operator":"equals","value":{"type":"integer","value":"9223372036854775808"}}]
+            """)
+        XCTAssertEqual(overflow.status, .unprocessableEntity)
+    }
+
+    private func pivotGroups(_ result: PivotResult) throws -> [ScopedGroup] {
+        func group(_ rowLevel: Int, _ columnLevel: Int, _ row: Int?, _ column: Int?,
+                   _ values: [PivotResult.Value?]) throws -> ScopedGroup {
+            XCTAssertEqual(row == nil, rowLevel == 0)
+            XCTAssertEqual(column == nil, columnLevel == 0)
+            let customer = row.flatMap { result.rows[$0].members.first?.memberId }
+            let member = column.flatMap { result.columns[$0].members.first }
+            let channel = member?.memberId == nil ? nil : member?.label
+            return .init(rowLevel: rowLevel, columnLevel: columnLevel, customer: customer, channel: channel,
+                         sum: values.first.flatMap { $0?.value }, count: try XCTUnwrap(values.last.flatMap { $0?.value }))
+        }
+        return try result.cells.map { try group(1, 1, $0.row, $0.column, $0.values) } +
+            result.totals.map { try group($0.rowLevel, $0.columnLevel, $0.row, $0.column, $0.values) }
     }
 
     private func completedPivot(_ id: String, app: Application, headers: HTTPHeaders) async throws -> PivotJobStatus {
@@ -457,7 +551,7 @@ final class PostgresNIOIntegrationTests: XCTestCase {
             DatasetSourceName(schema: table.schema, name: String(format: "page_%02d", $0))
         } + [wide, unsupported, approvedView]
         XCTAssertEqual(discovered.map(\.source), expected)
-        XCTAssertTrue(discovered.allSatisfy { $0.kind == "discovered" && $0.metadataOnly == true })
+        XCTAssertTrue(discovered.allSatisfy { $0.kind == "discovered" && $0.metadataOnly == false })
         XCTAssertEqual(Set(discovered.map(\.id)).count, expected.count)
         let summary = try XCTUnwrap(discovered.first)
         XCTAssertEqual(summary.sourceType, .table)
@@ -498,7 +592,9 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         let pivot = try await app.sendRequest(.POST, "/api/v1/pivots", headers: headers) { request async throws in
             try request.content.encode(count)
         }
-        XCTAssertEqual(pivot.status, .unprocessableEntity)
+        XCTAssertEqual(pivot.status, .accepted)
+        let job = try await completedPivot(pivot.content.decode(PivotJobStatus.self).queryId, app: app, headers: headers)
+        XCTAssertEqual((job.result?.cells.first?.values.first ?? nil)?.value, "0")
     }
 
     private struct CatalogField: Decodable {
@@ -725,6 +821,18 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         let result = try await completedPivot(receipt.content.decode(PivotJobStatus.self).queryId, app: app, headers: analyst)
         XCTAssertEqual(result.status, .completed)
         XCTAssertEqual((result.result?.cells.first?.values.first ?? nil)?.value, "5")
+        let badge = try XCTUnwrap(joined.published.joinPaths.first?.fields.first?.id.rawValue)
+        let grouped = PivotRequest(datasetId: routes.curated, rows: [badge], columns: ["field." + DiscoveredDatasetID.encode("a_region")],
+                                   measures: ["row-count"], filters: [], inputs: [])
+        let groupedReceipt = try await sendJoinFixture(.POST, "/api/v1/pivots", body: grouped, app: app, headers: analyst)
+        XCTAssertEqual(groupedReceipt.status, .accepted)
+        let groupedJob = try await completedPivot(groupedReceipt.content.decode(PivotJobStatus.self).queryId, app: app, headers: analyst)
+        let groupedResult = try XCTUnwrap(groupedJob.result)
+        let keys = groupedResult.rows.compactMap { $0.members.first?.memberId }
+        XCTAssertEqual(Set(keys), ["unmatched", "value.North", "value.South", "value.Remote"])
+        XCTAssertEqual(groupedResult.rows.filter { $0.members.first?.memberId == nil }.count, 1)
+        XCTAssertEqual(groupedResult.cells.count, 5)
+        XCTAssertEqual((groupedResult.totals.first { $0.rowLevel == 0 && $0.columnLevel == 0 }?.values.first ?? nil)?.value, "5")
         try fixture.adminSQL(#"REVOKE SELECT (badge) ON rf64_joins."Location Directory" FROM rowframe_query"#)
         let narrowed = try await app.sendRequest(.GET, "/api/v1/datasets/\(routes.curated)", headers: analyst)
         XCTAssertEqual(narrowed.status, .ok)
@@ -862,7 +970,7 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         XCTAssertEqual(detail.status, .ok)
         XCTAssertEqual(try detail.content.get(String.self, at: "kind"), "curated")
         XCTAssertEqual(try detail.content.get(String.self, at: "grain"), draft.grain)
-        XCTAssertEqual(try detail.content.get(Bool.self, at: "metadataOnly"), true)
+        XCTAssertEqual(try detail.content.get(Bool.self, at: "metadataOnly"), false)
         let fields = try detail.content.get([PublishedField].self, at: "fields")
         XCTAssertEqual(fields.first { $0.id == "field." + date }?.label, "Order received")
         XCTAssertEqual(fields.first { $0.id == "field." + date }?.sourceColumn.name, "Order Date")
@@ -922,25 +1030,30 @@ final class PostgresNIOIntegrationTests: XCTestCase {
     }
 
     private func checkCuratedInput(_ app: Application, analyst: HTTPHeaders, datasetID: String, date: String) async throws {
-        func pivot(inputs: String) async throws -> APIErrorBody {
+        func pivot(inputs: String) async throws -> XCTHTTPResponse {
+            let amount = DiscoveredDatasetID.encode("amount")
             let definition = Data("""
-                {"datasetId":"\(datasetID)","rows":[],"columns":[],"measures":["row-count"],"filters":[],"inputs":\(inputs)}
+                {"datasetId":"\(datasetID)","rows":[],"columns":[],"measures":["row-count","sum.\(amount)"],"filters":[],"inputs":\(inputs)}
                 """.utf8)
-            let response = try await app.sendRequest(.POST, "/api/v1/pivots",
+            return try await app.sendRequest(.POST, "/api/v1/pivots",
                 headers: analyst, body: ByteBuffer(bytes: definition)) { request async throws in
                 request.headers.contentType = .json
             }
-            XCTAssertEqual(response.status, .unprocessableEntity)
-            return try response.content.decode(APIErrorBody.self)
         }
-        let missing = try await pivot(inputs: "[]")
+        let missingResponse = try await pivot(inputs: "[]")
+        XCTAssertEqual(missingResponse.status, .unprocessableEntity)
+        let missing = try missingResponse.content.decode(APIErrorBody.self)
         XCTAssertEqual(missing.code, "invalid_pivot")
         XCTAssertEqual(missing.details?.first?.path, "/inputs")
         XCTAssertTrue(missing.message.contains("Order period"))
         let supplied = try await pivot(inputs: """
-            [{"inputId":"input.\(date)","lower":{"type":"date","value":"2024-01-01"},"upper":{"type":"date","value":"2024-12-31"}}]
+            [{"inputId":"input.\(date)","lower":{"type":"date","value":"2024-02-12"},"upper":{"type":"date","value":"2024-02-12"}}]
             """)
-        XCTAssertEqual(supplied.code, "dataset_query_unavailable")
+        XCTAssertEqual(supplied.status, .accepted)
+        let job = try await completedPivot(supplied.content.decode(PivotJobStatus.self).queryId, app: app, headers: analyst)
+        let result = try XCTUnwrap(job.result)
+        XCTAssertEqual(result.cells.first?.values.map { $0?.value }, ["1", "299.90"])
+        XCTAssertEqual(result.measures.last?.currencyCode, "USD")
     }
 
     func testMixedEngineActivationRestoresSourcesAndInvalidatesRetainedWork() async throws {
@@ -1018,7 +1131,7 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         let postgresSource = try XCTUnwrap(postgresPage.datasets.first)
         XCTAssertNotEqual(postgresSource.id, mysqlSource.id)
         XCTAssertEqual(postgresSource.source, mysqlSource.source)
-        let discovery = try XCTUnwrap(postgresPage.datasets.first { $0.metadataOnly == true })
+        let discovery = try XCTUnwrap(postgresPage.datasets.first { $0.kind == "discovered" })
         let postgresCursor = try XCTUnwrap(postgresPage.nextCursor)
         let postgresWork = try await retainCount(postgresSource.id, name: "PostgreSQL source report", app: app, headers: headers)
         XCTAssertEqual((postgresWork.job.result?.cells.first?.values.first ?? nil)?.value, "5")

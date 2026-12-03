@@ -727,7 +727,7 @@ Add a network policy entry with `"engine": "postgresql"`, the exact host and
 port, the pinned IP, and the workspace's approved credential and trust
 references. Use `ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE` for the server-side
 password and CA files. The connection settings response includes the engine
-on each approved selection. To run the current PostgreSQL fixture pivot after
+on each approved selection. To run the PostgreSQL fixture pivot after
 activation, approve `rowframe_fixture.approved_order_details` in the
 `rowframe_fixture` database for a fixture workspace. Use exact database and
 schema names. In the browser, quote special names in the approved lists, for
@@ -741,9 +741,8 @@ tables and ordinary views from approved schemas, plus individually approved
 ordinary views. The reporting login needs schema `USAGE` and column `SELECT`
 access. The field list shows the readable columns, their types, nullability,
 and any comments. Readable types that RowFrame does not map are marked as
-unsupported. These sources are available for browsing field metadata. The
-published synthetic order details dataset separately supports its fixture
-row count. [PostgreSQL column catalog](https://www.postgresql.org/docs/19/catalog-pg-attribute.html)
+unsupported. Open **Source fields** above the report builder to see these
+details. [PostgreSQL column catalog](https://www.postgresql.org/docs/19/catalog-pg-attribute.html)
 
 `GET /api/v1/datasets` returns up to 50 discovered sources per page. Pass its
 `nextCursor` to fetch the following page. A source with more than 256
@@ -758,8 +757,8 @@ and select the row counts and numeric sums to share. For monetary sums,
 select a readable currency field or specify an approved normalized currency.
 Add single-value or range inputs and mark the inputs that reports must supply.
 Select **Publish shared definition**. An analyst with unrestricted row
-access can open the shared entry in **Datasets** to review its fields,
-measures, and inputs. RF65 covers grouped pivot execution.
+access can open the shared entry in **Datasets** to run a pivot using its
+fields, measures, and inputs.
 
 The publication belongs to the configured source. When an analyst opens it,
 RowFrame checks the reporting login's current grants and the referenced
@@ -783,9 +782,25 @@ not qualify. Ordinary views require a bounded uniqueness scan.
 
 A left join keeps unmatched base rows, including rows with a NULL join key.
 The runtime checks for repeated non-NULL target keys using the same
-materialized keys as the join. The pivot API supports a single ungrouped
-row count for a shared PostgreSQL dataset with an approved join and no
-report inputs defined.
+materialized keys as the join. You can place approved joined fields on the
+pivot axes. Preserved unmatched rows appear under **Unmatched**. A missing
+value on a matched row has a null member ID.
+
+### Run a scoped PostgreSQL pivot
+
+Open **PostgreSQL order details** in the fixture workspace. Put **Customer**
+on Rows and **Sales channel** on Columns, then add **Quantity ordered** and
+**Row count**. To select dates, set the **Order period** input. Both analyst
+roles can run this report. The restricted analyst sees only the granted
+customers.
+
+PostgreSQL applies the row policy, report inputs, and filters before
+computing detail groups and totals. The result includes only detail groups
+present in the selected data. A null channel appears as a detail member.
+When no rows match a two-axis report, the result has no detail cells and the
+grand total has a null sum and zero row count. A sum configured with a
+currency field requires one valid currency code throughout the selected rows.
+PostgreSQL member search, field profiles, and date buckets are covered by RF66.
 
 ### Dataset identity when switching connections
 

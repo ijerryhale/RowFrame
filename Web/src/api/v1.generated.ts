@@ -721,7 +721,7 @@ export interface components {
             sourceType: "table" | "view";
             /** @description Source table or view comment when available. */
             description?: string;
-            /** @description The dataset is available for catalog and definition browsing. */
+            /** @description Whether the dataset is limited to catalog and definition browsing. */
             metadataOnly?: boolean;
         };
         DatasetList: {
@@ -804,7 +804,7 @@ export interface components {
             sourceType?: "table" | "view";
             /** @description Source table or view comment when available. */
             description?: string;
-            /** @description The dataset is available for catalog and definition browsing. */
+            /** @description Whether the dataset is limited to catalog and definition browsing. */
             metadataOnly?: boolean;
             /** @description Readable columns whose database types have no RowFrame field mapping. */
             unsupportedColumns?: components["schemas"]["DatasetSourceColumn"][];

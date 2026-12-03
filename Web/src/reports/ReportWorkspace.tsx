@@ -362,49 +362,51 @@ function ReportBuilder({ dataset, api, editor, grid, disabled, saveDetails, onEd
   );
 }
 
-function CatalogFields({ dataset }: { dataset: Dataset }) {
+function CatalogFields({ dataset, canRun = false }: { dataset: Dataset; canRun?: boolean }) {
   const columns = [
     ...dataset.fields.flatMap(({ id, joined, label, sourceColumn }) =>
       sourceColumn ? [{ ...sourceColumn, id, label, joined, supported: true }] : []),
     ...(dataset.unsupportedColumns ?? []).map((column) => ({ ...column, id: `unsupported.${column.position}`,
       label: column.name, joined: undefined, supported: false })),
   ].sort((left, right) => Number(!!left.joined) - Number(!!right.joined) || left.position - right.position);
-  return (
-    <section aria-labelledby="catalog-fields-heading">
-      <h4 id="catalog-fields-heading">Source fields</h4>
-      {dataset.description && <p>{dataset.description}</p>}
-      <div className="dataset-column-scroll">
-        <table className="dataset-columns">
-          <thead>
-            <tr><th scope="col">Name</th><th scope="col">Database type</th><th scope="col">Nullable in source</th><th scope="col">Description</th></tr>
-          </thead>
-          <tbody>
-            {columns.map((column) => <tr key={column.id}>
-              <th scope="row">{column.label}{column.joined
-                ? <small>{column.joined.source.schema}.{column.joined.source.name}.{column.name}</small>
-                : column.label !== column.name && <small>{column.name}</small>}</th>
-              <td>{column.dataType}{!column.supported && <small>Unsupported field type</small>}</td>
-              <td>{column.nullable ? "Yes" : "No"}</td>
-              <td>{column.description}</td>
-            </tr>)}
-          </tbody>
-        </table>
-      </div>
-      {dataset.kind === "curated" && <>
-        {dataset.measures.length > 0 && <>
-          <h4>Shared measures</h4>
-          <ul>{dataset.measures.map((measure) => <li key={measure.id}>
-            {measureLabel(measure, true)} ({measure.unit})
-          </li>)}</ul>
-        </>}
-        {dataset.inputs.length > 0 && <>
-          <h4>Report inputs</h4>
-          <ul>{dataset.inputs.map((input) => <li key={input.id}>{input.label} ({input.valueType}
-            {input.kind === "range" ? " range" : ""}{input.required ? ", required" : ""})</li>)}</ul>
-        </>}
+  const fields = <>
+    {dataset.description && <p>{dataset.description}</p>}
+    <div className="dataset-column-scroll">
+      <table className="dataset-columns">
+        <thead>
+          <tr><th scope="col">Name</th><th scope="col">Database type</th><th scope="col">Nullable in source</th><th scope="col">Description</th></tr>
+        </thead>
+        <tbody>
+          {columns.map((column) => <tr key={column.id}>
+            <th scope="row">{column.label}{column.joined
+              ? <small>{column.joined.source.schema}.{column.joined.source.name}.{column.name}</small>
+              : column.label !== column.name && <small>{column.name}</small>}</th>
+            <td>{column.dataType}{!column.supported && <small>Unsupported field type</small>}</td>
+            <td>{column.nullable ? "Yes" : "No"}</td>
+            <td>{column.description}</td>
+          </tr>)}
+        </tbody>
+      </table>
+    </div>
+    {!canRun && dataset.kind === "curated" && <>
+      {dataset.measures.length > 0 && <>
+        <h4>Shared measures</h4>
+        <ul>{dataset.measures.map((measure) => <li key={measure.id}>
+          {measureLabel(measure, true)} ({measure.unit})
+        </li>)}</ul>
       </>}
-    </section>
-  );
+      {dataset.inputs.length > 0 && <>
+        <h4>Report inputs</h4>
+        <ul>{dataset.inputs.map((input) => <li key={input.id}>{input.label} ({input.valueType}
+          {input.kind === "range" ? " range" : ""}{input.required ? ", required" : ""})</li>)}</ul>
+      </>}
+    </>}
+  </>;
+  return canRun ? <details><summary>Source fields</summary>{fields}</details>
+    : <section aria-labelledby="catalog-fields-heading">
+      <h4 id="catalog-fields-heading">Source fields</h4>
+      {fields}
+    </section>;
 }
 
 function SelectedDataset({ id, api, recoveredDataset, ...builder }: Omit<Parameters<typeof ReportBuilder>[0], "dataset" | "api"> & {
@@ -433,8 +435,11 @@ function SelectedDataset({ id, api, recoveredDataset, ...builder }: Omit<Paramet
     return state.status === "error" ? <p className="report-error" role="alert">{state.message}</p>
       : <p role="status">Loading dataset fields…</p>;
   }
-  return dataset.metadataOnly ? <CatalogFields dataset={dataset} />
-    : <ReportBuilder key={builder.editor.instance} dataset={dataset} api={api} {...builder} />;
+  if (dataset.metadataOnly) return <CatalogFields dataset={dataset} />;
+  return <>
+    {dataset.unsupportedColumns !== undefined && <CatalogFields dataset={dataset} canRun />}
+    <ReportBuilder key={builder.editor.instance} dataset={dataset} api={api} {...builder} />
+  </>;
 }
 
 function canRefresh({ editor, grid }: OpenReport) {

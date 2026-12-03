@@ -107,7 +107,7 @@ extension PostgresWorkspaceDatasets {
                 let alias = allocateAlias()
                 exported.append(.init(id: id, column: column.name, alias: alias))
                 metadata.append(column)
-                joins.fields.append(.init(id: id, label: field.label, valueType: .member, allowedPlacements: [],
+                joins.fields.append(.init(id: id, label: field.label, valueType: .member, allowedPlacements: [.rows, .columns, .filters],
                                           supportsBlankSelection: targetColumn.valueType == .text))
                 joins.metadata[id] = column
             }

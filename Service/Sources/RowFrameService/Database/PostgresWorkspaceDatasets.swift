@@ -11,7 +11,6 @@
 //
 
 import NIOCore
-import PostgresNIO
 import RowFrameCore
 import Vapor
 
@@ -19,22 +18,47 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
     static let fixtureView = DatasetSourceName(schema: "rowframe_fixture", name: "approved_order_details")
     private static let customer = FieldID("customer")
     private static let productLine = FieldID("product-line")
+    private static let salesChannel = FieldID("sales-channel")
+    private static let orderDate = FieldID("order-date")
+    private static let quantity = FieldID("quantity-ordered")
+    private static let orderPeriod = InputID("order-period")
+    private static let fixtureFields: [FieldID: PostgresPivotField] = [
+        customer: .member(id: "customer_number", label: "customer_name"),
+        productLine: .member(id: "product_line_id", label: "product_line"),
+        salesChannel: .scalar("sales_channel", .text),
+        orderDate: .scalar("order_date", .date),
+        quantity: .scalar("quantity_ordered", .integer),
+    ]
+
     private func fixtureBinding() -> DatasetBinding {
-        DatasetBinding(
+        let shared = Set([Self.customer, Self.salesChannel, Self.orderDate, Self.quantity])
+        let broad = shared.union([Self.productLine])
+        let placements: Set<FieldPlacement> = [.rows, .columns, .filters]
+        return DatasetBinding(
             definition: .init(id: DatasetID(fixtureID), label: "PostgreSQL order details",
                               grain: "One row per order and product",
                               fields: [
-                                  .init(id: Self.customer, label: "Customer", valueType: .member, allowedPlacements: []),
-                                  .init(id: Self.productLine, label: "Product line", valueType: .member, allowedPlacements: []),
-                              ], measures: [DatasetBinding.rowCount]),
-            revision: "2", viewName: Self.fixtureView.name,
+                                  .init(id: Self.customer, label: "Customer", valueType: .member, allowedPlacements: placements),
+                                  .init(id: Self.productLine, label: "Product line", valueType: .member, allowedPlacements: placements),
+                                  .init(id: Self.salesChannel, label: "Sales channel", valueType: .text, allowedPlacements: placements),
+                                  .init(id: Self.orderDate, label: "Order date", valueType: .date, allowedPlacements: placements),
+                                  .init(id: Self.quantity, label: "Quantity ordered", valueType: .integer, allowedPlacements: [.filters]),
+                              ], measures: [DatasetBinding.rowCount,
+                                .init(id: MeasureID("sum-quantity-ordered"), label: "Quantity ordered",
+                                      aggregation: .sum(Self.quantity), format: .decimal, unit: "units",
+                                      validRollups: DatasetBinding.rollups, decimalScale: 0)],
+                              inputs: [.init(id: Self.orderPeriod, label: "Order period", valueType: .date,
+                                             isRequired: false, kind: .range)]),
+            revision: "3", viewName: Self.fixtureView.name,
             fields: [
                 Self.customer: .unsignedMember(id: "customer_number", label: "customer_name"),
                 Self.productLine: .unsignedMember(id: "product_line_id", label: "product_line"),
+                Self.salesChannel: .text(column: "sales_channel"),
+                Self.orderDate: .date(column: "order_date"),
+                Self.quantity: .integer(column: "quantity_ordered", unsigned: false),
             ],
-            inputs: [:], rowPolicy: .customers(Self.customer),
-            fieldGrants: [.administrator: [Self.customer, Self.productLine], .broadAnalyst: [Self.customer, Self.productLine],
-                          .restrictedAnalyst: [Self.customer]]
+            inputs: [Self.orderPeriod: .scalar(Self.orderDate)], rowPolicy: .customers(Self.customer),
+            fieldGrants: [.administrator: broad, .broadAnalyst: broad, .restrictedAnalyst: shared]
         )
     }
 
@@ -66,10 +90,10 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
             let discoveredID = PostgresDatasetID(kind: .discovered, sourceID: sourceID, name: candidate.name)
             let curatedID = PostgresDatasetID(kind: .curated, sourceID: sourceID, name: candidate.name)
             datasets.append(.init(id: discoveredID.value, label: "\(candidate.name.schema).\(candidate.name.name)",
-                                  grain: DiscoveredDatasetFactory.grain, kind: "discovered", candidate: candidate, metadataOnly: true))
+                                  grain: DiscoveredDatasetFactory.grain, kind: "discovered", candidate: candidate, metadataOnly: false))
             if let record = try await curated.read(for: access.workspace, id: curatedID.value) {
                 datasets.append(.init(id: curatedID.value, label: record.definition.label, grain: record.definition.grain,
-                                      kind: "curated", candidate: candidate, metadataOnly: true))
+                                      kind: "curated", candidate: candidate, metadataOnly: false))
             }
         }
         try requireCurrent(for: access)
@@ -144,8 +168,17 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
                                      fieldGrants: [access.role: Set(fieldMetadata.keys)], schema: name.schema,
                                      suggestedMeasures: definition.suggestedMeasures, joinPaths: joined.paths)
         let permissions = try rowPolicy.permissions(for: access, dataset: binding, sourceRevision: sourceRevision, postgresSourceID: sourceID)
-        let countedSource = joined.paths.isEmpty ? nil : PostgresJoinedSource(base: name, paths: joined.paths, columns: [])
-        let queries = PostgresCatalogQueries(database: discovery.active.database, joined: countedSource)
+        var fields: [FieldID: PostgresPivotField] = [:]
+        for field in original.fields {
+            guard let column = fieldMetadata[field.id] else { throw DatasetReadFailure.invalidPlan }
+            fields[field.id] = .scalar(column.name, field.valueType)
+        }
+        for path in joined.paths {
+            for field in path.fields {
+                fields[field.id] = .joined(value: field.alias, missing: path.missing)
+            }
+        }
+        let queries = PostgresWorkspaceQuery(database: discovery.active.database, source: name, fields: fields)
         let datasetSource = DatasetSource(name: name, queries: queries, metadata: metadata)
         return AuthorizedDataset(catalog: catalog, published: binding, source: datasetSource, permissions: permissions)
     }
@@ -154,146 +187,9 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
         let published = fixtureBinding()
         guard let catalog = published.catalog(for: access.role) else { throw WorkspaceDatasets.notFound }
         let permissions = try rowPolicy.permissions(for: access, dataset: published, sourceRevision: sourceRevision, postgresSourceID: sourceID)
-        let source = DatasetSource(name: Self.fixtureView, queries: PostgresFixtureQuery(
-            database: discovery.active.database, source: Self.fixtureView, rows: permissions.rows, customerColumn: published.customerColumn
-        ))
+        let queries = PostgresWorkspaceQuery(database: discovery.active.database, source: Self.fixtureView,
+                                             fields: Self.fixtureFields, verifyColumns: true)
+        let source = DatasetSource(name: Self.fixtureView, queries: queries)
         return AuthorizedDataset(catalog: catalog, published: published, source: source, permissions: permissions)
-    }
-}
-
-private struct PostgresCatalogQueries: WorkspaceQueries {
-    let database: LocalPostgres
-    let joined: PostgresJoinedSource?
-
-    func pivot(_ definition: PivotDefinition, dataset: AuthorizedDataset) throws -> WorkspacePivotPlan {
-        try definition.validate(against: dataset.catalog)
-        if let joined, dataset.catalog.inputs.isEmpty, definition.rows.isEmpty, definition.columns.isEmpty,
-           definition.filters.isEmpty, definition.measures == [DatasetBinding.rowCount.id],
-           let measure = dataset.catalog.measures.first(where: { $0.id == DatasetBinding.rowCount.id }) {
-            return PostgresCountRead.plan(measure: measure, permissions: dataset.permissions, proofColumns: nil) { control, loop in
-                try await PostgresCountRead.read(database, on: loop, control: control) { connection in
-                    try await joined.count(using: connection)
-                }
-            }
-        }
-        throw APIProblem(.unprocessableEntity, code: "dataset_query_unavailable",
-                         message: "This PostgreSQL dataset is available for browsing its definition.")
-    }
-
-    func search(field: FieldID, query: String, cursor: String?, limit: Int, owner: String, dataset: AuthorizedDataset,
-                inputs: [PivotInput], transport: [PivotRequest.Input]?) throws -> WorkspaceMemberSearch {
-        throw WorkspaceMemberSearch.invalidParameters
-    }
-
-    func profile(_ fields: [String], inputs: [PivotInput], dataset: AuthorizedDataset) throws -> WorkspaceFieldProfile {
-        throw FieldProfileResponse.invalidFields
-    }
-
-    func canStillRead(_ columns: [String], on loop: any EventLoop) async throws -> Bool { false }
-}
-
-private struct PostgresFixtureQuery: WorkspaceQueries {
-    private static let logger = LocalPostgres.driverLogger
-    let database: LocalPostgres
-    let source: DatasetSourceName
-    let rows: WorkspaceRowScope
-    let customerColumn: String?
-
-    func pivot(_ definition: PivotDefinition, dataset: AuthorizedDataset) throws -> WorkspacePivotPlan {
-        try definition.validate(against: dataset.catalog)
-        return PostgresCountRead.plan(measure: DatasetBinding.rowCount, permissions: dataset.permissions, proofColumns: []) { control, loop in
-            let query = try scopedQuery(select: "count(*)")
-            return try await PostgresCountRead.read(database, on: loop, control: control) { connection in
-                let rows = try await connection.query(query, logger: Self.logger).collect()
-                guard let row = rows.first else { throw DatasetReadFailure.invalidPlan }
-                return try row.decode(Int64.self)
-            }
-        }
-    }
-
-    func search(field: FieldID, query: String, cursor: String?, limit: Int, owner: String, dataset: AuthorizedDataset,
-                inputs: [PivotInput], transport: [PivotRequest.Input]?) throws -> WorkspaceMemberSearch {
-        throw WorkspaceMemberSearch.invalidParameters
-    }
-
-    func profile(_ fields: [String], inputs: [PivotInput], dataset: AuthorizedDataset) throws -> WorkspaceFieldProfile {
-        try dataset.catalog.validateInputs(inputs)
-        throw FieldProfileResponse.invalidFields
-    }
-
-    func canStillRead(_ columns: [String], on loop: any EventLoop) async throws -> Bool {
-        guard columns.isEmpty else { return false }
-        do {
-            let query = try scopedQuery(select: "1", limitZero: true)
-            return try await database.withReadOnlyTransaction(on: loop) { connection in
-                _ = try await connection.query(query, logger: Self.logger).collect()
-                return true
-            }
-        } catch {
-            if case DatasetReadFailure.sourceChanged = PostgresCountRead.failure(error) { return false }
-            throw APIProblem(.serviceUnavailable, code: "database_unavailable", message: "The workspace PostgreSQL connection is unavailable.")
-        }
-    }
-
-    private func scopedQuery(select: String, limitZero: Bool = false) throws -> PostgresQuery {
-        let qualifiedName = PostgresJoinedSource.qualified(source)
-        var sql = "SELECT \(select) FROM \(qualifiedName)"
-        var binds = PostgresBindings(capacity: 1)
-        if case .customers(let customers) = rows {
-            guard let customerColumn else { throw DatasetReadFailure.invalidPlan }
-            sql += " WHERE \(PostgresJoinedSource.quote(customerColumn)) = ANY($1::bigint[])"
-            // IDs outside the range of PostgreSQL bigint cannot match any fixture row.
-            binds.append(customers.compactMap { Int64(exactly: $0) })
-        }
-        if limitZero { sql += " LIMIT 0" }
-        return PostgresQuery(unsafeSQL: sql, binds: binds)
-    }
-}
-
-private enum PostgresCountRead {
-    static func plan(measure: MeasureDefinition, permissions: PivotPermissions, proofColumns: [String]?,
-                     count: @escaping @Sendable (DatasetReadControl, any EventLoop) async throws -> Int64) -> WorkspacePivotPlan {
-        .init(permissions: permissions, budgetFailure: nil, proofColumns: proofColumns) {
-            { control, loop, _ in
-                let count = try await count(control, loop)
-                let result = PivotResult(rows: [.init(members: [])], columns: [.init(members: [])],
-                    measures: [.init(id: measure.id.rawValue, label: measure.label, valueType: .integer,
-                                     format: measure.format.rawValue, unit: measure.unit, decimalScale: nil)],
-                    cells: [.init(row: 0, column: 0, values: [.init(type: .integer, value: String(count))])], totals: [], hierarchy: nil)
-                return PivotReading(result: result, counts: .init(groups: 1, rowPaths: 1, columnPaths: 1, logicalCells: 1))
-            }
-        }
-    }
-
-    static func read(_ database: LocalPostgres, on loop: any EventLoop, control: DatasetReadControl,
-                     count: (PostgresConnection) async throws -> Int64) async throws -> Int64 {
-        try await control.check()
-        do {
-            return try await database.withReadOnlyTransaction(on: loop) { connection in
-                do {
-                    let identity = try await LocalPostgres.backendIdentity(on: connection)
-                    try await control.install { _ = try? await database.cancelQuery(identity, on: loop) }
-                    try await control.check()
-                    let count = try await count(connection)
-                    await control.finish()
-                    return count
-                } catch {
-                    await control.finish()
-                    throw error
-                }
-            }
-        } catch {
-            throw Self.failure(error)
-        }
-    }
-
-    static func failure(_ error: any Error) -> any Error {
-        switch (error as? PSQLError)?.serverInfo?[.sqlState] {
-        case "57014", "55P03": return DatasetReadFailure.timedOut
-        case "42P01", "42703", "42501": return DatasetReadFailure.sourceChanged
-        default:
-            if let channelError = error as? ChannelError, case .connectTimeout = channelError { return DatasetReadFailure.timedOut }
-            return error
-        }
     }
 }

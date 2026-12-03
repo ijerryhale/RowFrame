@@ -51,7 +51,7 @@ struct PostgresDatasetDefinition {
                 continue
             }
             let id = FieldID("field." + DiscoveredDatasetID.encode(column.metadata.name))
-            fields.append(.init(id: id, label: column.metadata.name, valueType: type, allowedPlacements: []))
+            fields.append(.init(id: id, label: column.metadata.name, valueType: type, allowedPlacements: [.rows, .columns, .filters]))
             metadata[id] = column.metadata
         }
         let fieldTypes = Dictionary(uniqueKeysWithValues: fields.map { ($0.id, $0.valueType) })
@@ -102,7 +102,7 @@ struct PostgresDatasetDefinition {
         let name = source.candidate.name
         catalog = DatasetDefinition(id: DatasetID(id.value), label: draft?.label ?? "\(name.schema).\(name.name)",
             grain: draft?.grain ?? DiscoveredDatasetFactory.grain, fields: fields.map { field in
-                .init(id: field.id, label: labels[field.id] ?? field.label, valueType: field.valueType, allowedPlacements: [])
+                .init(id: field.id, label: labels[field.id] ?? field.label, valueType: field.valueType, allowedPlacements: [.rows, .columns, .filters])
             }, measures: measures, inputs: inputs)
         for measure in measures {
             do { try catalog.validateMeasure(measure) } catch { throw DiscoveredDatasetFactory.invalidDefinition }
