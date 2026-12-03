@@ -124,6 +124,7 @@ printf 'Approved view over verified TLS: 5 rows totaling 734.35. Restricted SQL 
 printf 'Base-table reads, view writes, object creation, and plaintext connections denied.\n'
 
 if [[ ${1:-} == --driver ]]; then
+    "${admin[@]}" -d rowframe_fixture -f Database/postgres-catalog-fixture.sql
     # Compute the API expectations from the base table using the fixture administrator and independent predicates.
     "${admin[@]}" -At -d rowframe_fixture -c 'SELECT count(*),
         count(*) FILTER (WHERE customer_number IN (124, 141)),

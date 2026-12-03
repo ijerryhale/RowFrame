@@ -393,6 +393,124 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         throw FixtureFailure.pivotDidNotComplete
     }
 
+    func testPostgresCatalogDiscoversOnlyApprovedReadableSources() async throws {
+        let fixture = try Fixture()
+        let workspace = FixtureWorkspace.development
+        let approvedView = DatasetSourceName(schema: "rf61_views", name: "Current \"Orders\"")
+        let profiles = try fixture.savedPostgresProfile(for: workspace, schema: "Catalog Sales",
+            allowedSchemas: ["Catalog Sales", "rf61_denied", "pg_catalog", "information_schema"],
+            additionalViews: [approvedView])
+        guard case .postgresql(let profile) = try profiles.activeConnectionProfile(for: workspace.id) else {
+            return XCTFail("Expected a saved PostgreSQL profile.")
+        }
+        let reading = try await fixture.connection().probeCatalog(profile, on: loop)
+        XCTAssertTrue(reading.tlsVersion.hasPrefix("TLS"))
+        let datasets = WorkspaceDatasets(rowPolicy: .init(file: nil, memberships: nil), profiles: profiles)
+        let app = try await Application.make(.testing)
+        do {
+            let routes = app.grouped("api", "v1").grouped(PrivateAPIResponses(), EngineRoutingTestSession())
+            DatasetRoutes(datasets: datasets).register(on: routes)
+            PivotRoutes(datasets: datasets).register(on: routes)
+            try await checkPostgresCatalog(app, workspace: workspace, approvedView: approvedView)
+            try await app.asyncShutdown()
+        } catch {
+            try? await app.asyncShutdown()
+            throw error
+        }
+    }
+
+    private func checkPostgresCatalog(_ app: Application, workspace: FixtureWorkspace, approvedView: DatasetSourceName) async throws {
+        let headers: HTTPHeaders = ["X-Test-Workspace": workspace.rawValue]
+        let route = "/api/v1/datasets"
+        let first = try await app.sendRequest(.GET, route, headers: headers)
+        XCTAssertEqual(first.status, .ok)
+        let page1 = try first.content.decode(DatasetList.self)
+        XCTAssertEqual(page1.datasets.count, 51)
+        XCTAssertEqual(page1.datasets.first?.id, "postgres-order-details")
+        let cursor = try XCTUnwrap(page1.nextCursor)
+        let second = try await app.sendRequest(.GET, "\(route)?cursor=\(cursor)", headers: headers)
+        XCTAssertEqual(second.status, .ok)
+        let page2 = try second.content.decode(DatasetList.self)
+        XCTAssertNil(page2.nextCursor)
+        let discovered = Array(page1.datasets.dropFirst()) + page2.datasets
+        let table = DatasetSourceName(schema: "Catalog Sales", name: "Orders. Q4")
+        let wide = DatasetSourceName(schema: table.schema, name: "too_wide")
+        let unsupported = DatasetSourceName(schema: table.schema, name: "unsupported")
+        let expected = [table] + (1...53).map {
+            DatasetSourceName(schema: table.schema, name: String(format: "page_%02d", $0))
+        } + [wide, unsupported, approvedView]
+        XCTAssertEqual(discovered.map(\.source), expected)
+        XCTAssertTrue(discovered.allSatisfy { $0.kind == "discovered" && $0.metadataOnly == true })
+        XCTAssertEqual(Set(discovered.map(\.id)).count, expected.count)
+        let summary = try XCTUnwrap(discovered.first)
+        XCTAssertEqual(summary.sourceType, .table)
+        XCTAssertEqual(summary.description, "Quarterly order catalog.")
+        let view = try XCTUnwrap(discovered.last)
+        XCTAssertEqual(view.sourceType, .view)
+        XCTAssertEqual(view.description, "Approved subset of order fields.")
+
+        try await checkPostgresColumns(app, headers: headers, table: summary, view: view)
+        let invalid = try await app.sendRequest(.GET, "\(route)?cursor=invalid", headers: headers)
+        XCTAssertEqual(invalid.status, .badRequest)
+        let tooWide = try await app.sendRequest(.GET, "\(route)/\(PostgresCatalogDiscovery.encode(wide))", headers: headers)
+        XCTAssertEqual(tooWide.status, .unprocessableEntity)
+        XCTAssertEqual(try tooWide.content.decode(APIErrorBody.self).code, "catalog_too_large")
+        let unsupportedDetail = try await app.sendRequest(.GET, "\(route)/\(PostgresCatalogDiscovery.encode(unsupported))", headers: headers)
+        XCTAssertEqual(unsupportedDetail.status, .ok)
+        XCTAssertTrue(try unsupportedDetail.content.get([CatalogField].self, at: "fields").isEmpty)
+        XCTAssertEqual(try unsupportedDetail.content.get(String.self, at: "unsupportedColumns", 0, "dataType"), "uuid")
+
+        let denied = [DatasetSourceName(schema: "rf61_denied", name: "hidden"),
+                      .init(schema: "rf61_views", name: "unapproved"),
+                      .init(schema: table.schema, name: "unreadable"),
+                      .init(schema: table.schema, name: "materialized_orders"),
+                      .init(schema: "pg_catalog", name: "pg_class"),
+                      .init(schema: table.schema, name: "orders. q4")]
+        for name in denied {
+            let response = try await app.sendRequest(.GET, "\(route)/\(PostgresCatalogDiscovery.encode(name))", headers: headers)
+            XCTAssertEqual(response.status, .notFound, "\(name)")
+        }
+
+        var restricted = headers
+        restricted.add(name: "X-Test-Restricted", value: "1")
+        let scoped = try await app.sendRequest(.GET, route, headers: restricted)
+        XCTAssertEqual(try scoped.content.decode(DatasetList.self).datasets.map(\.id), ["postgres-order-details"])
+        let scopedDetail = try await app.sendRequest(.GET, "\(route)/\(summary.id)", headers: restricted)
+        XCTAssertEqual(scopedDetail.status, .notFound)
+        let count = PivotRequest(datasetId: summary.id, rows: [], columns: [], measures: ["row-count"], filters: [], inputs: [])
+        let pivot = try await app.sendRequest(.POST, "/api/v1/pivots", headers: headers) { request async throws in
+            try request.content.encode(count)
+        }
+        XCTAssertEqual(pivot.status, .unprocessableEntity)
+    }
+
+    private struct CatalogField: Decodable {
+        let valueType: String
+        let sourceColumn: DatasetSourceColumn
+    }
+
+    private func checkPostgresColumns(_ app: Application, headers: HTTPHeaders, table: DatasetSummary, view: DatasetSummary) async throws {
+        let detail = try await app.sendRequest(.GET, "/api/v1/datasets/\(table.id)", headers: headers)
+        XCTAssertEqual(detail.status, .ok)
+        XCTAssertEqual(try detail.content.get(String.self, at: "source", "name"), table.source.name)
+        XCTAssertEqual(try detail.content.get(String.self, at: "sourceType"), "table")
+        XCTAssertEqual(try detail.content.get(String.self, at: "description"), table.description)
+        let fields = try detail.content.get([CatalogField].self, at: "fields")
+        XCTAssertEqual(fields.map(\.sourceColumn.name), ["Order ID", "Amount", "label", "is_paid", "shipped_on"])
+        XCTAssertEqual(fields.map(\.sourceColumn.position), [1, 2, 3, 4, 5])
+        XCTAssertEqual(fields.map(\.valueType), ["integer", "decimal", "text", "boolean", "date"])
+        XCTAssertEqual(fields.map(\.sourceColumn.nullable), [false, true, true, false, true])
+        XCTAssertEqual(fields.map(\.sourceColumn.dataType), ["bigint", "numeric(12,2)", "character varying(40)", "boolean", "date"])
+        XCTAssertEqual(fields.dropFirst().first?.sourceColumn.description, "Amount before tax.")
+        let unsupported = try detail.content.get([DatasetSourceColumn].self, at: "unsupportedColumns")
+        XCTAssertEqual(unsupported.map(\.name), ["metadata"])
+        XCTAssertEqual(unsupported.map(\.dataType), ["jsonb"])
+        let viewDetail = try await app.sendRequest(.GET, "/api/v1/datasets/\(view.id)", headers: headers)
+        XCTAssertEqual(viewDetail.status, .ok)
+        XCTAssertEqual(try viewDetail.content.get(String.self, at: "sourceType"), "view")
+        XCTAssertEqual(try viewDetail.content.get([CatalogField].self, at: "fields").map(\.sourceColumn.name), ["Order ID"])
+    }
+
     func testTypedBindsAndExactResultsOverTLS() async throws {
         let fixture = try Fixture()
         try await fixture.connection().withConnection(on: loop) { connection in
@@ -596,8 +714,11 @@ final class PostgresNIOIntegrationTests: XCTestCase {
             return (counts[0], counts[1], counts[2], counts[3])
         }
 
-        func savedPostgresProfile(for workspace: FixtureWorkspace) throws -> WorkspaceConnectionProfiles {
-            let config = URL(fileURLWithPath: path("rf60-profiles"), isDirectory: true)
+        func savedPostgresProfile(
+            for workspace: FixtureWorkspace, schema: String = "rowframe_fixture", allowedSchemas: [String] = [],
+            additionalViews: [DatasetSourceName] = []
+        ) throws -> WorkspaceConnectionProfiles {
+            let config = URL(fileURLWithPath: path("saved-profiles-\(UUID().uuidString)"), isDirectory: true)
             try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
             let network = config.appendingPathComponent("network.json")
             let resources = config.appendingPathComponent("resources.json")
@@ -614,11 +735,13 @@ final class PostgresNIOIntegrationTests: XCTestCase {
                 "ROWFRAME_MYSQL_NETWORK_POLICY_FILE": network.path,
                 "ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE": resources.path,
             ])
-            let profile = try JSONDecoder().decode(WorkspaceConnectionProfile.self, from: Data("""
-                {"engine":"postgresql","name":"PostgreSQL fixture","host":"localhost","port":\(port),
-                 "database":"rowframe_fixture","schema":"rowframe_fixture","tlsTrust":"pg-ca","secretRef":"pg-reader",
-                 "allowedSchemas":[],"allowedViews":[{"schema":"rowframe_fixture","view":"approved_order_details"}]}
-                """.utf8))
+            let views = ([PostgresWorkspaceDatasets.fixtureView] + additionalViews).map { ["schema": $0.schema, "view": $0.name] }
+            let profileData = try JSONSerialization.data(withJSONObject: [
+                "engine": "postgresql", "name": "PostgreSQL fixture", "host": "localhost", "port": port,
+                "database": "rowframe_fixture", "schema": schema, "tlsTrust": "pg-ca", "secretRef": "pg-reader",
+                "allowedSchemas": allowedSchemas, "allowedViews": views,
+            ])
+            let profile = try JSONDecoder().decode(WorkspaceConnectionProfile.self, from: profileData)
             try profiles.persist(profile, for: workspace.id)
             return profiles
         }

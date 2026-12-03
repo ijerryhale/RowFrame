@@ -23,13 +23,31 @@ type Draft = Omit<ConnectionProfile, "port" | "allowedSchemas" | "allowedViews">
   allowedViews: string;
 };
 
+const simpleIdentifier = /^[A-Za-z0-9_]{1,64}$/;
+const postgresView = /^("(?:[^"]|"")*"|[A-Za-z0-9_]+)\.("(?:[^"]|"")*"|[A-Za-z0-9_]+)$/;
+
+function displayPostgresIdentifier(name: string) {
+  return simpleIdentifier.test(name) ? name : '"' + name.replaceAll('"', '""') + '"';
+}
+
+function isPostgresIdentifier(name: string) {
+  return name.length > 0 && !name.includes("\0") && new TextEncoder().encode(name).length <= 63;
+}
+
+function readPostgresIdentifier(text: string) {
+  if (text.startsWith('"') && !/^"(?:[^"]|"")*"$/.test(text)) return undefined;
+  const name = text.startsWith('"') ? text.slice(1, -1).replaceAll('""', '"') : text;
+  return isPostgresIdentifier(name) ? name : undefined;
+}
+
 function edit(profile: ConnectionProfile): Draft {
+  const display = profile.engine === "postgresql" ? displayPostgresIdentifier : (name: string) => name;
   return {
     ...profile,
     schema: profile.engine === "postgresql" ? profile.schema : "",
     port: String(profile.port),
-    allowedSchemas: profile.allowedSchemas.join("\n"),
-    allowedViews: profile.allowedViews.map(({ schema, view }) => `${schema}.${view}`).join("\n"),
+    allowedSchemas: profile.allowedSchemas.map(display).join("\n"),
+    allowedViews: profile.allowedViews.map(({ schema, view }) => [display(schema), display(view)].join(".")).join("\n"),
   };
 }
 
@@ -66,7 +84,6 @@ function ConnectionForm({ settings, api, onSaved }: {
   const host = draft.host.trim();
   const port = Number(draft.port);
   const isPostgres = draft.engine === "postgresql";
-  const identifierPattern = `[A-Za-z0-9_]{1,${isPostgres ? 63 : 64}}`;
   const selections = settings.selections.filter((entry) => entry.engine === draft.engine && entry.host.toLowerCase() === host.toLowerCase() && entry.port === port);
   const trustRefs = [...new Set(selections.map(({ tlsTrust }) => tlsTrust))];
   const tlsTrust = trustRefs.includes(draft.tlsTrust) ? draft.tlsTrust : trustRefs[0] ?? "";
@@ -88,19 +105,32 @@ function ConnectionForm({ settings, api, onSaved }: {
     event.preventDefault();
     if (pending || !tlsTrust || !secretRef) return;
     const action = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "save" ? "save" : "test";
-    const views = entries(draft.allowedViews).map((line) => line.split("."));
-    const identifier = new RegExp(`^${identifierPattern}$`);
-    if (views.some((parts) => parts.length !== 2 || parts.some((part) => !identifier.test(part)))) {
+    if (isPostgres && ![draft.database, draft.schema].every(isPostgresIdentifier)) {
+      setFeedback({ role: "alert", message: "Enter the database and schema names using up to 63 UTF-8 bytes each." });
+      return;
+    }
+    const schemas = entries(draft.allowedSchemas).map((line) => isPostgres ? readPostgresIdentifier(line) : line);
+    if (!schemas.every((schema) => schema !== undefined)) {
+      setFeedback({ role: "alert", message: "Enter a valid name for each approved schema." });
+      return;
+    }
+    const views = entries(draft.allowedViews).map((line) => {
+      const parts = isPostgres ? postgresView.exec(line)?.slice(1) : line.split(".");
+      if (parts?.length !== 2) return undefined;
+      const [schema, view] = parts.map((part) => isPostgres ? readPostgresIdentifier(part)
+        : simpleIdentifier.test(part) ? part : undefined);
+      return schema && view ? { schema, view } : undefined;
+    });
+    if (!views.every((view) => view !== undefined)) {
       setFeedback({ role: "alert", message: "Enter each approved view as schema.view." });
       return;
     }
     const fields = {
-      name: draft.name.trim(), host, port, database: draft.database.trim(), tlsTrust, secretRef,
-      allowedSchemas: entries(draft.allowedSchemas),
-      allowedViews: views.map(([schema, view]) => ({ schema, view })),
+      name: draft.name.trim(), host, port, database: isPostgres ? draft.database : draft.database.trim(), tlsTrust, secretRef,
+      allowedSchemas: schemas, allowedViews: views,
     };
     const profile: ConnectionProfileRequest = isPostgres
-      ? { ...fields, engine: "postgresql", schema: draft.schema.trim() }
+      ? { ...fields, engine: "postgresql", schema: draft.schema }
       : { ...fields, engine: "mysql" };
 
     setFeedback(undefined);
@@ -150,12 +180,12 @@ function ConnectionForm({ settings, api, onSaved }: {
           </label>
           <label className={isPostgres ? undefined : "connection-wide"}>
             Database
-            <input required pattern={identifierPattern} spellCheck={false} autoCapitalize="none" value={draft.database}
+            <input required pattern={isPostgres ? undefined : simpleIdentifier.source} spellCheck={false} autoCapitalize="none" value={draft.database}
               onChange={({ target }) => update("database", target.value)} />
           </label>
           {isPostgres && <label>
             Schema
-            <input required pattern={identifierPattern} spellCheck={false} autoCapitalize="none" value={draft.schema}
+            <input required spellCheck={false} autoCapitalize="none" value={draft.schema}
               onChange={({ target }) => update("schema", target.value)} />
           </label>}
           <label>
@@ -182,7 +212,9 @@ function ConnectionForm({ settings, api, onSaved }: {
             Approved views
             <textarea rows={3} spellCheck={false} value={draft.allowedViews} aria-describedby="approved-views-format"
               onChange={({ target }) => update("allowedViews", target.value)} />
-            <small id="approved-views-format">One schema.view per line.</small>
+            <small id="approved-views-format">
+              {isPostgres ? 'One schema.view per line. Quote special names, as in "Sales"."Q4.orders".' : "One schema.view per line."}
+            </small>
           </label>
         </div>
         <div className="connection-actions">

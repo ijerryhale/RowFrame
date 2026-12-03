@@ -29,9 +29,30 @@ struct DatasetSourceName: Content, Hashable {
 
 enum DatasetSourceKind: String, Codable, Sendable { case table, view }
 
+struct DatasetCatalogCandidate: Codable, Sendable {
+    let name: DatasetSourceName
+    let kind: DatasetSourceKind
+    let description: String?
+}
+
+struct DatasetSourceColumn: Content {
+    let name: String
+    let dataType: String
+    let nullable: Bool
+    let position: Int
+    let description: String?
+}
+
+struct DatasetSourceMetadata: Sendable {
+    let candidate: DatasetCatalogCandidate
+    let fields: [FieldID: DatasetSourceColumn]
+    let unsupportedColumns: [DatasetSourceColumn]
+}
+
 struct DatasetSource: Sendable {
     let name: DatasetSourceName
     let queries: any WorkspaceQueries
+    var metadata: DatasetSourceMetadata? = nil
 }
 
 typealias WorkspaceRead<Result: Sendable> = @Sendable (DatasetReadControl, any EventLoop, Logger) async throws -> Result

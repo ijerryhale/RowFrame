@@ -616,6 +616,7 @@ export interface components {
             allowedSchemas: components["schemas"]["MySQLIdentifier"][];
             allowedViews: components["schemas"]["MySQLCatalogView"][];
         };
+        /** @description Exact identifier as stored in PostgreSQL, with a maximum of 63 UTF-8 bytes. Omit SQL quoting delimiters. */
         PostgresIdentifier: string;
         PostgresConnectionProfile: {
             /** @constant */
@@ -698,8 +699,10 @@ export interface components {
             source: components["schemas"]["MySQLCatalogSourceName"];
             /** @enum {string} */
             sourceType: "table" | "view";
-            /** @description Source table comment when available. */
+            /** @description Source table or view comment when available. */
             description?: string;
+            /** @description The source can be browsed for field metadata. */
+            metadataOnly?: boolean;
         };
         DatasetList: {
             datasets: components["schemas"]["DatasetSummary"][];
@@ -777,6 +780,14 @@ export interface components {
             /** @enum {string} */
             kind?: "discovered" | "curated";
             source?: components["schemas"]["MySQLCatalogSourceName"];
+            /** @enum {string} */
+            sourceType?: "table" | "view";
+            /** @description Source table or view comment when available. */
+            description?: string;
+            /** @description The source can be browsed for field metadata. */
+            metadataOnly?: boolean;
+            /** @description Readable columns whose database types have no RowFrame field mapping. */
+            unsupportedColumns?: components["schemas"]["DatasetSourceColumn"][];
             fields: components["schemas"]["FieldDefinition"][];
             measures: components["schemas"]["MeasureDefinition"][];
             inputs: components["schemas"]["InputDefinition"][];
@@ -788,9 +799,18 @@ export interface components {
             format: components["schemas"]["DisplayFormat"];
             dateBucket?: components["schemas"]["DateBucket"];
             joined?: components["schemas"]["JoinedField"];
+            sourceColumn?: components["schemas"]["DatasetSourceColumn"];
             /** @description Operators supported by the current field. An empty list means the field cannot be filtered. */
             filterOperators?: components["schemas"]["FilterOperator"][];
             allowedPlacements: ("rows" | "columns" | "filters")[];
+        };
+        DatasetSourceColumn: {
+            name: string;
+            dataType: string;
+            nullable: boolean;
+            position: number;
+            /** @description Source column comment when available. */
+            description?: string;
         };
         CuratedJoin: {
             pathId: components["schemas"]["JoinEvidenceRevision"];
@@ -2401,7 +2421,7 @@ export interface operations {
     listDatasets: {
         parameters: {
             query?: {
-                /** @description Continue discovered and shared datasets from the preceding page. */
+                /** @description Continue discovered and shared datasets using the cursor from the preceding page. */
                 cursor?: string;
             };
             header?: never;

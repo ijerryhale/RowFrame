@@ -362,6 +362,34 @@ function ReportBuilder({ dataset, api, editor, grid, disabled, saveDetails, onEd
   );
 }
 
+function CatalogFields({ dataset }: { dataset: Dataset }) {
+  const columns = [
+    ...dataset.fields.flatMap(({ sourceColumn }) => sourceColumn ? [{ ...sourceColumn, supported: true }] : []),
+    ...(dataset.unsupportedColumns ?? []).map((column) => ({ ...column, supported: false })),
+  ].sort((left, right) => left.position - right.position);
+  return (
+    <section aria-labelledby="catalog-fields-heading">
+      <h4 id="catalog-fields-heading">Source fields</h4>
+      {dataset.description && <p>{dataset.description}</p>}
+      <div className="dataset-column-scroll">
+        <table className="dataset-columns">
+          <thead>
+            <tr><th scope="col">Name</th><th scope="col">Database type</th><th scope="col">Nullable</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            {columns.map((column) => <tr key={column.position}>
+              <th scope="row">{column.name}</th>
+              <td>{column.dataType}{!column.supported && <small>Unsupported field type</small>}</td>
+              <td>{column.nullable ? "Yes" : "No"}</td>
+              <td>{column.description}</td>
+            </tr>)}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
 function SelectedDataset({ id, api, recoveredDataset, ...builder }: Omit<Parameters<typeof ReportBuilder>[0], "dataset" | "api"> & {
   id: string;
   api: WorkspaceApi;
@@ -383,10 +411,13 @@ function SelectedDataset({ id, api, recoveredDataset, ...builder }: Omit<Paramet
     return () => controller.abort();
   }, [api, id, recoveredDataset]);
 
-  if (recoveredDataset) return <ReportBuilder key={builder.editor.instance} dataset={recoveredDataset} api={api} {...builder} />;
-  if (state.status === "loading") return <p role="status">Loading dataset fields…</p>;
-  if (state.status === "error") return <p className="report-error" role="alert">{state.message}</p>;
-  return <ReportBuilder key={builder.editor.instance} dataset={state.value} api={api} {...builder} />;
+  const dataset = recoveredDataset ?? (state.status === "ready" ? state.value : undefined);
+  if (!dataset) {
+    return state.status === "error" ? <p className="report-error" role="alert">{state.message}</p>
+      : <p role="status">Loading dataset fields…</p>;
+  }
+  return dataset.metadataOnly ? <CatalogFields dataset={dataset} />
+    : <ReportBuilder key={builder.editor.instance} dataset={dataset} api={api} {...builder} />;
 }
 
 function canRefresh({ editor, grid }: OpenReport) {
@@ -875,7 +906,7 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
             </label>
             {editor && selected && <div className="report-actions">
               <button type="button" className="cancel-pivot" disabled={busy} onClick={(event) => showReport(editor.instance, event.currentTarget)}>
-                Resume report
+                {selected.metadataOnly ? "Return to dataset" : "Resume report"}
               </button>
             </div>}
           </div>
@@ -901,7 +932,7 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
               removeOpenReport(editor.instance);
               setSaveState({ status: "idle" });
             }
-          }}>Close report</button>
+          }}>{selected?.metadataOnly ? "Close dataset" : "Close report"}</button>
           {savedRevision(editor) && !editor.repairIssues && (["rename", "duplicate", "delete"] as const).map((kind) => (
             <button key={kind} type="button" className="cancel-pivot" disabled={busy || queryPending}
               onClick={() => setAction({ kind })}>{actionNames[kind]}</button>
@@ -914,7 +945,7 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
         {catalog.status === "error" && <ReportError message={catalog.message} />}
         {datasets && !selected && <ReportError message="This report’s dataset is unavailable in this workspace." />}
         {selected && <>
-          <form className="save-report" onSubmit={(event) => void save(event)} aria-label="Save report">
+          {!selected.metadataOnly && <form className="save-report" onSubmit={(event) => void save(event)} aria-label="Save report">
             <div className="save-report-fields">
               <label>
                 Report name
@@ -932,7 +963,7 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
             {saveState.status === "error" && <ReportError {...saveState} draft={editor.draft} />}
             {saveState.status === "saved" && <p className="status" role="status">Report saved.</p>}
             {editor.savedId && editor.dirty && <p className="status">Save changes to enable refresh.</p>}
-          </form>
+          </form>}
           <SelectedDataset key={editor.instance + ":" + editor.draft.datasetId + ":" + connectionRevision}
             id={editor.draft.datasetId} api={api} grid={grid} recoveredDataset={openedDataset}
             editor={editor} disabled={busy} saveDetails={saveState.status === "error" ? saveState.details : undefined}

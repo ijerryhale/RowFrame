@@ -65,6 +65,10 @@ struct WorkspaceConnectionSelection: Content, Hashable {
 struct PostgresConnectionProfile: Codable, Equatable, Sendable {
     static let defaultPort = 5432
 
+    static func isIdentifier(_ value: String) -> Bool {
+        (1...63).contains(value.utf8.count) && !value.utf8.contains(0)
+    }
+
     let name: String
     let host: String
     let port: Int

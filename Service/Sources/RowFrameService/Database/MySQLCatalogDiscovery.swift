@@ -72,11 +72,7 @@ struct MySQLCatalogDiscovery: Sendable {
         let nextCursor: String?
     }
 
-    struct Candidate: Sendable {
-        let name: SourceName
-        let kind: Source.Kind
-        let description: String?
-    }
+    typealias Candidate = DatasetCatalogCandidate
 
     struct CandidatePage: Sendable {
         let sources: [Candidate]

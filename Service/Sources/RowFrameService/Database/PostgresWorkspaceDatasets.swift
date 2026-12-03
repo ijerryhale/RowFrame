@@ -10,6 +10,7 @@
 //  SPDX-License-Identifier: AGPL-3.0-only
 //
 
+import Crypto
 import NIOCore
 import PostgresNIO
 import RowFrameCore
@@ -40,6 +41,9 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
     let connection: LocalPostgres
     let sourceRevision: String
     var allowsFixture = true
+    var discovery: PostgresCatalogDiscovery? = nil
+
+    private var reservedSource: DatasetSourceName? { allowsFixture ? Self.fixtureView : nil }
 
     func publishedList(for access: WorkspaceAccess, on loop: any EventLoop) async throws -> [AuthorizedDataset] {
         guard allowsFixture, Self.fixture.fieldGrants[access.role] != nil else { return [] }
@@ -47,16 +51,60 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
     }
 
     func list(for access: WorkspaceAccess, cursor: String?, on loop: any EventLoop) async throws -> DatasetList {
-        let datasets = cursor == nil ? try await publishedList(for: access, on: loop).map(DatasetSummary.init) : []
-        return DatasetList(datasets: datasets, nextCursor: nil)
+        var datasets = cursor == nil ? try await publishedList(for: access, on: loop).map(DatasetSummary.init) : []
+        guard let discovery, access.role != .viewer, try rowPolicy.scope(for: access).rows == .all else {
+            return DatasetList(datasets: datasets, nextCursor: nil)
+        }
+        let page = try await discovery.list(cursor: cursor, excluding: reservedSource, on: loop)
+        guard try rowPolicy.scope(for: access).rows == .all else { throw WorkspaceDatasets.sourceUnavailable }
+        datasets += page.candidates.map { candidate in
+            DatasetSummary(id: PostgresCatalogDiscovery.encode(candidate.name), label: Self.label(candidate.name),
+                           grain: DiscoveredDatasetFactory.grain, kind: "discovered", candidate: candidate, metadataOnly: true)
+        }
+        return DatasetList(datasets: datasets, nextCursor: page.nextCursor)
     }
 
     func resolve(_ id: String?, for access: WorkspaceAccess, on loop: any EventLoop) async throws -> AuthorizedDataset {
         guard access.role != .viewer else {
             throw APIProblem(.forbidden, code: "dataset_forbidden", message: "This account cannot read the dataset.")
         }
-        guard allowsFixture, id == Self.fixture.id else { throw WorkspaceDatasets.notFound }
-        return try fixture(for: access)
+        if allowsFixture, id == Self.fixture.id { return try fixture(for: access) }
+        guard let discovery, let id, let name = PostgresCatalogDiscovery.decode(id) else {
+            throw WorkspaceDatasets.notFound
+        }
+        guard try rowPolicy.scope(for: access).rows == .all else { throw WorkspaceDatasets.sourceUnavailable }
+        let source = try await discovery.read(name, excluding: reservedSource, on: loop)
+        return try discovered(source, id: id, access: access)
+    }
+
+    private static func label(_ source: DatasetSourceName) -> String { "\(source.schema).\(source.name)" }
+
+    private func discovered(_ source: PostgresCatalogDiscovery.Source, id: String, access: WorkspaceAccess) throws -> AuthorizedDataset {
+        var fields: [FieldDefinition] = []
+        var metadata: [FieldID: DatasetSourceColumn] = [:]
+        var unsupported: [DatasetSourceColumn] = []
+        for column in source.columns {
+            guard let type = column.valueType else {
+                unsupported.append(column.metadata)
+                continue
+            }
+            let id = FieldID("field." + DiscoveredDatasetID.encode(column.metadata.name))
+            fields.append(.init(id: id, label: column.metadata.name, valueType: type, allowedPlacements: []))
+            metadata[id] = column.metadata
+        }
+        let name = source.candidate.name
+        let catalog = DatasetDefinition(id: DatasetID(id), label: Self.label(name), grain: DiscoveredDatasetFactory.grain,
+                                        fields: fields, measures: [])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let fingerprint = SHA256.hash(data: try encoder.encode(source.columns.map(\.metadata)))
+        let binding = DatasetBinding(definition: catalog, revision: Data(fingerprint).base64EncodedString(),
+                                     viewName: name.name, fields: [:], inputs: [:], rowPolicy: .unrestricted,
+                                     fieldGrants: [access.role: Set(metadata.keys)], schema: name.schema)
+        let permissions = try rowPolicy.permissions(for: access, dataset: binding, sourceRevision: sourceRevision)
+        let datasetSource = DatasetSource(name: name, queries: PostgresCatalogQueries(),
+            metadata: .init(candidate: source.candidate, fields: metadata, unsupportedColumns: unsupported))
+        return AuthorizedDataset(catalog: catalog, published: binding, source: datasetSource, permissions: permissions)
     }
 
     private func fixture(for access: WorkspaceAccess) throws -> AuthorizedDataset {
@@ -68,6 +116,24 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
         ))
         return AuthorizedDataset(catalog: catalog, published: published, source: source, permissions: permissions)
     }
+}
+
+private struct PostgresCatalogQueries: WorkspaceQueries {
+    func pivot(_ definition: PivotDefinition, dataset: AuthorizedDataset) throws -> WorkspacePivotPlan {
+        try definition.validate(against: dataset.catalog)
+        throw DatasetReadFailure.invalidPlan
+    }
+
+    func search(field: FieldID, query: String, cursor: String?, limit: Int, owner: String, dataset: AuthorizedDataset,
+                inputs: [PivotInput], transport: [PivotRequest.Input]?) throws -> WorkspaceMemberSearch {
+        throw WorkspaceMemberSearch.invalidParameters
+    }
+
+    func profile(_ fields: [String], inputs: [PivotInput], dataset: AuthorizedDataset) throws -> WorkspaceFieldProfile {
+        throw FieldProfileResponse.invalidFields
+    }
+
+    func canStillRead(_ columns: [String], on loop: any EventLoop) async throws -> Bool { false }
 }
 
 private struct PostgresFixtureQuery: WorkspaceQueries {

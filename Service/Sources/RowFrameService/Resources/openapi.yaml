@@ -391,7 +391,7 @@ paths:
       parameters:
         - name: cursor
           in: query
-          description: Continue discovered and shared datasets from the preceding page.
+          description: Continue discovered and shared datasets using the cursor from the preceding page.
           schema: { type: string, minLength: 1, maxLength: 2048 }
       responses:
         '200':
@@ -1655,7 +1655,10 @@ components:
       properties: *mysqlProfileProperties
     PostgresIdentifier:
       type: string
-      pattern: '^[A-Za-z0-9_]{1,63}$'
+      minLength: 1
+      maxLength: 63
+      pattern: '^[^\u0000]+$'
+      description: Exact identifier as stored in PostgreSQL, with a maximum of 63 UTF-8 bytes. Omit SQL quoting delimiters.
     PostgresConnectionProfile:
       type: object
       additionalProperties: false
@@ -1766,7 +1769,10 @@ components:
         sourceType: { type: string, enum: [table, view] }
         description:
           type: string
-          description: Source table comment when available.
+          description: Source table or view comment when available.
+        metadataOnly:
+          type: boolean
+          description: The source can be browsed for field metadata.
     DatasetList:
       type: object
       additionalProperties: false
@@ -1881,6 +1887,15 @@ components:
         revision: { type: string, minLength: 1, description: Published definition revision in this workspace. }
         kind: { type: string, enum: [discovered, curated] }
         source: { $ref: '#/components/schemas/MySQLCatalogSourceName' }
+        sourceType: { type: string, enum: [table, view] }
+        description: { type: string, description: Source table or view comment when available. }
+        metadataOnly:
+          type: boolean
+          description: The source can be browsed for field metadata.
+        unsupportedColumns:
+          type: array
+          description: Readable columns whose database types have no RowFrame field mapping.
+          items: { $ref: '#/components/schemas/DatasetSourceColumn' }
         fields: { type: array, items: { $ref: '#/components/schemas/FieldDefinition' } }
         measures: { type: array, items: { $ref: '#/components/schemas/MeasureDefinition' } }
         inputs: { type: array, items: { $ref: '#/components/schemas/InputDefinition' } }
@@ -1895,6 +1910,7 @@ components:
         format: { $ref: '#/components/schemas/DisplayFormat' }
         dateBucket: { $ref: '#/components/schemas/DateBucket' }
         joined: { $ref: '#/components/schemas/JoinedField' }
+        sourceColumn: { $ref: '#/components/schemas/DatasetSourceColumn' }
         filterOperators:
           description: Operators supported by the current field. An empty list means the field cannot be filtered.
           type: array
@@ -1904,6 +1920,16 @@ components:
           type: array
           uniqueItems: true
           items: { type: string, enum: [rows, columns, filters] }
+    DatasetSourceColumn:
+      type: object
+      additionalProperties: false
+      required: [name, dataType, nullable, position]
+      properties:
+        name: { type: string, minLength: 1 }
+        dataType: { type: string, minLength: 1 }
+        nullable: { type: boolean }
+        position: { type: integer, minimum: 1 }
+        description: { type: string, description: Source column comment when available. }
     CuratedJoin:
       type: object
       additionalProperties: false

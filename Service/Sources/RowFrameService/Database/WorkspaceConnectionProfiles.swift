@@ -302,7 +302,7 @@ struct WorkspaceConnectionProfiles: Sendable {
         let identifiers = [profile.database, profile.schema] + profile.allowedSchemas + profile.allowedViews.flatMap { [$0.schema, $0.view] }
         guard !profile.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, profile.name.utf8.count <= 120,
               isHost(profile.host), (1 ... 65_535).contains(profile.port), isReference(profile.tlsTrust), isReference(profile.secretRef),
-              identifiers.allSatisfy({ $0.utf8.count <= 63 && MySQLCatalogView.isIdentifier($0) }) else {
+              identifiers.allSatisfy(PostgresConnectionProfile.isIdentifier) else {
             throw MySQLProfileError.invalidProfile
         }
     }

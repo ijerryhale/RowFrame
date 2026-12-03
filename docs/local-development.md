@@ -165,8 +165,9 @@ and a PostgreSQL workspace through the same dataset and pivot routes. The
 PostgreSQL access check uses real fixture workspace memberships and compares
 broad, restricted, narrowed, and empty-scope row counts with independent SQL.
 It checks field metadata grants and verifies that a policy change invalidates
-an earlier result. Run the separate MySQL release gate to verify MySQL queries
-and report migrations.
+an earlier result. The catalog check covers quoted names, column-level
+grants, unsupported types, and pagination. Run the separate MySQL release
+gate to verify MySQL queries and report migrations.
 
 ```sh
 POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
@@ -714,8 +715,26 @@ references. Use `ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE` for the server-side
 password and CA files. The connection settings response includes the engine
 on each approved selection. To run the current PostgreSQL fixture pivot after
 activation, approve `rowframe_fixture.approved_order_details` in the
-`rowframe_fixture` database for a fixture workspace. General PostgreSQL dataset
-discovery is covered by RF61. [PostgreSQL schema privileges](https://www.postgresql.org/docs/19/functions-info.html#FUNCTIONS-INFO-ACCESS-TABLE)
+`rowframe_fixture` database for a fixture workspace. Use exact database and
+schema names. In the browser, quote special names in the approved lists, for
+example `"Catalog Sales"."Q4.orders"`. The API takes the names as separate JSON
+strings without SQL quoting delimiters. [PostgreSQL schema privileges](https://www.postgresql.org/docs/19/functions-info.html#FUNCTIONS-INFO-ACCESS-TABLE)
+
+### Browse authorized PostgreSQL sources
+
+In **Datasets**, an analyst with unrestricted row access can open PostgreSQL
+tables and ordinary views from approved schemas, plus individually approved
+ordinary views. The reporting login needs schema `USAGE` and column `SELECT`
+access. The field list shows the readable columns, their types, nullability,
+and any comments. Readable types that RowFrame does not map are marked as
+unsupported. These sources are available for browsing field metadata. The
+published synthetic order details dataset separately supports its fixture
+row count. [PostgreSQL column catalog](https://www.postgresql.org/docs/19/catalog-pg-attribute.html)
+
+`GET /api/v1/datasets` returns up to 50 discovered sources per page. Pass its
+`nextCursor` to fetch the following page. A source with more than 256
+readable columns returns `catalog_too_large` when opened. Catalog SQL runs in
+read-only transactions with a two-second statement timeout.
 
 ## API contract
 

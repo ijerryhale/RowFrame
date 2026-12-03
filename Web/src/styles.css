@@ -315,6 +315,26 @@ h1 {
   margin: 0;
 }
 
+.dataset-column-scroll {
+  overflow-x: auto;
+}
+
+.dataset-columns {
+  border-collapse: collapse;
+  text-align: left;
+  width: 100%;
+}
+
+.dataset-columns :is(th, td) {
+  border-bottom: 1px solid currentColor;
+  padding: 0.5rem;
+  vertical-align: top;
+}
+
+.dataset-columns small {
+  display: block;
+}
+
 .dataset-type {
   font-weight: 650;
 }

@@ -99,6 +99,7 @@ struct DatasetSummary: Content {
     let source: DatasetSourceName
     let sourceType: DatasetSourceKind
     let description: String?
+    let metadataOnly: Bool?
 
     init(_ dataset: AuthorizedDataset) {
         let definition = dataset.catalog
@@ -109,16 +110,23 @@ struct DatasetSummary: Content {
         source = dataset.source.name
         sourceType = .view
         description = nil
+        metadataOnly = nil
     }
 
     init(id: DiscoveredDatasetID, label: String, grain: String, candidate: MySQLCatalogDiscovery.Candidate) {
-        self.id = id.value
+        self.init(id: id.value, label: label, grain: grain, kind: id.kind == .curated ? "curated" : "discovered",
+                  candidate: candidate, metadataOnly: nil)
+    }
+
+    init(id: String, label: String, grain: String, kind: String, candidate: DatasetCatalogCandidate, metadataOnly: Bool?) {
+        self.id = id
         self.label = label
         self.grain = grain
-        kind = id.kind == .curated ? "curated" : "discovered"
+        self.kind = kind
         source = candidate.name
         sourceType = candidate.kind
         description = candidate.description
+        self.metadataOnly = metadataOnly
     }
 }
 
@@ -152,6 +160,7 @@ private struct DatasetMetadata: Content {
         let filterOperators: [PivotFilter.Operator]
         let dateBucket: DateBucket?
         let joined: JoinedField?
+        let sourceColumn: DatasetSourceColumn?
     }
 
     struct JoinedField: Content {
@@ -221,6 +230,10 @@ private struct DatasetMetadata: Content {
     let revision: String
     let kind: String?
     let source: DatasetSourceName
+    let sourceType: DatasetSourceKind?
+    let description: String?
+    let metadataOnly: Bool?
+    let unsupportedColumns: [DatasetSourceColumn]?
     let fields: [Field]
     let measures: [Measure]
     let inputs: [Input]
@@ -231,8 +244,13 @@ private struct DatasetMetadata: Content {
         label = definition.label
         grain = definition.grain
         revision = dataset.published.revision
-        kind = DiscoveredDatasetID(id).map { $0.kind == .curated ? "curated" : "discovered" }
+        let metadata = dataset.source.metadata
+        kind = metadata != nil ? "discovered" : DiscoveredDatasetID(id).map { $0.kind == .curated ? "curated" : "discovered" }
         source = dataset.source.name
+        sourceType = metadata?.candidate.kind
+        description = metadata?.candidate.description
+        metadataOnly = metadata == nil ? nil : true
+        unsupportedColumns = metadata?.unsupportedColumns
         let paths = dataset.published.joinPaths
         let joined = Dictionary(uniqueKeysWithValues: paths.flatMap { path in
             path.fields.map { ($0.id, JoinedField(pathId: path.id, source: path.target, column: $0.column)) }
@@ -253,7 +271,8 @@ private struct DatasetMetadata: Content {
                 format: field.format.rawValue,
                 allowedPlacements: [FieldPlacement.rows, .columns, .filters]
                     .filter { field.allowedPlacements.contains($0) }.map(\.rawValue),
-                filterOperators: field.filterOperators, dateBucket: bucket, joined: joined[field.id]
+                filterOperators: field.filterOperators, dateBucket: bucket, joined: joined[field.id],
+                sourceColumn: metadata?.fields[field.id]
             )
         }
         measures = definition.measures.map {

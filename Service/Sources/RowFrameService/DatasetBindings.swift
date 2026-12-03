@@ -308,7 +308,8 @@ struct WorkspaceDatasets: Sendable {
             let active = try mysql.profiles.postgresConnection(profile, for: workspace)
             return PostgresWorkspaceDatasets(rowPolicy: mysql.rowPolicy, connection: active.database, sourceRevision: active.revision,
                 allowsFixture: workspace.fixture != nil && profile.database == "rowframe_fixture"
-                    && profile.allows(PostgresWorkspaceDatasets.fixtureView))
+                    && profile.allows(PostgresWorkspaceDatasets.fixtureView),
+                discovery: .init(active: active, profiles: mysql.profiles, workspace: workspace))
         } catch {
             throw APIProblem(.serviceUnavailable, code: "database_unavailable", message: "The workspace PostgreSQL connection is unavailable.")
         }
