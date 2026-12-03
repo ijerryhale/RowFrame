@@ -21,12 +21,12 @@ umask 077
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 unset ROWFRAME_OIDC_CONFIG_FILE
 if [[ $# -gt 1 ]]; then
-    printf 'Usage: bash Database/check-workspace-workflow.sh [--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql|--qualify|--postgres-driver]\n' >&2
+    printf 'Usage: bash Database/check-workspace-workflow.sh [--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql|--qualify|--postgres-driver|--postgres-browser=safari|--postgres-browser=edge]\n' >&2
     exit 2
 fi
 verification_mode=${1:-}
 case "$verification_mode" in
-    ''|--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql|--qualify|--postgres-driver) ;;
+    ''|--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql|--qualify|--postgres-driver|--postgres-browser=safari|--postgres-browser=edge) ;;
     *) printf 'Unknown verification mode: %s\n' "$verification_mode" >&2; exit 2 ;;
 esac
 
@@ -225,6 +225,9 @@ JS
 node Identity/provider.mjs > "$work/provider.log" 2>&1 &
 provider_pid=$!
 export ROWFRAME_TEST_SERVICE_LOG="$work/service.log"
+if [[ "$verification_mode" == --postgres-browser=* ]]; then
+    export ROWFRAME_REPORT_STORE_ENGINE=mysql
+fi
 "$verifier" serve --log trace > "$ROWFRAME_TEST_SERVICE_LOG" 2>&1 &
 service_pid=$!
 curl_tls=(curl -fsS --cacert "$NODE_EXTRA_CA_CERTS" --retry 8 --retry-connrefused --retry-delay 1 --connect-timeout 2 --max-time 5)
@@ -236,6 +239,11 @@ kill -0 "$provider_pid" "$service_pid"
 
 if [[ "$verification_mode" == --report-migrations ]]; then
     node Database/check-reports.mjs --migrations
+    exit
+fi
+
+if [[ "$verification_mode" == --postgres-browser=* ]]; then
+    ROWFRAME_TEST_MIXED_ENGINES=1 bash Database/check-postgres-fixture.sh "--browser=${verification_mode#*=}"
     exit
 fi
 

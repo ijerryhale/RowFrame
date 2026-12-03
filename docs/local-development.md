@@ -191,6 +191,24 @@ POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
   bash Database/check-workspace-workflow.sh --postgres-driver
 ```
 
+On macOS, run the mixed-workspace browser check after building the web client
+and service and configuring local HTTPS. It signs in to both workspaces,
+creates and reopens saved reports, and compares **Refresh All** results with
+live SQL. It also changes the Test workspace’s active source, temporarily
+revokes its PostgreSQL view grant, and verifies that the reports recover.
+The two databases are disposable. Choose unused fixture ports if your local
+database instances already occupy the defaults.
+
+```sh
+POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
+  MYSQL_BIN=/usr/local/mysql/bin/mysql MYSQLD_BIN=/usr/local/mysql/bin/mysqld \
+  bash Database/check-workspace-workflow.sh --postgres-browser=edge
+```
+
+Use `--postgres-browser=safari` with Safari Remote Automation enabled and the
+local HTTPS certificate trusted by Safari. The check uses the MySQL report
+store for both workspaces. The driver check above covers both stores.
+
 For a copied checkout, set `SWIFTPM_BUILD_DIR` to a fresh local directory to
 build the test bundle there.
 
@@ -1050,6 +1068,11 @@ When you return to an open report, RowFrame checks access before showing its
 previous result. Run or refresh again if the previous result has expired.
 Use **Report definition** to see the source, ordered placements, selections,
 sort settings, and display options using current catalog labels.
+
+**Connection setup** shows the active reporting engine while you edit a
+connection. If a profile change makes a saved report’s source unavailable,
+RowFrame clears its grid and marks it **Source unavailable**. **Refresh All**
+skips that report until you restore the original connection.
 
 RowFrame revalidates a saved report when you open it. If the source is still
 authorized and a reference has changed, **Repair saved report** lists

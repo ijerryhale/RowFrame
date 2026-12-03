@@ -155,6 +155,7 @@ function ConnectionForm({ settings, api, onSaved }: {
 
   return (
     <form className="connection-form" onSubmit={(event) => void submit(event)} aria-labelledby="connection-heading">
+      <p className="status">Active reporting engine: {engines[settings.profile.engine].label}</p>
       <fieldset disabled={pending !== undefined}>
         <div className="connection-fields">
           <label>

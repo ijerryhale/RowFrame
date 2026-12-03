@@ -446,9 +446,11 @@ function canRefresh({ editor, grid }: OpenReport) {
   return !!editor.savedId && !editor.dirty && !editor.repairIssues && grid.status !== "loading";
 }
 
-function OpenReports({ reports, datasets, activeInstance, queued, disabled, onOpen, onRefreshAll, onCancel }: {
+function OpenReports({ reports, datasets, unavailableIds, isRefreshable, activeInstance, queued, disabled, onOpen, onRefreshAll, onCancel }: {
   reports: readonly OpenReport[];
   datasets?: readonly DatasetSummary[];
+  unavailableIds: ReadonlySet<string>;
+  isRefreshable: (report: OpenReport) => boolean;
   activeInstance?: number;
   queued: ReadonlySet<number>;
   disabled: boolean;
@@ -460,7 +462,7 @@ function OpenReports({ reports, datasets, activeInstance, queued, disabled, onOp
     <div className="open-reports-header">
       <h3 id="open-reports-heading">Open reports</h3>
       <button type="button" className="cancel-pivot" disabled={disabled || !reports.some((report) =>
-        canRefresh(report) && !queued.has(report.editor.instance))} onClick={onRefreshAll}>Refresh All</button>
+        isRefreshable(report) && !queued.has(report.editor.instance))} onClick={onRefreshAll}>Refresh All</button>
     </div>
     <ul>
       {reports.map(({ editor, grid, dataset }) => {
@@ -470,7 +472,8 @@ function OpenReports({ reports, datasets, activeInstance, queued, disabled, onOp
         const cancellable = waiting || grid.status === "loading";
         const cancelLabel = waiting || (grid.status === "loading" && grid.operation === "refresh") ? "Cancel refresh" : "Cancel run";
         let status;
-        if (waiting) status = "Queued";
+        if (editor.savedId && unavailableIds.has(editor.savedId)) status = "Source unavailable";
+        else if (waiting) status = "Queued";
         else if (grid.status === "checking") status = "Checking access";
         else if (grid.status === "loading") status = grid.operation === "refresh" ? "Refreshing" : "Running";
         else if (grid.status === "ready") status = "Succeeded";
@@ -560,6 +563,10 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
       openRequest.current?.abort();
       openRequest.current = null;
       setOpeningId(undefined);
+      setOpenError(undefined);
+      setSaveState({ status: "idle" });
+      setAction(undefined);
+      setActionMessage("");
       setRecoveryMessage(undefined);
       setCatalog({ status: "loading" });
       setReports({ status: "loading" });
@@ -889,8 +896,14 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
   const openReportEntry = openReports.find(({ editor }) => editor.instance === activeInstance);
   const editor = openReportEntry?.editor;
   const openedDataset = openReportEntry?.dataset;
-  const selected = openedDataset ?? datasets?.find(({ id }) => id === editor?.draft.datasetId);
-  const savedName = reports.status === "ready" ? reports.value.find(({ id }) => id === editor?.savedId)?.name : undefined;
+  const summaries = reports.status === "ready" ? reports.value : [];
+  const unavailableIds = new Set(summaries.filter(({ sourceUnavailable }) => sourceUnavailable).map(({ id }) => id));
+  const sourceUnavailable = !!editor?.savedId && unavailableIds.has(editor.savedId);
+  const selected = sourceUnavailable ? undefined : openedDataset ?? datasets?.find(({ id }) => id === editor?.draft.datasetId);
+  const savedName = summaries.find(({ id }) => id === editor?.savedId)?.name;
+  function isRefreshable(report: OpenReport) {
+    return reports.status === "ready" && canRefresh(report) && !unavailableIds.has(report.editor.savedId ?? "");
+  }
   const busy = openingId !== undefined || saveState.status === "saving" || !!action?.pending;
   const grid: PivotGridState | undefined = openReportEntry && (queued.has(openReportEntry.editor.instance)
     ? { status: "queued", snapshot: openReportEntry.grid.snapshot } : openReportEntry.grid);
@@ -901,8 +914,9 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
       {recoveryMessage && <p role="status">{recoveryMessage}</p>}
       {actionMessage && <p className="status" role="status">{actionMessage}</p>}
       {!!openReports.length && <OpenReports reports={openReports} datasets={datasets} activeInstance={browsing ? undefined : activeInstance}
-        disabled={busy || !!action} queued={queued} onOpen={showReport} onCancel={cancelReport}
-        onRefreshAll={() => queue.enqueue(currentReports.current.filter(canRefresh).map(({ editor }) => editor.instance))} />}
+        disabled={busy || !!action} queued={queued} unavailableIds={unavailableIds} isRefreshable={isRefreshable}
+        onOpen={showReport} onCancel={cancelReport}
+        onRefreshAll={() => queue.enqueue(currentReports.current.filter(isRefreshable).map(({ editor }) => editor.instance))} />}
       <section className="dataset-browser" aria-labelledby="datasets-heading" hidden={!browsing}>
         <h3 id="datasets-heading">Datasets</h3>
         {(hasDatasets || (reports.status === "ready" && reports.value.length > 0)) && (
@@ -946,7 +960,7 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
               setSaveState({ status: "idle" });
             }
           }}>{selected?.metadataOnly ? "Close dataset" : "Close report"}</button>
-          {savedRevision(editor) && !editor.repairIssues && (["rename", "duplicate", "delete"] as const).map((kind) => (
+          {!sourceUnavailable && savedRevision(editor) && !editor.repairIssues && (["rename", "duplicate", "delete"] as const).map((kind) => (
             <button key={kind} type="button" className="cancel-pivot" disabled={busy || queryPending}
               onClick={() => setAction({ kind })}>{actionNames[kind]}</button>
           ))}
@@ -956,7 +970,8 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
           onClose={() => setAction(undefined)} onSubmit={(name) => void performAction(name)} />}
         {catalog.status === "loading" && <p role="status">Loading datasets…</p>}
         {catalog.status === "error" && <ReportError message={catalog.message} />}
-        {datasets && !selected && <ReportError message="This report’s dataset is unavailable in this workspace." />}
+        {sourceUnavailable && <ReportError message="This report’s source is unavailable on the active connection. Restore its original connection to open or refresh it." />}
+        {!sourceUnavailable && datasets && !selected && <ReportError message="This report’s dataset is unavailable in this workspace." />}
         {selected && <>
           {!selected.metadataOnly && <form className="save-report" onSubmit={(event) => void save(event)} aria-label="Save report">
             <div className="save-report-fields">

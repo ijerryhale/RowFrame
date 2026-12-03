@@ -16,10 +16,14 @@ set -euo pipefail
 umask 077
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --driver ) ]]; then
-    printf 'Usage: bash Database/check-postgres-fixture.sh [--driver]\n' >&2
+if [[ $# -gt 1 ]]; then
+    printf 'Usage: bash Database/check-postgres-fixture.sh [--driver|--browser=safari|--browser=edge]\n' >&2
     exit 2
 fi
+case ${1:-} in
+    ''|--driver|--browser=safari|--browser=edge) ;;
+    *) printf 'Usage: bash Database/check-postgres-fixture.sh [--driver|--browser=safari|--browser=edge]\n' >&2; exit 2 ;;
+esac
 
 bin=${POSTGRES_BIN_DIR:-}
 if [[ -z "$bin" ]]; then
@@ -125,6 +129,11 @@ fi
 printf 'Verified %s on loopback port %s.\n' "$server_version" "$port"
 printf 'Approved view over verified TLS: 5 rows totaling 734.35. Restricted SQL reference: 4 rows totaling 675.35.\n'
 printf 'Base-table reads, view writes, object creation, and plaintext connections denied.\n'
+
+if [[ ${1:-} == --browser=* ]]; then
+    ROWFRAME_TEST_POSTGRES_FIXTURE="$work" ROWFRAME_TEST_POSTGRES_PORT="$port" ROWFRAME_TEST_POSTGRES_PSQL="$bin/psql" \
+        node Database/check-mixed-browser.mjs "${1#*=}"
+fi
 
 if [[ ${1:-} == --driver ]]; then
     "${admin[@]}" -d postgres -c 'CREATE DATABASE rowframe_reports;'
