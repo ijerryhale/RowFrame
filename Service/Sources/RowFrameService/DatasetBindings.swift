@@ -301,27 +301,42 @@ struct WorkspaceDatasets: Sendable {
         self.overrides = overrides
     }
 
-    private func backend(for workspace: WorkspaceID) -> any WorkspaceDatasetBackend {
-        overrides[workspace] ?? mysql
+    private func backend(for workspace: WorkspaceID) throws -> any WorkspaceDatasetBackend {
+        if let override = overrides[workspace] { return override }
+        guard case .postgresql(let profile) = try? mysql.profiles.activeConnectionProfile(for: workspace) else { return mysql }
+        do {
+            let active = try mysql.profiles.postgresConnection(profile, for: workspace)
+            return PostgresWorkspaceDatasets(rowPolicy: mysql.rowPolicy, connection: active.database, sourceRevision: active.revision,
+                allowsFixture: workspace.fixture != nil && profile.database == "rowframe_fixture"
+                    && profile.allows(PostgresWorkspaceDatasets.fixtureView))
+        } catch {
+            throw APIProblem(.serviceUnavailable, code: "database_unavailable", message: "The workspace PostgreSQL connection is unavailable.")
+        }
     }
 
     func mysqlCuration(for workspace: WorkspaceID) throws -> MySQLWorkspaceDatasets {
         guard overrides[workspace] == nil else { throw Self.sourceUnavailable }
+        if case .postgresql = try? mysql.profiles.activeConnectionProfile(for: workspace) { throw Self.sourceUnavailable }
         return mysql
     }
 
     func hasDatasetGrant(_ access: WorkspaceAccess) -> Bool { access.role != .viewer }
 
     func publishedList(for access: WorkspaceAccess, on loop: any EventLoop) async throws -> [AuthorizedDataset] {
-        try await backend(for: access.workspace).publishedList(for: access, on: loop)
+        guard hasDatasetGrant(access) else { return [] }
+        return try await backend(for: access.workspace).publishedList(for: access, on: loop)
     }
 
     func list(for access: WorkspaceAccess, cursor: String?, on loop: any EventLoop) async throws -> DatasetList {
-        try await backend(for: access.workspace).list(for: access, cursor: cursor, on: loop)
+        guard hasDatasetGrant(access) else { return DatasetList(datasets: [], nextCursor: nil) }
+        return try await backend(for: access.workspace).list(for: access, cursor: cursor, on: loop)
     }
 
     func resolve(_ id: String?, for access: WorkspaceAccess, on loop: any EventLoop) async throws -> AuthorizedDataset {
-        try await backend(for: access.workspace).resolve(id, for: access, on: loop)
+        guard hasDatasetGrant(access) else {
+            throw APIProblem(.forbidden, code: "dataset_forbidden", message: "This account cannot read the dataset.")
+        }
+        return try await backend(for: access.workspace).resolve(id, for: access, on: loop)
     }
 
     static let notFound = APIProblem(.notFound, code: "dataset_not_found", message: "Dataset not found.")

@@ -657,11 +657,12 @@ cleans up its profile and report.
 ### Connection setup in the browser
 
 Sign in as **Fixture Development administrator** in Development or **Fixture
-Test administrator** in Test. Open **Connection setup**, edit the MySQL
-profile, and select **Test connection**. **Save connection** repeats the test
-before activating the profile. A successful save takes effect on the next
-pivot or refresh. Admin accounts can use the report editor in their own
-workspaces.
+Test administrator** in Test. Open **Connection setup**, choose MySQL or
+PostgreSQL, and select **Test connection**. The form uses an approved endpoint
+for the chosen engine when available. The default ports are 3306 for MySQL and
+5432 for PostgreSQL. For PostgreSQL, enter a database and schema separately.
+**Save connection** repeats the probe before activating the profile. New
+queries and refreshes use the saved profile.
 
 Administrators can reuse the active profile's host, port, and references, or
 use the default fixture combination. To offer another combination in the
@@ -686,21 +687,25 @@ with both `rf13-trusted` and `rf13-untrusted` for `fixture-test`. Authorize
 credential reference to the disposable query account in the resource file.
 The check saves and removes a Test profile after verifying the live pivot.
 
-### Test a PostgreSQL connection through the API
+### Test and activate a PostgreSQL connection through the API
 
 Use `POST /api/v1/workspaces/{workspaceId}/connection/test` as a workspace
 administrator with the normal CSRF header. Set `engine` to `postgresql` and
 provide `database` and `schema` separately. Omit `port` to use `5432`. The
-probe verifies TLS and checks `USAGE` on the named schema in that database.
-`allowedSchemas` and `allowedViews` describe the profile's source scope.
-This API test leaves the current connection active. PostgreSQL activation and
-the browser engine selector are covered by RF59.
+probe verifies TLS, checks `USAGE` on the named schema, and requires a readable
+source within `allowedSchemas` or `allowedViews`. Each explicitly approved view
+must be readable. The test leaves the current connection active. Send the same
+profile to `PUT /api/v1/workspaces/{workspaceId}/connection` to probe and
+activate it. A competing save returns `409 profile_changed`.
 
 Add a network policy entry with `"engine": "postgresql"`, the exact host and
 port, the pinned IP, and the workspace's approved credential and trust
 references. Use `ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE` for the server-side
 password and CA files. The connection settings response includes the engine
-on each approved selection. [PostgreSQL schema privileges](https://www.postgresql.org/docs/19/functions-info.html#FUNCTIONS-INFO-ACCESS-TABLE)
+on each approved selection. To run the current PostgreSQL fixture pivot after
+activation, approve `rowframe_fixture.approved_order_details` in the
+`rowframe_fixture` database for a fixture workspace. General PostgreSQL dataset
+discovery is covered by RF61. [PostgreSQL schema privileges](https://www.postgresql.org/docs/19/functions-info.html#FUNCTIONS-INFO-ACCESS-TABLE)
 
 ## API contract
 

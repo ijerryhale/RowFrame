@@ -13,6 +13,7 @@
 import Crypto
 import Foundation
 import NIOCore
+import NIOSSL
 import Vapor
 
 struct WorkspaceMySQLConnection: Sendable {
@@ -26,6 +27,24 @@ struct WorkspaceMySQLSource: Sendable {
     let view: MySQLCatalogView
 
     var revision: String { connection.revision }
+}
+
+struct WorkspacePostgresConnection: Sendable {
+    let profile: PostgresConnectionProfile
+    let database: LocalPostgres
+    let revision: String
+}
+
+enum WorkspaceConnectionCandidate: Sendable {
+    case mysql(WorkspaceMySQLConnection)
+    case postgresql(WorkspacePostgresConnection)
+
+    var revision: String {
+        switch self {
+        case .mysql(let connection): connection.revision
+        case .postgresql(let connection): connection.revision
+        }
+    }
 }
 
 struct WorkspaceConnectionProfiles: Sendable {
@@ -144,7 +163,7 @@ struct WorkspaceConnectionProfiles: Sendable {
                           password: password, tls: tls, address: connection.address)
     }
 
-    func postgresCandidate(_ profile: PostgresConnectionProfile, for workspace: WorkspaceID) throws -> LocalPostgres {
+    func postgresConnection(_ profile: PostgresConnectionProfile, for workspace: WorkspaceID) throws -> WorkspacePostgresConnection {
         try Self.validate(profile)
         guard !profile.allowedSchemas.isEmpty || !profile.allowedViews.isEmpty else { throw MySQLProfileError.sourceNotAllowed }
         let address = try network.address(for: profile.selection)
@@ -155,11 +174,19 @@ struct WorkspaceConnectionProfiles: Sendable {
             throw MySQLProfileError.credentialsUnavailable
         }
         guard let caPath = resources?.trust[profile.tlsTrust],
+              let caData = try? Data(contentsOf: URL(fileURLWithPath: caPath)),
+              let trustRoots = try? NIOSSLCertificate.fromPEMBytes(Array(caData)),
               let connection = try? LocalPostgres(hostname: profile.host, address: address, username: secret.username,
-                                                  database: profile.database, password: password, caPath: caPath) else {
+                                                  database: profile.database, password: password, trustRoots: trustRoots) else {
             throw MySQLProfileError.trustUnavailable
         }
-        return connection
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        var digest = SHA256()
+        digest.update(data: try encoder.encode(WorkspaceConnectionProfile.postgresql(profile)))
+        digest.update(data: try encoder.encode([address.description, secret.username, password]))
+        digest.update(data: caData)
+        return .init(profile: profile, database: connection, revision: Data(digest.finalize()).base64EncodedString())
     }
 
     func test(_ profile: MySQLConnectionProfile, for workspace: WorkspaceID, on loop: any EventLoop) async throws -> ConnectionReading {
@@ -179,18 +206,30 @@ struct WorkspaceConnectionProfiles: Sendable {
 
     func save(_ profile: MySQLConnectionProfile, for workspace: WorkspaceID, on loop: any EventLoop) async throws -> ConnectionReading {
         let reading = try await test(profile, for: workspace, on: loop)
-        try persist(profile, for: workspace)
+        try persist(.mysql(profile), for: workspace)
         return reading
     }
 
-    func setupCandidate(_ profile: MySQLConnectionProfile, for workspace: WorkspaceID,
-                        current: WorkspaceConnectionProfile) throws -> WorkspaceMySQLConnection {
-        try requireConfiguredSelection(.mysql(profile), for: workspace)
-        let connection = try probeConnection(for: profile)
-        guard setupSelections(for: workspace, current: current).contains(profile.selection) else {
-            throw MySQLProfileError.selectionNotAllowed
+    func setupCandidate(_ profile: WorkspaceConnectionProfile, for workspace: WorkspaceID,
+                        current: WorkspaceConnectionProfile) throws -> WorkspaceConnectionCandidate {
+        switch profile {
+        case .mysql(let mysql):
+            try requireConfiguredSelection(profile, for: workspace)
+            let connection = try probeConnection(for: mysql)
+            guard setupSelections(for: workspace, current: current).contains(profile.selection) else {
+                throw MySQLProfileError.selectionNotAllowed
+            }
+            return .mysql(connection)
+        case .postgresql(let postgres):
+            return .postgresql(try postgresConnection(postgres, for: workspace))
         }
-        return connection
+    }
+
+    func test(_ candidate: WorkspaceConnectionCandidate, for workspace: WorkspaceID, on loop: any EventLoop) async throws -> ConnectionReading {
+        switch candidate {
+        case .mysql(let connection): try await test(connection, for: workspace, on: loop)
+        case .postgresql(let connection): try await connection.database.probeCatalog(connection.profile, on: loop)
+        }
     }
 
     func fixtureDatasets(
@@ -220,12 +259,12 @@ struct WorkspaceConnectionProfiles: Sendable {
         return try connection(for: profile)
     }
 
-    func persist(_ profile: MySQLConnectionProfile, for workspace: WorkspaceID) throws {
-        try requireConfiguredSelection(.mysql(profile), for: workspace)
+    func persist(_ profile: WorkspaceConnectionProfile, for workspace: WorkspaceID) throws {
+        try requireConfiguredSelection(profile, for: workspace)
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(WorkspaceConnectionProfile.mysql(profile))
+            let data = try encoder.encode(profile)
             guard data.count <= 16_384 else { throw MySQLProfileError.invalidProfile }
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try data.write(to: profileURL(workspace), options: .atomic)

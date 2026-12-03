@@ -40,15 +40,20 @@ struct LocalPostgres: Sendable {
 
     init(hostname: String, address: SocketAddress, username: String, database: String, password: String,
          caPath: String, connectTimeout: TimeAmount = .seconds(2)) throws {
+        try self.init(hostname: hostname, address: address, username: username, database: database, password: password,
+                      trustRoots: NIOSSLCertificate.fromPEMFile(caPath), connectTimeout: connectTimeout)
+    }
+
+    init(hostname: String, address: SocketAddress, username: String, database: String, password: String,
+         trustRoots: [NIOSSLCertificate], connectTimeout: TimeAmount = .seconds(2)) throws {
         guard !hostname.isEmpty, address.ipAddress != nil, let port = address.port, port > 0, connectTimeout > .nanoseconds(0) else {
             throw ConnectionError.invalidEndpoint
         }
-        let anchors = try NIOSSLCertificate.fromPEMFile(caPath)
-        guard !anchors.isEmpty else { throw ConnectionError.emptyTrustRoots }
+        guard !trustRoots.isEmpty else { throw ConnectionError.emptyTrustRoots }
         var tls = TLSConfiguration.makeClientConfiguration()
         tls.minimumTLSVersion = .tlsv12
         tls.certificateVerification = .fullVerification
-        tls.trustRoots = .certificates(anchors)
+        tls.trustRoots = .certificates(trustRoots)
         tls.applicationProtocols = ["postgresql"]
 
         if let configuredIP = try? SocketAddress(ipAddress: hostname, port: port) {

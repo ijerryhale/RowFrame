@@ -23,17 +23,19 @@ final class PostgresNIOIntegrationTests: XCTestCase {
     private let loop = MultiThreadedEventLoopGroup.singleton.next()
     private let logger = LocalPostgres.driverLogger
 
-    func testConnectionAPIRecognizesPostgresProfilesAndScopesChoicesToTheEngine() async throws {
+    func testConnectionAPIActivatesOnlyProbedPostgresProfiles() async throws {
         let fixture = try Fixture()
         let workspace = FixtureWorkspace.test
-        let directory = URL(fileURLWithPath: fixture.path("rf58-profiles"), isDirectory: true)
+        let directory = URL(fileURLWithPath: fixture.path("rf59-profiles"), isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let profileFile = directory.appendingPathComponent(workspace.rawValue + ".json")
         let network = directory.appendingPathComponent("network.json")
         let resources = directory.appendingPathComponent("resources.json")
-        let postgresRefs = [["tlsTrust": "pg-ca", "secretRef": "pg-reader"]]
+        let postgresRefs = [["tlsTrust": "pg-ca", "secretRef": "pg-reader"],
+                            ["tlsTrust": "pg-untrusted", "secretRef": "pg-reader"]]
         let mysqlRefs = [["tlsTrust": "mysql-ca", "secretRef": "mysql-reader"]]
         var targets: [[String: Any]] = [
+            ["host": "127.0.0.1", "port": 3306, "address": "127.0.0.1"],
             ["host": "localhost", "port": fixture.port, "address": "127.0.0.1", "workspaceProfiles": [workspace.rawValue: mysqlRefs]],
             ["engine": "postgresql", "host": "localhost", "port": fixture.port, "address": "127.0.0.1", "workspaceProfiles": [workspace.rawValue: postgresRefs]],
         ]
@@ -43,18 +45,31 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         try JSONSerialization.data(withJSONObject: targets).write(to: network)
         try JSONSerialization.data(withJSONObject: [
             "secrets": ["pg-reader": ["username": "rowframe_query", "passwordFile": fixture.path("reporting-password")]],
-            "trust": ["pg-ca": fixture.path("tls/ca.pem")],
+            "trust": ["pg-ca": fixture.path("tls/ca.pem"), "pg-untrusted": fixture.path("other-tls/ca.pem")],
         ]).write(to: resources)
         let profiles = WorkspaceConnectionProfiles(environment: [
             "ROWFRAME_MYSQL_PROFILE_DIR": directory.path,
             "ROWFRAME_MYSQL_NETWORK_POLICY_FILE": network.path,
             "ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE": resources.path,
         ])
+        let gate = ProfileSaveTestGate()
+        let setup = WorkspaceConnectionSetup(profiles: profiles) { candidate, workspace, loop in
+            let reading = try await profiles.test(candidate, for: workspace, on: loop)
+            if case .postgresql(let postgres) = candidate, postgres.profile.name == "Paused save" { await gate.pause() }
+            return reading
+        }
+        let identity = OIDCIdentity(issuer: workspace.provider.issuer, subject: FixtureAccount.testAdmin.rawValue)
+        let session = BrowserSession(id: workspace.rawValue, identity: identity, workspace: workspace.id,
+                                     expiresAt: ContinuousClock.now + .seconds(30), expiry: Task {})
         let app = try await Application.make(.testing)
         do {
-            WorkspaceConnectionSetup(profiles: profiles).register(on: app.grouped("api", "v1")
-                .grouped(PrivateAPIResponses(), EngineRoutingTestSession(administrator: true)))
-            try await checkPostgresConnectionAPI(app, workspace: workspace, port: fixture.port, profileFile: profileFile)
+            let routes = app.grouped("api", "v1").grouped(PrivateAPIResponses(),
+                EngineRoutingTestSession(administrator: true, fixedSession: session), RequireCSRF(origin: "https://rowframe.test"))
+            setup.register(on: routes)
+            let datasets = WorkspaceDatasets(rowPolicy: .init(file: nil, memberships: nil), profiles: profiles)
+            DatasetRoutes(datasets: datasets).register(on: routes)
+            PivotRoutes(datasets: datasets).register(on: routes)
+            try await checkPostgresConnectionAPI(app, session: session, port: fixture.port, profileFile: profileFile, gate: gate)
             XCTAssertThrowsError(try profiles.activeProfile(for: workspace.id)) { error in
                 XCTAssertEqual(error as? MySQLProfileError, .engineUnavailable)
             }
@@ -65,19 +80,21 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         }
     }
 
-    private func checkPostgresConnectionAPI(_ app: Application, workspace: FixtureWorkspace,
-                                            port: Int, profileFile: URL) async throws {
-        let path = "/api/v1/workspaces/\(workspace.rawValue)/connection"
-        let headers: HTTPHeaders = ["X-Test-Workspace": workspace.rawValue, "Content-Type": "application/json"]
+    private func checkPostgresConnectionAPI(_ app: Application, session: BrowserSession,
+                                            port: Int, profileFile: URL, gate: ProfileSaveTestGate) async throws {
+        let path = "/api/v1/workspaces/\(session.workspace.rawValue)/connection"
+        let headers: HTTPHeaders = ["X-Test-Workspace": session.workspace.rawValue, "Content-Type": "application/json",
+                                    "Origin": "https://rowframe.test", "X-CSRF-Token": session.csrfToken]
         let proposal: [String: Any] = [
             "engine": "postgresql", "name": "PostgreSQL setup", "host": "localhost", "port": port,
             "database": "rowframe_fixture", "schema": "rf58_setup", "tlsTrust": "pg-ca", "secretRef": "pg-reader",
-            "allowedSchemas": ["rf58_setup"], "allowedViews": [],
+            "allowedSchemas": [], "allowedViews": [["schema": "rowframe_fixture", "view": "approved_order_details"]],
         ]
 
-        func send(_ method: HTTPMethod, _ path: String, proposal: [String: Any]) async throws -> XCTHTTPResponse {
+        func send(_ method: HTTPMethod, _ path: String, proposal: [String: Any],
+                  requestHeaders: HTTPHeaders? = nil) async throws -> XCTHTTPResponse {
             let bytes = try JSONSerialization.data(withJSONObject: proposal)
-            return try await app.sendRequest(method, path, headers: headers, body: ByteBuffer(bytes: bytes))
+            return try await app.sendRequest(method, path, headers: requestHeaders ?? headers, body: ByteBuffer(bytes: bytes))
         }
 
         let before = try await app.sendRequest(.GET, path, headers: headers)
@@ -86,6 +103,18 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         XCTAssertEqual(settings.profile.selection.engine, .mysql)
         let sameEndpoint = settings.selections.filter { $0.host == "localhost" && $0.port == port }
         XCTAssertEqual(Set(sameEndpoint.map(\.engine)), [.mysql, .postgresql])
+        var noCSRF = headers
+        noCSRF.remove(name: "X-CSRF-Token")
+        var analyst = headers
+        analyst.add(name: "X-Test-Restricted", value: "1")
+        for (method, route) in [(HTTPMethod.POST, path + "/test"), (.PUT, path)] {
+            let deniedCSRF = try await send(method, route, proposal: proposal, requestHeaders: noCSRF)
+            XCTAssertEqual(deniedCSRF.status, .forbidden)
+            XCTAssertEqual(try deniedCSRF.content.decode(APIErrorBody.self).code, "csrf_invalid")
+            let deniedRole = try await send(method, route, proposal: proposal, requestHeaders: analyst)
+            XCTAssertEqual(deniedRole.status, .forbidden)
+            XCTAssertEqual(try deniedRole.content.decode(APIErrorBody.self).code, "connection_setup_forbidden")
+        }
         var live = proposal
         if port == 5432 { live.removeValue(forKey: "port") }
         let tested = try await send(.POST, path + "/test", proposal: live)
@@ -93,23 +122,76 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         let reading = try tested.content.decode(ConnectionReading.self)
         XCTAssertTrue(reading.tlsVersion.hasPrefix("TLSv1."))
         XCTAssertFalse(reading.tlsCipher.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: profileFile.path))
 
-        for (replacement, code) in [
+        let invalidProposals: [([String: Any], String)] = [
             (["secretRef": "mysql-reader", "tlsTrust": "mysql-ca"], "profile_selection_not_allowed"),
+            (["host": "outside-policy.example"], "target_not_allowed"),
+            (["tlsTrust": "pg-untrusted"], "tls_verification_failed"),
             (["schema": "rf58_denied"], "source_unavailable"),
             (["schema": "rf58_missing"], "source_unavailable"),
+            (["allowedSchemas": ["rf58_setup"], "allowedViews": []], "source_unavailable"),
+            (["allowedSchemas": ["rowframe_fixture"], "allowedViews": [["schema": "rowframe_fixture", "view": "missing_view"]]], "source_unavailable"),
             (["engine": "unknown"], "invalid_profile"),
-        ] {
-            let response = try await send(.POST, path + "/test", proposal: proposal.merging(replacement) { _, candidate in candidate })
-            XCTAssertEqual(response.status, .unprocessableEntity)
-            XCTAssertEqual(try response.content.decode(APIErrorBody.self).code, code)
+        ]
+        for (replacement, code) in invalidProposals {
+            for (method, route) in [(HTTPMethod.POST, path + "/test"), (.PUT, path)] {
+                let response = try await send(method, route, proposal: proposal.merging(replacement) { _, candidate in candidate })
+                XCTAssertEqual(response.status, .unprocessableEntity, code)
+                XCTAssertEqual(try response.content.decode(APIErrorBody.self).code, code)
+            }
         }
-        let activation = try await send(.PUT, path, proposal: proposal)
-        XCTAssertEqual(activation.status, .unprocessableEntity)
-        XCTAssertEqual(try activation.content.decode(APIErrorBody.self).code, "connection_engine_unavailable")
         XCTAssertFalse(FileManager.default.fileExists(atPath: profileFile.path))
         let after = try await app.sendRequest(.GET, path, headers: headers)
         XCTAssertEqual(try after.content.decode(FixtureConnectionSettings.self), settings)
+        let stillMySQL = try await app.sendRequest(.GET, "/api/v1/datasets", headers: headers)
+        XCTAssertEqual(try stillMySQL.content.decode(DatasetList.self).datasets.map(\.id), ["order-details", "orders"])
+
+        let activation = try await send(.PUT, path, proposal: live)
+        XCTAssertEqual(activation.status, .ok)
+        let active = try activation.content.decode(FixtureConnectionSettings.self)
+        XCTAssertEqual(active.profile.selection.engine, .postgresql)
+        XCTAssertEqual(try JSONDecoder().decode(WorkspaceConnectionProfile.self, from: Data(contentsOf: profileFile)), active.profile)
+        for replacement in [["host": "outside-policy.example"], ["tlsTrust": "pg-untrusted"]] {
+            let failed = try await send(.PUT, path, proposal: proposal.merging(replacement) { _, proposed in proposed })
+            XCTAssertEqual(failed.status, .unprocessableEntity)
+        }
+        let preserved = try await app.sendRequest(.GET, path, headers: headers)
+        XCTAssertEqual(try preserved.content.decode(FixtureConnectionSettings.self), active)
+        let datasets = try await app.sendRequest(.GET, "/api/v1/datasets", headers: headers)
+        XCTAssertEqual(try datasets.content.decode(DatasetList.self).datasets.map(\.id), ["postgres-order-details"])
+        let pivot = try await send(.POST, "/api/v1/pivots", proposal: [
+            "datasetId": "postgres-order-details", "rows": [], "columns": [], "measures": ["row-count"], "filters": [], "inputs": [],
+        ])
+        XCTAssertEqual(pivot.status, .accepted)
+        let result = try await completedPivot(pivot.content.decode(PivotJobStatus.self).queryId, app: app, headers: headers)
+        XCTAssertEqual(result.status, .completed)
+        let count = try XCTUnwrap(result.result?.cells.first?.values.first ?? nil)
+        XCTAssertEqual(count.value, "5")
+
+        let paused = proposal.merging(["name": "Paused save"]) { _, proposed in proposed }
+        let bytes = try JSONSerialization.data(withJSONObject: paused)
+        let slow = Task { try await app.sendRequest(.PUT, path, headers: headers, body: ByteBuffer(bytes: bytes)) }
+        do {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !(await gate.isPaused) {
+                guard ContinuousClock.now < deadline else { throw FixtureFailure.probeDidNotPause }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let winning = proposal.merging(["name": "Winning save"]) { _, proposed in proposed }
+            let winner = try await send(.PUT, path, proposal: winning)
+            XCTAssertEqual(winner.status, .ok)
+            await gate.resume()
+            let loser = try await slow.value
+            XCTAssertEqual(loser.status, .conflict)
+            XCTAssertEqual(try loser.content.decode(APIErrorBody.self).code, "profile_changed")
+            let current = try await app.sendRequest(.GET, path, headers: headers)
+            XCTAssertEqual(try current.content.get(String.self, at: "profile", "name"), "Winning save")
+        } catch {
+            await gate.resume()
+            _ = await slow.result
+            throw error
+        }
 
         var saved = proposal
         saved.removeValue(forKey: "port")
@@ -371,7 +453,7 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         return try XCTUnwrap(rows.first).decode(type)
     }
 
-    private enum FixtureFailure: Error { case unexpectedConnection, sleepDidNotStart, pivotDidNotComplete }
+    private enum FixtureFailure: Error { case unexpectedConnection, sleepDidNotStart, pivotDidNotComplete, probeDidNotPause }
 
     private struct Fixture {
         let directory: String
@@ -412,20 +494,38 @@ private struct FixtureConnectionSettings: Content, Equatable {
 
 private struct EngineRoutingTestSession: AsyncMiddleware {
     var administrator = false
+    var fixedSession: BrowserSession? = nil
 
     func respond(to request: Request, chainingTo next: any AsyncResponder) async throws -> Response {
         guard let raw = request.headers.first(name: "X-Test-Workspace"), let workspace = FixtureWorkspace(rawValue: raw) else {
             throw Abort(.unauthorized)
         }
         let identity = OIDCIdentity(issuer: workspace.provider.issuer, subject: FixtureAccount.analyst.rawValue)
-        let role: WorkspaceRole = administrator ? .administrator
-            : request.headers.first(name: "X-Test-Restricted") == nil ? .broadAnalyst : .restrictedAnalyst
+        let role: WorkspaceRole = request.headers.first(name: "X-Test-Restricted") != nil ? .restrictedAnalyst
+            : administrator ? .administrator : .broadAnalyst
         let access = WorkspaceAccess(workspace: workspace.id, identity: identity, displayName: "Fixture analyst",
                                      role: role, summary: workspace.summary)
         request.auth.login(access)
-        request.auth.login(BrowserSession(id: raw, identity: identity, workspace: workspace.id,
-                                          expiresAt: ContinuousClock.now + .seconds(30), expiry: Task {}))
+        request.auth.login(fixedSession ?? BrowserSession(id: raw, identity: identity, workspace: workspace.id,
+                                                          expiresAt: ContinuousClock.now + .seconds(30), expiry: Task {}))
         return try await next.respond(to: request)
+    }
+}
+
+private actor ProfileSaveTestGate {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var released = false
+    var isPaused: Bool { continuation != nil }
+
+    func pause() async {
+        guard !released else { return }
+        await withCheckedContinuation { continuation = $0 }
+    }
+
+    func resume() {
+        released = true
+        continuation?.resume()
+        continuation = nil
     }
 }
 

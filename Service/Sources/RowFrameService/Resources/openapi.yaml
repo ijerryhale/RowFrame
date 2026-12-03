@@ -81,8 +81,8 @@ paths:
         '503': { $ref: '#/components/responses/ConnectionSetupUnavailable' }
     put:
       operationId: saveWorkspaceConnection
-      summary: Test and activate a workspace MySQL profile
-      description: The active MySQL profile is replaced atomically after an authorized connection test succeeds. PostgreSQL profiles are available for connection tests.
+      summary: Test and activate a workspace connection profile
+      description: The active profile is replaced atomically after the proposed engine, endpoint, TLS connection, and catalog scope pass verification. A concurrent change to the active profile or candidate approval returns a conflict.
       security: [{ SessionCookie: [] }]
       parameters:
         - { $ref: '#/components/parameters/CSRFHeader' }
@@ -103,7 +103,7 @@ paths:
     post:
       operationId: testWorkspaceConnection
       summary: Test a proposed workspace connection profile
-      description: Checks the approved engine and endpoint, verifies TLS, and leaves the active profile in place. The MySQL test checks approved sources. The PostgreSQL test checks the connection to the named database and access to the selected schema.
+      description: Checks the approved engine and endpoint, verifies TLS and readable approved sources, and leaves the active profile in place. PostgreSQL also checks access to the selected schema in the named database.
       security: [{ SessionCookie: [] }]
       parameters:
         - { $ref: '#/components/parameters/CSRFHeader' }
@@ -1215,10 +1215,8 @@ components:
               value: { code: tls_verification_failed, message: Verify the MySQL certificate chain and hostname. }
             selection:
               value: { code: profile_selection_not_allowed, message: Choose a credential and TLS trust combination approved for this workspace and endpoint. }
-            activation:
-              value: { code: connection_engine_unavailable, message: This operation is unavailable for the selected connection engine. }
             schema:
-              value: { code: source_unavailable, message: Check that the selected PostgreSQL schema exists and grants USAGE to the reporting account. }
+              value: { code: source_unavailable, message: Check that the reporting account can use the selected PostgreSQL schema and read the approved sources. }
     ConnectionSetupUnavailable:
       description: Workspace profile storage or the server network policy is unavailable.
       content:

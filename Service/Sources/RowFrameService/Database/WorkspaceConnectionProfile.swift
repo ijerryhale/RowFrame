@@ -91,4 +91,8 @@ struct PostgresConnectionProfile: Codable, Equatable, Sendable {
     var selection: WorkspaceConnectionSelection {
         .init(engine: .postgresql, host: host.lowercased(), port: port, tlsTrust: tlsTrust, secretRef: secretRef)
     }
+
+    func allows(_ view: DatasetSourceName) -> Bool {
+        allowedSchemas.contains(view.schema) || allowedViews.contains { $0.schema == view.schema && $0.view == view.name }
+    }
 }

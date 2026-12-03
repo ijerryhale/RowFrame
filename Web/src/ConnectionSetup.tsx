@@ -11,13 +11,14 @@
 //
 
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import type { ConnectionProfile, ConnectionSettings, WorkspaceApi } from "./api/client";
+import type { ConnectionProfile, ConnectionProfileRequest, ConnectionSettings, WorkspaceApi } from "./api/client";
 import { SharedDatasetSetup } from "./SharedDatasetSetup";
 
 type ConnectionApi = ReturnType<WorkspaceApi["connectionSetup"]>;
-type MySQLSettings = Omit<ConnectionSettings, "profile"> & { profile: ConnectionProfile };
+type Engine = ConnectionProfile["engine"];
 type Draft = Omit<ConnectionProfile, "port" | "allowedSchemas" | "allowedViews"> & {
   port: string;
+  schema: string;
   allowedSchemas: string;
   allowedViews: string;
 };
@@ -25,9 +26,24 @@ type Draft = Omit<ConnectionProfile, "port" | "allowedSchemas" | "allowedViews">
 function edit(profile: ConnectionProfile): Draft {
   return {
     ...profile,
+    schema: profile.engine === "postgresql" ? profile.schema : "",
     port: String(profile.port),
     allowedSchemas: profile.allowedSchemas.join("\n"),
     allowedViews: profile.allowedViews.map(({ schema, view }) => `${schema}.${view}`).join("\n"),
+  };
+}
+
+const engines = { mysql: { label: "MySQL", port: 3306 }, postgresql: { label: "PostgreSQL", port: 5432 } } as const;
+
+function draftForEngine(engine: Engine, settings: ConnectionSettings): Draft {
+  if (settings.profile.engine === engine) return edit(settings.profile);
+  const available = settings.selections.filter((choice) => choice.engine === engine);
+  const endpoint = available.find((choice) => choice.port === engines[engine].port) ?? available[0];
+  return {
+    engine, name: engines[engine].label, host: endpoint?.host ?? "localhost",
+    port: String(endpoint?.port ?? engines[engine].port), database: engine === "postgresql" ? "postgres" : "",
+    schema: engine === "postgresql" ? "public" : "", tlsTrust: endpoint?.tlsTrust ?? "",
+    secretRef: endpoint?.secretRef ?? "", allowedSchemas: "", allowedViews: "",
   };
 }
 
@@ -39,25 +55,32 @@ function messageFor(error: unknown, fallback: string) {
   return error instanceof Error && !(error instanceof TypeError) ? error.message : fallback;
 }
 
-function ConnectionForm({ initial, api, onSaved }: {
-  initial: MySQLSettings;
+function ConnectionForm({ settings, api, onSaved }: {
+  settings: ConnectionSettings;
   api: ConnectionApi;
-  onSaved: () => void;
+  onSaved: (settings: ConnectionSettings) => void;
 }) {
-  const [settings, setSettings] = useState(initial);
-  const [draft, setDraft] = useState(() => edit(initial.profile));
+  const [draft, setDraft] = useState(() => edit(settings.profile));
   const [pending, setPending] = useState<"test" | "save">();
   const [feedback, setFeedback] = useState<{ role: "status" | "alert"; message: string }>();
   const host = draft.host.trim();
   const port = Number(draft.port);
+  const isPostgres = draft.engine === "postgresql";
+  const identifierPattern = `[A-Za-z0-9_]{1,${isPostgres ? 63 : 64}}`;
   const selections = settings.selections.filter((entry) => entry.engine === draft.engine && entry.host.toLowerCase() === host.toLowerCase() && entry.port === port);
   const trustRefs = [...new Set(selections.map(({ tlsTrust }) => tlsTrust))];
   const tlsTrust = trustRefs.includes(draft.tlsTrust) ? draft.tlsTrust : trustRefs[0] ?? "";
   const credentialRefs = [...new Set(selections.filter((entry) => entry.tlsTrust === tlsTrust).map(({ secretRef }) => secretRef))];
   const secretRef = credentialRefs.includes(draft.secretRef) ? draft.secretRef : credentialRefs[0] ?? "";
 
-  function update(field: keyof Draft, value: string) {
+  function update(field: Exclude<keyof Draft, "engine">, value: string) {
     setDraft((previous) => ({ ...previous, [field]: value }));
+    setFeedback(undefined);
+  }
+
+  function chooseEngine(engine: Engine) {
+    if (engine === draft.engine) return;
+    setDraft(draftForEngine(engine, settings));
     setFeedback(undefined);
   }
 
@@ -66,26 +89,28 @@ function ConnectionForm({ initial, api, onSaved }: {
     if (pending || !tlsTrust || !secretRef) return;
     const action = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "save" ? "save" : "test";
     const views = entries(draft.allowedViews).map((line) => line.split("."));
-    if (views.some((parts) => parts.length !== 2 || parts.some((part) => !/^[A-Za-z0-9_]{1,64}$/.test(part)))) {
+    const identifier = new RegExp(`^${identifierPattern}$`);
+    if (views.some((parts) => parts.length !== 2 || parts.some((part) => !identifier.test(part)))) {
       setFeedback({ role: "alert", message: "Enter each approved view as schema.view." });
       return;
     }
-    const profile = {
-      ...draft, name: draft.name.trim(), host, port, database: draft.database.trim(), tlsTrust, secretRef,
+    const fields = {
+      name: draft.name.trim(), host, port, database: draft.database.trim(), tlsTrust, secretRef,
       allowedSchemas: entries(draft.allowedSchemas),
       allowedViews: views.map(([schema, view]) => ({ schema, view })),
     };
+    const profile: ConnectionProfileRequest = isPostgres
+      ? { ...fields, engine: "postgresql", schema: draft.schema.trim() }
+      : { ...fields, engine: "mysql" };
 
     setFeedback(undefined);
     setPending(action);
     try {
       if (action === "save") {
         const active = await api.save(profile);
-        if (active.profile.engine !== "mysql") throw new Error("The workspace connection changed. Reload setup and try again.");
-        setSettings({ ...active, profile: active.profile });
         setDraft(edit(active.profile));
         setFeedback({ role: "status", message: "Connection saved and active for this workspace." });
-        onSaved();
+        onSaved(active);
       } else {
         const result = await api.test(profile);
         setFeedback({ role: "status", message: `Connection test passed over ${result.tlsVersion}.` });
@@ -102,6 +127,13 @@ function ConnectionForm({ initial, api, onSaved }: {
     <form className="connection-form" onSubmit={(event) => void submit(event)} aria-labelledby="connection-heading">
       <fieldset disabled={pending !== undefined}>
         <div className="connection-fields">
+          <label>
+            Engine
+            <select value={draft.engine} onChange={({ target }) => chooseEngine(target.value === "postgresql" ? "postgresql" : "mysql")}>
+              <option value="mysql">MySQL</option>
+              <option value="postgresql">PostgreSQL</option>
+            </select>
+          </label>
           <label className="connection-wide">
             Connection name
             <input required maxLength={120} value={draft.name} onChange={({ target }) => update("name", target.value)} />
@@ -116,11 +148,16 @@ function ConnectionForm({ initial, api, onSaved }: {
             <input required type="number" min={1} max={65535} step={1} value={draft.port}
               onChange={({ target }) => update("port", target.value)} />
           </label>
-          <label className="connection-wide">
+          <label className={isPostgres ? undefined : "connection-wide"}>
             Database
-            <input required pattern="[A-Za-z0-9_]{1,64}" spellCheck={false} autoCapitalize="none" value={draft.database}
+            <input required pattern={identifierPattern} spellCheck={false} autoCapitalize="none" value={draft.database}
               onChange={({ target }) => update("database", target.value)} />
           </label>
+          {isPostgres && <label>
+            Schema
+            <input required pattern={identifierPattern} spellCheck={false} autoCapitalize="none" value={draft.schema}
+              onChange={({ target }) => update("schema", target.value)} />
+          </label>}
           <label>
             TLS trust
             <select required value={tlsTrust} onChange={({ target }) => update("tlsTrust", target.value)}>
@@ -154,7 +191,7 @@ function ConnectionForm({ initial, api, onSaved }: {
         </div>
       </fieldset>
       {host && draft.port && selections.length === 0 &&
-        <p className="status" role="status">Use a host and port approved for this workspace. Contact the server operator to add an endpoint.</p>}
+        <p className="status" role="status">Use a host and port approved for {engines[draft.engine].label}. Contact the server operator to add an endpoint.</p>}
       {pending && <p className="status" role="status">{pending === "test" ? "Testing connection…" : "Testing and saving connection…"}</p>}
       {feedback && <p className={feedback.role === "alert" ? "report-error" : "status"} role={feedback.role}>{feedback.message}</p>}
     </form>
@@ -192,12 +229,14 @@ export function ConnectionSetup({ api, workspaceId, onSaved }: {
           setError(undefined);
           setRetry((attempt) => attempt + 1);
         }}>Retry</button></div>
-      </> : settings?.profile.engine === "mysql"
-        ? <ConnectionForm initial={{ ...settings, profile: settings.profile }} api={connection} onSaved={() => {
+      </> : settings
+        ? <ConnectionForm settings={settings} api={connection} onSaved={(active) => {
+          setSettings(active);
+          if (active.profile.engine === "postgresql") setShowShared(false);
           setRevision((value) => value + 1);
           onSaved();
         }} />
-        : <p className="status" role="status">{settings ? "This workspace uses PostgreSQL." : "Loading connection settings…"}</p>}
+        : <p className="status" role="status">Loading connection settings…</p>}
       {settings?.profile.engine === "mysql" && <details className="shared-datasets" onToggle={({ currentTarget }) => setShowShared(currentTarget.open)}>
         <summary>Shared dataset definitions</summary>
         {showShared && <SharedDatasetSetup key={revision} api={api} workspaceId={workspaceId} onPublished={onSaved} />}

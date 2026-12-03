@@ -70,8 +70,8 @@ export interface paths {
          */
         get: operations["getWorkspaceConnection"];
         /**
-         * Test and activate a workspace MySQL profile
-         * @description The active MySQL profile is replaced atomically after an authorized connection test succeeds. PostgreSQL profiles are available for connection tests.
+         * Test and activate a workspace connection profile
+         * @description The active profile is replaced atomically after the proposed engine, endpoint, TLS connection, and catalog scope pass verification. A concurrent change to the active profile or candidate approval returns a conflict.
          */
         put: operations["saveWorkspaceConnection"];
         post?: never;
@@ -94,7 +94,7 @@ export interface paths {
         put?: never;
         /**
          * Test a proposed workspace connection profile
-         * @description Checks the approved engine and endpoint, verifies TLS, and leaves the active profile in place. The MySQL test checks approved sources. The PostgreSQL test checks the connection to the named database and access to the selected schema.
+         * @description Checks the approved engine and endpoint, verifies TLS and readable approved sources, and leaves the active profile in place. PostgreSQL also checks access to the selected schema in the named database.
          */
         post: operations["testWorkspaceConnection"];
         delete?: never;

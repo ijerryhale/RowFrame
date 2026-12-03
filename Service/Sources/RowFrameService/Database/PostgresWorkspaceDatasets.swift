@@ -16,7 +16,7 @@ import RowFrameCore
 import Vapor
 
 struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
-    private static let fixtureView = DatasetSourceName(schema: "rowframe_fixture", name: "approved_order_details")
+    static let fixtureView = DatasetSourceName(schema: "rowframe_fixture", name: "approved_order_details")
     private static let fixture = DatasetBinding(
         definition: .init(id: DatasetID("postgres-order-details"), label: "PostgreSQL order details",
                           grain: "One row per order and product", fields: [], measures: [DatasetBinding.rowCount]),
@@ -27,9 +27,10 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
     let rowPolicy: WorkspaceRowPolicy
     let connection: LocalPostgres
     let sourceRevision: String
+    var allowsFixture = true
 
     func publishedList(for access: WorkspaceAccess, on loop: any EventLoop) async throws -> [AuthorizedDataset] {
-        guard Self.fixture.catalog(for: access.role) != nil, try rowPolicy.scope(for: access).rows == .all else { return [] }
+        guard allowsFixture, Self.fixture.catalog(for: access.role) != nil, try rowPolicy.scope(for: access).rows == .all else { return [] }
         return [try fixture(for: access)]
     }
 
@@ -42,7 +43,7 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
         guard access.role != .viewer else {
             throw APIProblem(.forbidden, code: "dataset_forbidden", message: "This account cannot read the dataset.")
         }
-        guard id == Self.fixture.id else { throw WorkspaceDatasets.notFound }
+        guard allowsFixture, id == Self.fixture.id else { throw WorkspaceDatasets.notFound }
         return try fixture(for: access)
     }
 
