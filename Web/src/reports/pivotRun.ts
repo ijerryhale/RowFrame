@@ -73,6 +73,7 @@ function failureKind(code?: string): PivotFailure["kind"] {
     case "dataset_definition_changed":
     case "dataset_source_changed":
     case "dataset_source_unavailable":
+    case "dataset_source_inactive":
     case "filter_forbidden":
     case "input_forbidden":
     case "profile_changed":

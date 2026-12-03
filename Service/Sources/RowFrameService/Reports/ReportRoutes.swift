@@ -87,6 +87,7 @@ struct ReportList: Content {
         let name: String
         let datasetId: String
         let updatedAt: String
+        var sourceUnavailable: Bool? = nil
     }
 
     let reports: [Summary]
@@ -114,33 +115,45 @@ struct ReportRoutes: Sendable {
         let session = try request.auth.require(BrowserSession.self)
         let access = try request.auth.require(WorkspaceAccess.self)
         guard pivots.datasets.hasDatasetGrant(access) else { return ReportList(reports: []) }
+        let activation = try pivots.datasets.connectionActivation(for: access.workspace)
         let published = try await pivots.datasets.publishedList(for: access, on: request.eventLoop)
         let reports = try await withStore { store in
             try await store.list(owner: ReportOwner(access), on: request.eventLoop)
         }
         try session.requireActive()
         var available = Dictionary(uniqueKeysWithValues: published.map { ($0.catalog.id.rawValue, $0) })
-        var unavailable: Set<String> = []
+        var checked: Set<String> = []
+        var inactive: Set<String> = []
         var visible: [ReportList.Summary] = []
         for report in reports {
             let pivot = report.definition.pivot
-            let dynamic = DiscoveredDatasetID(pivot.datasetId) != nil
-            if dynamic, available[pivot.datasetId] == nil, unavailable.insert(pivot.datasetId).inserted {
+            if available[pivot.datasetId] == nil, checked.insert(pivot.datasetId).inserted {
                 do {
                     available[pivot.datasetId] = try await pivots.datasets.resolve(pivot.datasetId, for: access, on: request.eventLoop)
+                } catch let problem as APIProblem where problem.code == WorkspaceDatasets.inactiveSource.code {
+                    inactive.insert(pivot.datasetId)
                 } catch let problem as APIProblem where [.forbidden, .notFound, .unprocessableEntity].contains(problem.status) {
                     continue
                 }
                 try session.requireActive()
+            }
+            if inactive.contains(pivot.datasetId) {
+                visible.append(.init(id: report.id, name: report.name, datasetId: pivot.datasetId, updatedAt: report.updatedAt,
+                                     sourceUnavailable: true))
+                continue
             }
             guard let dataset = available[pivot.datasetId] else { continue }
             do {
                 try pivots.validateReportPivot(pivot, dataset: dataset)
             } catch let problem as APIProblem where [.forbidden, .notFound, .unprocessableEntity].contains(problem.status) {
                 // Keep an owned report selectable when its source is readable and a referenced field has changed.
-                guard dynamic, problem.status == .unprocessableEntity else { continue }
+                guard dataset.isDiscovered, problem.status == .unprocessableEntity else { continue }
             }
             visible.append(.init(id: report.id, name: report.name, datasetId: pivot.datasetId, updatedAt: report.updatedAt))
+        }
+        try session.requireActive()
+        guard try pivots.datasets.connectionActivation(for: access.workspace) == activation else {
+            throw APIProblem(.conflict, code: "profile_changed", message: "The workspace connection changed. Reload reports and try again.")
         }
         return ReportList(reports: visible)
     }
@@ -155,11 +168,11 @@ struct ReportRoutes: Sendable {
         }
         try session.requireActive()
         let pivot = report.definition.pivot
-        let dynamic = DiscoveredDatasetID(pivot.datasetId) != nil
+        let dynamic = DiscoveredDatasetID(pivot.datasetId) != nil || PostgresDatasetID(pivot.datasetId)?.kind == .discovered
         let dataset: AuthorizedDataset
         do {
             dataset = try await pivots.datasets.resolve(pivot.datasetId, for: access, on: request.eventLoop)
-        } catch let problem as APIProblem where !dynamic &&
+        } catch let problem as APIProblem where !dynamic && problem.code != WorkspaceDatasets.inactiveSource.code &&
             [.forbidden, .notFound, .unprocessableEntity].contains(problem.status) {
             throw Self.forbidden
         }

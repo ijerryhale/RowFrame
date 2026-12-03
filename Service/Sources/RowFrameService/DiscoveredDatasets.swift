@@ -38,18 +38,65 @@ struct DiscoveredDatasetID: Sendable {
     }
 
     static func encode(_ value: String) -> String {
-        Data(value.utf8).base64EncodedString()
+        encode(Data(value.utf8))
+    }
+
+    static func encode(_ value: Data) -> String {
+        value.base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
     }
 
     static func decode(_ value: String) -> String? {
+        decodeBytes(value).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    static func decodeBytes(_ value: String) -> Data? {
         var encoded = value.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         encoded.append(String(repeating: "=", count: (4 - encoded.count % 4) % 4))
-        guard let bytes = Data(base64Encoded: encoded), let string = String(data: bytes, encoding: .utf8),
-              encode(string) == value else { return nil }
-        return string
+        guard let bytes = Data(base64Encoded: encoded), encode(bytes) == value else { return nil }
+        return bytes
+    }
+}
+
+struct PostgresDatasetID: Sendable {
+    enum Kind: String, Sendable { case discovered = "postgres-source", published = "postgres-published" }
+
+    let kind: Kind
+    let sourceID: String
+    let name: DatasetSourceName
+
+    var value: String {
+        [kind.rawValue, sourceID, DiscoveredDatasetID.encode(name.schema), DiscoveredDatasetID.encode(name.name)].joined(separator: ".")
+    }
+
+    init(kind: Kind, sourceID: String, name: DatasetSourceName) {
+        self.kind = kind
+        self.sourceID = sourceID
+        self.name = name
+    }
+
+    init?(_ value: String) {
+        guard value.utf8.count <= 240 else { return nil }
+        let parts = value.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 4, let kind = Kind(rawValue: parts[0]),
+              parts[1].count == 43, DiscoveredDatasetID.decodeBytes(parts[1])?.count == 32,
+              let name = Self.name(schema: parts[2], relation: parts[3]) else { return nil }
+        self.init(kind: kind, sourceID: parts[1], name: name)
+    }
+
+    static func isLegacy(_ value: String) -> Bool {
+        if value == "postgres-order-details" { return true }
+        guard value.utf8.count <= 200 else { return false }
+        let parts = value.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        return parts.count == 3 && parts[0] == Kind.discovered.rawValue && name(schema: parts[1], relation: parts[2]) != nil
+    }
+
+    static func name(schema: String, relation: String) -> DatasetSourceName? {
+        guard let schema = DiscoveredDatasetID.decode(schema), PostgresConnectionProfile.isIdentifier(schema),
+              let relation = DiscoveredDatasetID.decode(relation), PostgresConnectionProfile.isIdentifier(relation) else { return nil }
+        return .init(schema: schema, name: relation)
     }
 }
 

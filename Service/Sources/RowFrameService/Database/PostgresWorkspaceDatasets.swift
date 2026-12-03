@@ -20,45 +20,50 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
     static let fixtureView = DatasetSourceName(schema: "rowframe_fixture", name: "approved_order_details")
     private static let customer = FieldID("customer")
     private static let productLine = FieldID("product-line")
-    private static let fixture = DatasetBinding(
-        definition: .init(id: DatasetID("postgres-order-details"), label: "PostgreSQL order details",
-                          grain: "One row per order and product",
-                          fields: [
-                              .init(id: customer, label: "Customer", valueType: .member, allowedPlacements: []),
-                              .init(id: productLine, label: "Product line", valueType: .member, allowedPlacements: []),
-                          ], measures: [DatasetBinding.rowCount]),
-        revision: "2", viewName: fixtureView.name,
-        fields: [
-            customer: .unsignedMember(id: "customer_number", label: "customer_name"),
-            productLine: .unsignedMember(id: "product_line_id", label: "product_line"),
-        ],
-        inputs: [:], rowPolicy: .customers(customer),
-        fieldGrants: [.administrator: [customer, productLine], .broadAnalyst: [customer, productLine],
-                      .restrictedAnalyst: [customer]]
-    )
+    private func fixtureBinding() -> DatasetBinding {
+        DatasetBinding(
+            definition: .init(id: DatasetID(fixtureID), label: "PostgreSQL order details",
+                              grain: "One row per order and product",
+                              fields: [
+                                  .init(id: Self.customer, label: "Customer", valueType: .member, allowedPlacements: []),
+                                  .init(id: Self.productLine, label: "Product line", valueType: .member, allowedPlacements: []),
+                              ], measures: [DatasetBinding.rowCount]),
+            revision: "2", viewName: Self.fixtureView.name,
+            fields: [
+                Self.customer: .unsignedMember(id: "customer_number", label: "customer_name"),
+                Self.productLine: .unsignedMember(id: "product_line_id", label: "product_line"),
+            ],
+            inputs: [:], rowPolicy: .customers(Self.customer),
+            fieldGrants: [.administrator: [Self.customer, Self.productLine], .broadAnalyst: [Self.customer, Self.productLine],
+                          .restrictedAnalyst: [Self.customer]]
+        )
+    }
 
     let rowPolicy: WorkspaceRowPolicy
-    let connection: LocalPostgres
-    let sourceRevision: String
-    var allowsFixture = true
-    var discovery: PostgresCatalogDiscovery? = nil
+    let allowsFixture: Bool
+    let discovery: PostgresCatalogDiscovery
 
+    private var sourceID: String { discovery.active.sourceID }
+    private var sourceRevision: String { discovery.active.workRevision }
+    private var fixtureID: String { PostgresDatasetID(kind: .published, sourceID: sourceID, name: Self.fixtureView).value }
     private var reservedSource: DatasetSourceName? { allowsFixture ? Self.fixtureView : nil }
 
     func publishedList(for access: WorkspaceAccess, on loop: any EventLoop) async throws -> [AuthorizedDataset] {
-        guard allowsFixture, Self.fixture.fieldGrants[access.role] != nil else { return [] }
+        guard allowsFixture, access.role != .viewer else { return [] }
         return [try fixture(for: access)]
     }
 
     func list(for access: WorkspaceAccess, cursor: String?, on loop: any EventLoop) async throws -> DatasetList {
         var datasets = cursor == nil ? try await publishedList(for: access, on: loop).map(DatasetSummary.init) : []
-        guard let discovery, access.role != .viewer, try rowPolicy.scope(for: access).rows == .all else {
+        guard access.role != .viewer, try rowPolicy.scope(for: access, postgresSourceID: sourceID).rows == .all else {
+            guard cursor == nil else { throw PostgresCatalogDiscovery.invalidCursor }
             return DatasetList(datasets: datasets, nextCursor: nil)
         }
         let page = try await discovery.list(cursor: cursor, excluding: reservedSource, on: loop)
-        guard try rowPolicy.scope(for: access).rows == .all else { throw WorkspaceDatasets.sourceUnavailable }
+        guard try rowPolicy.scope(for: access, postgresSourceID: sourceID).rows == .all else { throw WorkspaceDatasets.sourceUnavailable }
         datasets += page.candidates.map { candidate in
-            DatasetSummary(id: PostgresCatalogDiscovery.encode(candidate.name), label: Self.label(candidate.name),
+            DatasetSummary(id: PostgresDatasetID(kind: .discovered, sourceID: sourceID, name: candidate.name).value,
+                           label: Self.label(candidate.name),
                            grain: DiscoveredDatasetFactory.grain, kind: "discovered", candidate: candidate, metadataOnly: true)
         }
         return DatasetList(datasets: datasets, nextCursor: page.nextCursor)
@@ -68,12 +73,17 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
         guard access.role != .viewer else {
             throw APIProblem(.forbidden, code: "dataset_forbidden", message: "This account cannot read the dataset.")
         }
-        if allowsFixture, id == Self.fixture.id { return try fixture(for: access) }
-        guard let discovery, let id, let name = PostgresCatalogDiscovery.decode(id) else {
-            throw WorkspaceDatasets.notFound
+        guard let id else { throw WorkspaceDatasets.notFound }
+        if DiscoveredDatasetID(id) != nil || access.workspace.publishedDatasets.contains(where: { $0.id == id }) {
+            throw WorkspaceDatasets.inactiveSource
         }
-        guard try rowPolicy.scope(for: access).rows == .all else { throw WorkspaceDatasets.sourceUnavailable }
-        let source = try await discovery.read(name, excluding: reservedSource, on: loop)
+        guard let binding = PostgresDatasetID(id) else { throw WorkspaceDatasets.notFound }
+        guard binding.sourceID == sourceID else { throw WorkspaceDatasets.inactiveSource }
+        if allowsFixture, id == fixtureID { return try fixture(for: access) }
+        guard binding.kind == .discovered, try rowPolicy.scope(for: access, postgresSourceID: sourceID).rows == .all else {
+            throw WorkspaceDatasets.sourceUnavailable
+        }
+        let source = try await discovery.read(binding.name, excluding: reservedSource, on: loop)
         return try discovered(source, id: id, access: access)
     }
 
@@ -101,18 +111,18 @@ struct PostgresWorkspaceDatasets: WorkspaceDatasetBackend {
         let binding = DatasetBinding(definition: catalog, revision: Data(fingerprint).base64EncodedString(),
                                      viewName: name.name, fields: [:], inputs: [:], rowPolicy: .unrestricted,
                                      fieldGrants: [access.role: Set(metadata.keys)], schema: name.schema)
-        let permissions = try rowPolicy.permissions(for: access, dataset: binding, sourceRevision: sourceRevision)
+        let permissions = try rowPolicy.permissions(for: access, dataset: binding, sourceRevision: sourceRevision, postgresSourceID: sourceID)
         let datasetSource = DatasetSource(name: name, queries: PostgresCatalogQueries(),
             metadata: .init(candidate: source.candidate, fields: metadata, unsupportedColumns: unsupported))
         return AuthorizedDataset(catalog: catalog, published: binding, source: datasetSource, permissions: permissions)
     }
 
     private func fixture(for access: WorkspaceAccess) throws -> AuthorizedDataset {
-        let published = Self.fixture
+        let published = fixtureBinding()
         guard let catalog = published.catalog(for: access.role) else { throw WorkspaceDatasets.notFound }
-        let permissions = try rowPolicy.permissions(for: access, dataset: published, sourceRevision: sourceRevision)
+        let permissions = try rowPolicy.permissions(for: access, dataset: published, sourceRevision: sourceRevision, postgresSourceID: sourceID)
         let source = DatasetSource(name: Self.fixtureView, queries: PostgresFixtureQuery(
-            database: connection, source: Self.fixtureView, rows: permissions.rows, customerColumn: published.customerColumn
+            database: discovery.active.database, source: Self.fixtureView, rows: permissions.rows, customerColumn: published.customerColumn
         ))
         return AuthorizedDataset(catalog: catalog, published: published, source: source, permissions: permissions)
     }

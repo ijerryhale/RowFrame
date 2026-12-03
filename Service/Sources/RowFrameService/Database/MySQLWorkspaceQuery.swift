@@ -72,9 +72,11 @@ struct MySQLWorkspaceQuery: WorkspaceQueries {
     }
 
     static func discover<Result>(_ connection: WorkspaceMySQLConnection, profiles: WorkspaceConnectionProfiles,
+                                 cursorScope: String? = nil,
                                  _ read: (MySQLCatalogDiscovery) async throws -> Result) async throws -> Result {
         do {
-            let discovery = try MySQLCatalogDiscovery(mysql: profiles.reportingDatabase(for: connection), profile: connection.profile)
+            let discovery = try MySQLCatalogDiscovery(mysql: profiles.reportingDatabase(for: connection), profile: connection.profile,
+                                                       cursorScope: cursorScope)
             return try await read(discovery)
         } catch let problem as APIProblem {
             throw problem

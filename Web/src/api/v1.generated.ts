@@ -393,7 +393,7 @@ export interface paths {
         };
         /**
          * Open a report owned by the caller in the current workspace
-         * @description Checks the current dataset and saved references. An owned report with a repairable definition includes repairIssues when the dataset is still authorized.
+         * @description Checks the current dataset and saved references. An owned report with a repairable definition includes repairIssues when the dataset is still authorized. A report for an inactive connection returns dataset_source_inactive.
          */
         get: operations["getReport"];
         /**
@@ -1243,6 +1243,8 @@ export interface components {
                 datasetId: components["schemas"]["Identifier"];
                 /** Format: date-time */
                 updatedAt: string;
+                /** @description The saved report belongs to an inactive workspace connection. */
+                sourceUnavailable?: boolean;
             }[];
         };
         ApiError: {
@@ -2421,7 +2423,7 @@ export interface operations {
     listDatasets: {
         parameters: {
             query?: {
-                /** @description Continue discovered and shared datasets using the cursor from the preceding page. */
+                /** @description Continue discovered and shared datasets using a cursor from the active workspace connection. */
                 cursor?: string;
             };
             header?: never;

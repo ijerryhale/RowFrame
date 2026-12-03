@@ -293,20 +293,21 @@ protocol WorkspaceDatasetBackend: Sendable {
 
 struct WorkspaceDatasets: Sendable {
     private let mysql: MySQLWorkspaceDatasets
-    private let overrides: [WorkspaceID: any WorkspaceDatasetBackend]
 
-    init(rowPolicy: WorkspaceRowPolicy, profiles: WorkspaceConnectionProfiles,
-         overrides: [WorkspaceID: any WorkspaceDatasetBackend] = [:]) {
+    init(rowPolicy: WorkspaceRowPolicy, profiles: WorkspaceConnectionProfiles) {
         mysql = MySQLWorkspaceDatasets(rowPolicy: rowPolicy, profiles: profiles)
-        self.overrides = overrides
+    }
+
+    func connectionActivation(for workspace: WorkspaceID) throws -> WorkspaceConnectionActivation {
+        try mysql.profiles.activeActivation(for: workspace)
     }
 
     private func backend(for workspace: WorkspaceID) throws -> any WorkspaceDatasetBackend {
-        if let override = overrides[workspace] { return override }
-        guard case .postgresql(let profile) = try? mysql.profiles.activeConnectionProfile(for: workspace) else { return mysql }
+        guard let activation = try? mysql.profiles.activeActivation(for: workspace),
+              case .postgresql(let profile) = activation.profile else { return mysql }
         do {
-            let active = try mysql.profiles.postgresConnection(profile, for: workspace)
-            return PostgresWorkspaceDatasets(rowPolicy: mysql.rowPolicy, connection: active.database, sourceRevision: active.revision,
+            let active = try mysql.profiles.postgresConnection(profile, for: workspace, activation: activation.activation)
+            return PostgresWorkspaceDatasets(rowPolicy: mysql.rowPolicy,
                 allowsFixture: workspace.fixture != nil && profile.database == "rowframe_fixture"
                     && profile.allows(PostgresWorkspaceDatasets.fixtureView),
                 discovery: .init(active: active, profiles: mysql.profiles, workspace: workspace))
@@ -316,7 +317,6 @@ struct WorkspaceDatasets: Sendable {
     }
 
     func mysqlCuration(for workspace: WorkspaceID) throws -> MySQLWorkspaceDatasets {
-        guard overrides[workspace] == nil else { throw Self.sourceUnavailable }
         if case .postgresql = try? mysql.profiles.activeConnectionProfile(for: workspace) { throw Self.sourceUnavailable }
         return mysql
     }
@@ -337,12 +337,19 @@ struct WorkspaceDatasets: Sendable {
         guard hasDatasetGrant(access) else {
             throw APIProblem(.forbidden, code: "dataset_forbidden", message: "This account cannot read the dataset.")
         }
-        return try await backend(for: access.workspace).resolve(id, for: access, on: loop)
+        let backend = try backend(for: access.workspace)
+        if let id, PostgresDatasetID.isLegacy(id) { throw Self.legacyPostgresSource }
+        if let id, PostgresDatasetID(id) != nil, backend is MySQLWorkspaceDatasets { throw Self.inactiveSource }
+        return try await backend.resolve(id, for: access, on: loop)
     }
 
     static let notFound = APIProblem(.notFound, code: "dataset_not_found", message: "Dataset not found.")
     static let sourceUnavailable = APIProblem(.notFound, code: "dataset_source_unavailable",
                                                message: "The source is no longer available. Choose an authorized source or ask your administrator to check its grants.")
+    static let inactiveSource = APIProblem(.notFound, code: "dataset_source_inactive",
+                                           message: "This dataset belongs to a different workspace connection. Activate that connection to use it again.")
+    private static let legacyPostgresSource = APIProblem(.notFound, code: "dataset_source_inactive",
+        message: "This PostgreSQL dataset ID predates connection binding. Open the dataset from the current catalog.")
 }
 
 struct MySQLWorkspaceDatasets: WorkspaceDatasetBackend {
@@ -364,33 +371,42 @@ struct MySQLWorkspaceDatasets: WorkspaceDatasetBackend {
 
     func publishedList(for access: WorkspaceAccess, on loop: any EventLoop) async throws -> [AuthorizedDataset] {
         guard hasDatasetGrant(access), !access.workspace.publishedDatasets.isEmpty else { return [] }
-        let profile = try activeProfile(for: access)
-        let definitions = try await fixtureDatasets(for: access, profile: profile, on: loop)
+        return try await publishedList(for: access, connection: activeConnection(for: access), on: loop)
+    }
+
+    private func publishedList(for access: WorkspaceAccess, connection: WorkspaceMySQLConnection,
+                               on loop: any EventLoop) async throws -> [AuthorizedDataset] {
+        let profile = connection.profile
+        let definitions = try await fixtureDatasets(for: access, connection: connection, on: loop)
         return try definitions.compactMap { published in
             guard let catalog = published.catalog(for: access.role),
                   profile.allows(published.view(in: profile.database)) else { return nil }
-            return try authorize(published, catalog: catalog, profile: profile, access: access)
+            return try authorize(published, catalog: catalog, connection: connection, access: access)
         }
     }
 
     func list(for access: WorkspaceAccess, cursor: String?, on loop: any EventLoop) async throws -> DatasetList {
-        var summaries = cursor == nil ? try await publishedList(for: access, on: loop).map(DatasetSummary.init) : []
         guard hasDatasetGrant(access) else { return DatasetList(datasets: [], nextCursor: nil) }
+        let connection = try activeConnection(for: access)
+        var summaries = cursor == nil ? try await publishedList(for: access, connection: connection, on: loop).map(DatasetSummary.init) : []
         if try rowPolicy.scope(for: access).rows != .all {
-            if cursor == nil {
-                summaries += try await restrictedList(for: access, on: loop)
-            }
+            guard cursor == nil else { throw MySQLCatalogDiscovery.invalidParameters }
+            summaries += try await restrictedList(for: access, on: loop)
+            try requireCurrentConnection(connection, access: access)
             return DatasetList(datasets: summaries, nextCursor: nil)
         }
-        let profile = try activeProfile(for: access)
+        let profile = connection.profile
         let reserved = access.workspace.publishedDatasets.map { $0.view(in: profile.database) }
         guard !profile.allowedSchemas.isEmpty || profile.allowedViews.contains(where: { !reserved.contains($0) }) else {
+            guard cursor == nil else { throw MySQLCatalogDiscovery.invalidParameters }
             return DatasetList(datasets: summaries, nextCursor: nil)
         }
-        let connection = try databaseConnection(profile)
         let parameters = MySQLCatalogDiscovery.Parameters(schema: nil, source: nil, cursor: cursor, limit: 50)
         let excluded = reserved.map { MySQLCatalogDiscovery.SourceName(schema: $0.schema, name: $0.view) }
-        let page = try await discover(connection) { try await $0.list(parameters, excluding: excluded, on: loop) }
+        let cursorScope = "\(access.workspace.rawValue).\(connection.workRevision)"
+        let page = try await MySQLWorkspaceQuery.discover(connection, profiles: profiles, cursorScope: cursorScope) {
+            try await $0.list(parameters, excluding: excluded, on: loop)
+        }
         for candidate in page.sources {
             let id = DiscoveredDatasetID(kind: .discovered, name: candidate.name)
             let curatedID = DiscoveredDatasetID(kind: .curated, name: candidate.name)
@@ -440,14 +456,15 @@ struct MySQLWorkspaceDatasets: WorkspaceDatasetBackend {
         }
         guard let published = access.workspace.publishedDatasets.first(where: { $0.id == id }),
               let catalog = published.catalog(for: access.role) else { throw Self.notFound }
-        let profile = try activeProfile(for: access)
+        let connection = try activeConnection(for: access)
+        let profile = connection.profile
         guard profile.allows(published.view(in: profile.database)) else { throw Self.notFound }
         if !profile.allowedViews.contains(published.view(in: profile.database)) {
-            guard try await fixtureDatasets(for: access, profile: profile, on: loop).contains(where: { $0.id == published.id }) else {
+            guard try await fixtureDatasets(for: access, connection: connection, on: loop).contains(where: { $0.id == published.id }) else {
                 throw Self.notFound
             }
         }
-        return try authorize(published, catalog: catalog, profile: profile, access: access)
+        return try authorize(published, catalog: catalog, connection: connection, access: access)
     }
 
     func requireBucketTimeZone(for dataset: DatasetBinding, connection: WorkspaceMySQLConnection,
@@ -467,10 +484,10 @@ struct MySQLWorkspaceDatasets: WorkspaceDatasetBackend {
         guard hasDatasetGrant(access), try rowPolicy.scope(for: access).rows == .all || restrictedBinding else {
             throw Self.sourceUnavailable
         }
-        let profile = try activeProfile(for: access)
+        let connection = try activeConnection(for: access)
+        let profile = connection.profile
         let sourceName = MySQLCatalogView(schema: id.name.schema, view: id.name.name)
         guard profile.allows(sourceName) else { throw Self.sourceUnavailable }
-        let connection = try databaseConnection(profile)
         let parameters = MySQLCatalogDiscovery.Parameters(schema: id.name.schema, source: id.name.name, cursor: nil, limit: 1)
         let page = try await discover(connection) { try await $0.read(parameters, includeKeys: includeKeys, on: loop) }
         guard let source = page.sources.first,
@@ -503,14 +520,11 @@ struct MySQLWorkspaceDatasets: WorkspaceDatasetBackend {
     }
 
     private func fixtureDatasets(
-        for access: WorkspaceAccess, profile: MySQLConnectionProfile, on loop: any EventLoop
+        for access: WorkspaceAccess, connection: WorkspaceMySQLConnection, on loop: any EventLoop
     ) async throws -> [DatasetBinding] {
-        let connection = try databaseConnection(profile)
         do {
             let definitions = try await profiles.fixtureDatasets(for: access.workspace, connection: connection, on: loop)
-            guard try databaseConnection(activeProfile(for: access)).revision == connection.revision else {
-                throw APIProblem(.conflict, code: "profile_changed", message: "The workspace connection changed. Reload and try again.")
-            }
+            try requireCurrentConnection(connection, access: access)
             return definitions
         } catch let problem as APIProblem {
             throw problem
@@ -525,8 +539,8 @@ struct MySQLWorkspaceDatasets: WorkspaceDatasetBackend {
     }
 
     private func requireCurrentConnection(_ connection: WorkspaceMySQLConnection, access: WorkspaceAccess) throws {
-        let current = try databaseConnection(activeProfile(for: access))
-        guard current.revision == connection.revision else {
+        let current = try activeConnection(for: access)
+        guard current.workRevision == connection.workRevision else {
             throw APIProblem(.conflict, code: "profile_changed", message: "The workspace connection changed. Reload and try again.")
         }
     }
@@ -535,28 +549,20 @@ struct MySQLWorkspaceDatasets: WorkspaceDatasetBackend {
         try await MySQLWorkspaceQuery.discover(connection, profiles: profiles, read)
     }
 
-    private func databaseConnection(_ profile: MySQLConnectionProfile) throws -> WorkspaceMySQLConnection {
+    private func activeConnection(for access: WorkspaceAccess) throws -> WorkspaceMySQLConnection {
         do {
-            return try profiles.connection(for: profile)
-        } catch {
-            throw MySQLProfileError.queryUnavailable
-        }
-    }
-
-    private func activeProfile(for access: WorkspaceAccess) throws -> MySQLConnectionProfile {
-        do {
-            return try profiles.activeProfile(for: access.workspace)
+            return try profiles.activeMySQLConnection(for: access.workspace)
         } catch {
             throw MySQLProfileError.queryUnavailable
         }
     }
 
     private func authorize(
-        _ published: DatasetBinding, catalog: DatasetDefinition, profile: MySQLConnectionProfile, access: WorkspaceAccess
+        _ published: DatasetBinding, catalog: DatasetDefinition, connection: WorkspaceMySQLConnection, access: WorkspaceAccess
     ) throws -> AuthorizedDataset {
         let source: WorkspaceMySQLSource
         do {
-            source = try profiles.source(for: profile, dataset: published)
+            source = try profiles.source(for: connection, dataset: published)
         } catch {
             throw MySQLProfileError.queryUnavailable
         }

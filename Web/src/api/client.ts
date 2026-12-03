@@ -77,7 +77,7 @@ function reportRequestError(error: components["schemas"]["ApiError"] | undefined
   if (!error) return new PivotRequestError(fallback);
   const { code, message, details } = error;
   if (["report_forbidden", "report_not_found", "dataset_forbidden", "dataset_not_found",
-    "dataset_source_unavailable", "dataset_definition_changed"].includes(code) ||
+    "dataset_source_unavailable", "dataset_source_inactive", "dataset_definition_changed"].includes(code) ||
     (checkingSavedDefinition && (code === "filter_forbidden" || code === "input_forbidden"))) {
     return new ReportAccessError(message, code);
   }

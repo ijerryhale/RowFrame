@@ -137,7 +137,9 @@ try {
 
   const saved = await json(await admin.write("PUT", connection(workspace), body), 200);
   assert.deepEqual(saved.profile, explicitMySQL);
-  assert.deepEqual(JSON.parse(readFileSync(profileFile, "utf8")), explicitMySQL);
+  const { activation, ...storedProfile } = JSON.parse(readFileSync(profileFile, "utf8"));
+  assert.match(activation, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
+  assert.deepEqual(storedProfile, explicitMySQL);
   const reload = await client("fixture-test-admin", workspace, true);
   writeFileSync(profileFile, JSON.stringify(body), { mode: 0o600 });
   assert.deepEqual(await json(await reload.get(connection(workspace)), 200), saved);

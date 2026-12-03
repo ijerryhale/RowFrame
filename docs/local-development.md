@@ -174,6 +174,17 @@ POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
   bash Database/check-postgres-fixture.sh --driver
 ```
 
+Use both disposable database fixtures to check switching between engines.
+The test uses matching schema and view names, saves reports in the MySQL
+report store, and checks that earlier jobs, result proofs, and cursors stay
+invalid after returning to a previous connection.
+
+```sh
+POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
+  MYSQL_BIN=/usr/local/mysql/bin/mysql MYSQLD_BIN=/usr/local/mysql/bin/mysqld \
+  bash Database/check-workspace-workflow.sh --postgres-driver
+```
+
 For a copied checkout, set `SWIFTPM_BUILD_DIR` to a fresh local directory to
 build the test bundle there.
 
@@ -736,6 +747,20 @@ row count. [PostgreSQL column catalog](https://www.postgresql.org/docs/19/catalo
 readable columns returns `catalog_too_large` when opened. Catalog SQL runs in
 read-only transactions with a two-second statement timeout.
 
+### Dataset identity when switching connections
+
+PostgreSQL dataset IDs include the engine and an identifier for the configured
+host, port, pinned address, and database. Returning to the same source restores
+its dataset IDs. Earlier PostgreSQL fixture and catalog IDs without a source
+identifier must be reopened from the catalog. Existing MySQL dataset IDs
+continue to resolve on MySQL.
+
+Every successful connection save creates a new activation revision. Jobs,
+result proofs, and catalog cursors from an earlier activation expire even
+when the same connection is restored. Saved reports keep their original
+dataset ID. A report for an inactive connection shows **source unavailable**
+in the report picker and can be opened again when its source is active.
+
 ## API contract
 
 The [OpenAPI document](../Service/Sources/RowFrameService/Resources/openapi.yaml)
@@ -903,6 +928,12 @@ For live permission changes, a development service can read
 `ROWFRAME_FIXTURE_ROW_POLICY_FILE`. The JSON file maps workspace IDs to account
 subjects and arrays of customer numbers encoded as strings. An empty array
 grants zero rows. Overrides narrow the restricted analyst's assigned scope.
+
+For PostgreSQL, use a key in the form `<workspace>:postgresql:<source-id>`.
+The source ID is the component after `postgres-published.` or
+`postgres-source.` in the dataset ID. A legacy workspace override still
+limits access. PostgreSQL requests from that account see zero rows until a
+matching source override is present, then use the intersection of both grants.
 
 ## Save and manage reports
 

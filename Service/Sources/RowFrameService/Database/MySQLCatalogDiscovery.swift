@@ -90,6 +90,7 @@ struct MySQLCatalogDiscovery: Sendable {
         let after: SourceName
         let schema: String?
         let source: String?
+        let scope: String?
     }
 
     private enum MetadataError: Error { case invalidRow }
@@ -98,6 +99,7 @@ struct MySQLCatalogDiscovery: Sendable {
 
     let mysql: LocalMySQL
     let profile: MySQLConnectionProfile
+    var cursorScope: String? = nil
 
     func supportsTimeZone(_ zone: String, on loop: any EventLoop) async throws -> Bool {
         try await mysql.withMetadataConnection(on: loop) { connection in
@@ -141,14 +143,14 @@ struct MySQLCatalogDiscovery: Sendable {
     }
 
     func list(_ parameters: Parameters, excluding: [SourceName] = [], on loop: any EventLoop) async throws -> CandidatePage {
-        let after = try Self.cursor(parameters)
+        let after = try cursor(parameters)
         return try await mysql.withMetadataConnection(on: loop) { connection in
             try await candidates(parameters, after: after, excluding: excluding, using: connection)
         }
     }
 
     func read(_ parameters: Parameters, includeKeys: Bool = true, only: [SourceName]? = nil, on loop: any EventLoop) async throws -> Page {
-        let after = try Self.cursor(parameters)
+        let after = try cursor(parameters)
         return try await mysql.withMetadataConnection(on: loop) { connection in
             let page = try await candidates(parameters, after: after, only: only, using: connection)
             guard !page.sources.isEmpty else { return Page(sources: [], nextCursor: nil) }
@@ -186,7 +188,7 @@ struct MySQLCatalogDiscovery: Sendable {
         let nextCursor: String?
         if candidates.count > limit, let last = page.last {
             nextCursor = try JSONEncoder().encode(Cursor(after: last.name, schema: parameters.schema,
-                                                        source: parameters.source)).base64EncodedString()
+                                                        source: parameters.source, scope: cursorScope)).base64EncodedString()
         } else {
             nextCursor = nil
         }
@@ -417,15 +419,15 @@ struct MySQLCatalogDiscovery: Sendable {
         return (1...64).contains(name.unicodeScalars.count) && !name.utf8.contains(0)
     }
 
-    private static func cursor(_ parameters: Parameters) throws -> SourceName? {
-        guard (1...50).contains(parameters.limit ?? 25), validName(parameters.schema), validName(parameters.source) else {
-            throw invalidParameters
+    private func cursor(_ parameters: Parameters) throws -> SourceName? {
+        guard (1...50).contains(parameters.limit ?? 25), Self.validName(parameters.schema), Self.validName(parameters.source) else {
+            throw Self.invalidParameters
         }
         guard let cursor = parameters.cursor else { return nil }
         guard cursor.utf8.count <= 2_048, let bytes = Data(base64Encoded: cursor),
               let decoded = try? JSONDecoder().decode(Cursor.self, from: bytes),
-              decoded.schema == parameters.schema, decoded.source == parameters.source,
-              validName(decoded.after.schema), validName(decoded.after.name) else { throw invalidParameters }
+              decoded.schema == parameters.schema, decoded.source == parameters.source, decoded.scope == cursorScope,
+              Self.validName(decoded.after.schema), Self.validName(decoded.after.name) else { throw Self.invalidParameters }
         return decoded.after
     }
 

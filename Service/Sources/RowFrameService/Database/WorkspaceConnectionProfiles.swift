@@ -20,19 +20,49 @@ struct WorkspaceMySQLConnection: Sendable {
     let profile: MySQLConnectionProfile
     let address: SocketAddress
     let revision: String
+    var activation: UUID? = nil
+
+    var workRevision: String { "mysql.\(revision).\(activation?.uuidString ?? "legacy")" }
 }
 
 struct WorkspaceMySQLSource: Sendable {
     let connection: WorkspaceMySQLConnection
     let view: MySQLCatalogView
 
-    var revision: String { connection.revision }
+    var revision: String { connection.workRevision }
 }
 
 struct WorkspacePostgresConnection: Sendable {
     let profile: PostgresConnectionProfile
     let database: LocalPostgres
+    let sourceID: String
     let revision: String
+    var activation: UUID? = nil
+
+    var workRevision: String { "postgresql.\(revision).\(activation?.uuidString ?? "legacy")" }
+}
+
+struct WorkspaceConnectionActivation: Codable, Equatable, Sendable {
+    let profile: WorkspaceConnectionProfile
+    let activation: UUID?
+
+    private enum Key: String, CodingKey { case activation }
+
+    init(profile: WorkspaceConnectionProfile, activation: UUID? = nil) {
+        self.profile = profile
+        self.activation = activation
+    }
+
+    init(from decoder: any Decoder) throws {
+        profile = try WorkspaceConnectionProfile(from: decoder)
+        activation = try decoder.container(keyedBy: Key.self).decodeIfPresent(UUID.self, forKey: .activation)
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        try profile.encode(to: encoder)
+        var fields = encoder.container(keyedBy: Key.self)
+        try fields.encodeIfPresent(activation, forKey: .activation)
+    }
 }
 
 enum WorkspaceConnectionCandidate: Sendable {
@@ -78,26 +108,31 @@ struct WorkspaceConnectionProfiles: Sendable {
         resourcesFile = environment["ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE"]
     }
 
-    func activeProfile(for workspace: WorkspaceID) throws -> MySQLConnectionProfile {
-        guard case .mysql(let profile) = try activeConnectionProfile(for: workspace) else {
+    func activeMySQLConnection(for workspace: WorkspaceID) throws -> WorkspaceMySQLConnection {
+        let active = try activeActivation(for: workspace)
+        guard case .mysql(let profile) = active.profile else {
             throw MySQLProfileError.engineUnavailable
         }
-        return profile
+        return try connection(for: profile, activation: active.activation)
     }
 
     func activeConnectionProfile(for workspace: WorkspaceID) throws -> WorkspaceConnectionProfile {
-        let profile: WorkspaceConnectionProfile
+        try activeActivation(for: workspace).profile
+    }
+
+    func activeActivation(for workspace: WorkspaceID) throws -> WorkspaceConnectionActivation {
+        let active: WorkspaceConnectionActivation
         do {
-            profile = try readMySQLSettings(WorkspaceConnectionProfile.self, from: profileURL(workspace))
-            if case .postgresql(let postgres) = profile { try Self.validate(postgres) }
+            active = try readMySQLSettings(WorkspaceConnectionActivation.self, from: profileURL(workspace))
+            if case .postgresql(let postgres) = active.profile { try Self.validate(postgres) }
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             guard let fixture = workspace.fixture else { throw MySQLProfileError.profileStorageUnavailable }
-            return .mysql(fixtureProfile(for: fixture))
+            return .init(profile: .mysql(fixtureProfile(for: fixture)))
         } catch {
             throw MySQLProfileError.profileStorageUnavailable
         }
-        try requireConfiguredSelection(profile, for: workspace)
-        return profile
+        try requireConfiguredSelection(active.profile, for: workspace)
+        return active
     }
 
     func setupSelections(for workspace: WorkspaceID, current: WorkspaceConnectionProfile) -> [WorkspaceConnectionSelection] {
@@ -117,11 +152,11 @@ struct WorkspaceConnectionProfiles: Sendable {
     }
 
     func source(for workspace: WorkspaceID, dataset: DatasetBinding) throws -> WorkspaceMySQLSource {
-        try source(for: activeProfile(for: workspace), dataset: dataset)
+        try source(for: activeMySQLConnection(for: workspace), dataset: dataset)
     }
 
-    func source(for profile: MySQLConnectionProfile, dataset: DatasetBinding) throws -> WorkspaceMySQLSource {
-        let connection = try connection(for: profile)
+    func source(for connection: WorkspaceMySQLConnection, dataset: DatasetBinding) throws -> WorkspaceMySQLSource {
+        let profile = connection.profile
         let view = dataset.view(in: profile.database)
         guard profile.allows(view) else {
             throw MySQLProfileError.sourceNotAllowed
@@ -129,14 +164,14 @@ struct WorkspaceConnectionProfiles: Sendable {
         return WorkspaceMySQLSource(connection: connection, view: view)
     }
 
-    func connection(for profile: MySQLConnectionProfile) throws -> WorkspaceMySQLConnection {
+    func connection(for profile: MySQLConnectionProfile, activation: UUID? = nil) throws -> WorkspaceMySQLConnection {
         try Self.validate(profile)
         let address = try network.address(for: profile.selection)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         // Saved MySQL join approvals fingerprint the engine-specific profile, without the API envelope.
         let revision = Data(SHA256.hash(data: try encoder.encode(profile) + Data(address.description.utf8))).base64EncodedString()
-        return WorkspaceMySQLConnection(profile: profile, address: address, revision: revision)
+        return WorkspaceMySQLConnection(profile: profile, address: address, revision: revision, activation: activation)
     }
 
     func database(for source: WorkspaceMySQLSource) throws -> MySQLFixtureDatabase {
@@ -163,7 +198,8 @@ struct WorkspaceConnectionProfiles: Sendable {
                           password: password, tls: tls, address: connection.address)
     }
 
-    func postgresConnection(_ profile: PostgresConnectionProfile, for workspace: WorkspaceID) throws -> WorkspacePostgresConnection {
+    func postgresConnection(_ profile: PostgresConnectionProfile, for workspace: WorkspaceID,
+                            activation: UUID? = nil) throws -> WorkspacePostgresConnection {
         try Self.validate(profile)
         guard !profile.allowedSchemas.isEmpty || !profile.allowedViews.isEmpty else { throw MySQLProfileError.sourceNotAllowed }
         let address = try network.address(for: profile.selection)
@@ -186,7 +222,12 @@ struct WorkspaceConnectionProfiles: Sendable {
         digest.update(data: try encoder.encode(WorkspaceConnectionProfile.postgresql(profile)))
         digest.update(data: try encoder.encode([address.description, secret.username, password]))
         digest.update(data: caData)
-        return .init(profile: profile, database: connection, revision: Data(digest.finalize()).base64EncodedString())
+        // The dataset identity follows the endpoint and database through changes to grants and credentials.
+        let endpoint = try encoder.encode(["postgresql", profile.host.lowercased(), String(profile.port),
+                                           address.ipAddress ?? address.description, profile.database])
+        let sourceID = DiscoveredDatasetID.encode(Data(SHA256.hash(data: endpoint)))
+        return .init(profile: profile, database: connection, sourceID: sourceID,
+                     revision: Data(digest.finalize()).base64EncodedString(), activation: activation)
     }
 
     func test(_ profile: MySQLConnectionProfile, for workspace: WorkspaceID, on loop: any EventLoop) async throws -> ConnectionReading {
@@ -264,7 +305,7 @@ struct WorkspaceConnectionProfiles: Sendable {
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(profile)
+            let data = try encoder.encode(WorkspaceConnectionActivation(profile: profile, activation: UUID()))
             guard data.count <= 16_384 else { throw MySQLProfileError.invalidProfile }
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try data.write(to: profileURL(workspace), options: .atomic)

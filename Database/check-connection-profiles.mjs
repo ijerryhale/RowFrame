@@ -177,7 +177,9 @@ try {
 
   await configure({ ...candidate, password: passwordMarker }, { save: true });
   const stored = readFileSync(savedProfile, "utf8");
-  assert.deepEqual(JSON.parse(stored), { ...candidate, engine: "mysql" });
+  const { activation, ...storedProfile } = JSON.parse(stored);
+  assert.match(activation, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
+  assert.deepEqual(storedProfile, { ...candidate, engine: "mysql" });
   await configure({ ...candidate, tlsTrust: "rf13-untrusted" }, { save: true, error: "tls_verification_failed" });
   assert.equal(readFileSync(savedProfile, "utf8"), stored);
   await checkMembers(development, allCustomers);

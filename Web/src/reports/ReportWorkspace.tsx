@@ -518,32 +518,6 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
   }, [browsing, activeInstance]);
 
   useEffect(() => {
-    if (connectionRevision === 0) return;
-    queue.clear();
-    for (const { runner } of currentReports.current) runner.clear();
-    setOpenReports(currentReports.current.map((report) => ({ ...report, dataset: undefined })));
-    if (openRequest.current) {
-      openRequest.current.abort();
-      openRequest.current = null;
-      setOpeningId(undefined);
-    }
-    const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, api.signal]);
-    setRecoveryMessage(undefined);
-    setCatalog({ status: "loading" });
-    setReports({ status: "loading" });
-    void api.listDatasets(signal).then(
-      (value) => { if (!signal.aborted) setCatalog({ status: "ready", value }); },
-      (error: Error) => { if (!signal.aborted) setCatalog({ status: "error", message: error.message }); },
-    );
-    void api.listReports(signal).then(
-      (value) => { if (!signal.aborted) setReports({ status: "ready", value }); },
-      (error: Error) => { if (!signal.aborted) setReports({ status: "error", message: error.message }); },
-    );
-    return () => controller.abort();
-  }, [api, connectionRevision, queue]);
-
-  useEffect(() => {
     function stop() {
       queue.clear();
       for (const { runner } of currentReports.current) runner.dispose();
@@ -557,9 +531,20 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
   }, [api, queue]);
 
   useEffect(() => {
+    if (connectionRevision !== 0) {
+      queue.clear();
+      for (const { runner } of currentReports.current) runner.clear();
+      setOpenReports(currentReports.current.map((report) => ({ ...report, dataset: undefined })));
+      openRequest.current?.abort();
+      openRequest.current = null;
+      setOpeningId(undefined);
+      setRecoveryMessage(undefined);
+      setCatalog({ status: "loading" });
+      setReports({ status: "loading" });
+    }
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, api.signal]);
-    const pending = readSessionDrafts(draftScope);
+    const pending = connectionRevision === 0 ? readSessionDrafts(draftScope) : undefined;
     const reports = api.listReports(signal);
     void reports.then(
       (value) => { if (!signal.aborted) setReports({ status: "ready", value }); },
@@ -623,7 +608,7 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
       if (!signal.aborted) setCatalog({ status: "error", message: error.message });
     });
     return () => controller.abort();
-  }, [api, draftScope]);
+  }, [api, draftScope, connectionRevision, queue]);
 
   function setOpenReports(next: readonly OpenReport[]) {
     currentReports.current = next;
@@ -737,8 +722,13 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
   }
 
   function reportUnavailable(reportId: string, error: ReportAccessError) {
-    setReports((current) => current.status === "ready"
-      ? { status: "ready", value: current.value.filter(({ id }) => id !== reportId) } : current);
+    setReports((current) => {
+      if (current.status !== "ready") return current;
+      const value = error.code === "dataset_source_inactive"
+        ? current.value.map((report) => report.id === reportId ? { ...report, sourceUnavailable: true } : report)
+        : current.value.filter(({ id }) => id !== reportId);
+      return { status: "ready", value };
+    });
     const unavailable = currentReports.current.find(({ editor }) => editor.savedId === reportId);
     if (unavailable) removeOpenReport(unavailable.editor.instance);
     setBrowsing(true);
@@ -893,7 +883,7 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
         onRefreshAll={() => queue.enqueue(currentReports.current.filter(canRefresh).map(({ editor }) => editor.instance))} />}
       <section className="dataset-browser" aria-labelledby="datasets-heading" hidden={!browsing}>
         <h3 id="datasets-heading">Datasets</h3>
-        {hasDatasets && (
+        {(hasDatasets || (reports.status === "ready" && reports.value.length > 0)) && (
           <div className="report-pickers">
             <label>
               Saved reports
@@ -901,7 +891,8 @@ export function ReportWorkspace({ api, draftScope, connectionRevision }: {
                 if (currentTarget.value) void openReport(currentTarget.value, currentTarget);
               }}>
                 <option value="">Choose a saved report</option>
-                {reports.status === "ready" && reports.value.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                {reports.status === "ready" && reports.value.map(({ id, name, sourceUnavailable }) =>
+                  <option key={id} value={id}>{name}{sourceUnavailable ? " (source unavailable)" : ""}</option>)}
               </select>
             </label>
             {editor && selected && <div className="report-actions">

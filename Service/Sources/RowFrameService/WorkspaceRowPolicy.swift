@@ -42,7 +42,7 @@ struct WorkspaceRowPolicy: Sendable {
         let revision: String?
     }
 
-    func scope(for access: WorkspaceAccess) throws -> Scope {
+    func scope(for access: WorkspaceAccess, postgresSourceID: String? = nil) throws -> Scope {
         if let memberships {
             let current: WorkspaceMemberships.Membership?
             do {
@@ -65,11 +65,23 @@ struct WorkspaceRowPolicy: Sendable {
                 guard let modified = attributes[.modificationDate] as? Date,
                       let data = try handle.read(upToCount: limit + 1), data.count <= limit else { throw Self.unavailable }
                 let grants = try JSONDecoder().decode([String: [String: [String]]].self, from: data)
-                if let override = grants[access.workspace.rawValue]?[access.identity.subject] {
-                    let allowed = try Set(override.map { text in
-                        guard let id = UInt64(text), String(id) == text else { throw Self.unavailable }
-                        return id
-                    })
+                let workspace = access.workspace.rawValue
+                let subject = access.identity.subject
+                let legacy = grants[workspace]?[subject]
+                if let postgresSourceID {
+                    if let override = grants["\(workspace):postgresql:\(postgresSourceID)"]?[subject] {
+                        let allowed = try Self.customerIDs(override)
+                        customers = assignedCustomers.map { $0.filter(allowed.contains) } ?? allowed.sorted()
+                        if let legacy {
+                            let ceiling = try Self.customerIDs(legacy)
+                            customers = customers?.filter(ceiling.contains)
+                        }
+                    } else if legacy != nil {
+                        // A legacy restriction cannot authorize customer IDs on a different source.
+                        customers = []
+                    }
+                } else if let legacy {
+                    let allowed = try Self.customerIDs(legacy)
                     customers = assignedCustomers.map { $0.filter(allowed.contains) } ?? allowed.sorted()
                 }
                 let digest = Data(SHA256.hash(data: data)).base64EncodedString()
@@ -81,8 +93,9 @@ struct WorkspaceRowPolicy: Sendable {
         return Scope(rows: customers.map(WorkspaceRowScope.customers) ?? .all, revision: revision)
     }
 
-    func permissions(for access: WorkspaceAccess, dataset: DatasetBinding, sourceRevision: String) throws -> PivotPermissions {
-        let scope = try scope(for: access)
+    func permissions(for access: WorkspaceAccess, dataset: DatasetBinding, sourceRevision: String,
+                     postgresSourceID: String? = nil) throws -> PivotPermissions {
+        let scope = try scope(for: access, postgresSourceID: postgresSourceID)
         switch dataset.rowPolicy {
         case .customers:
             guard dataset.customerColumn != nil else { throw Self.unavailable }
@@ -91,6 +104,13 @@ struct WorkspaceRowPolicy: Sendable {
         }
         return PivotPermissions(workspace: access.workspace.rawValue, dataset: dataset.id, definitionRevision: dataset.revision,
                                 sourceRevision: sourceRevision, role: access.role, rows: scope.rows, policyRevision: scope.revision)
+    }
+
+    private static func customerIDs(_ grants: [String]) throws -> Set<UInt64> {
+        try Set(grants.map { text in
+            guard let id = UInt64(text), String(id) == text else { throw unavailable }
+            return id
+        })
     }
 
     private static let unavailable = APIProblem(.serviceUnavailable, code: "row_policy_unavailable",

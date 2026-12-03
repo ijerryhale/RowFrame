@@ -22,7 +22,6 @@ actor WorkspaceConnectionSetup {
 
     private let profiles: WorkspaceConnectionProfiles
     private let probe: Probe
-    private var saveGenerations: [WorkspaceID: UInt64] = [:]
     private static let changed = APIProblem(.conflict, code: "profile_changed",
         message: "The connection settings changed. Reload setup and try again.")
 
@@ -46,13 +45,12 @@ actor WorkspaceConnectionSetup {
             throw MySQLCatalogDiscovery.invalidParameters
         }
         do {
-            let active = try profiles.activeProfile(for: workspace)
-            let connection = try profiles.connection(for: active)
-            let discovery = try MySQLCatalogDiscovery(mysql: profiles.reportingDatabase(for: connection), profile: active)
+            let connection = try profiles.activeMySQLConnection(for: workspace)
+            let discovery = try MySQLCatalogDiscovery(mysql: profiles.reportingDatabase(for: connection), profile: connection.profile,
+                                                       cursorScope: "\(workspace.rawValue).\(connection.workRevision)")
             let page = try await discovery.read(parameters, on: request.eventLoop)
             try session.requireActive()
-            let current = try profiles.activeProfile(for: workspace)
-            guard try profiles.connection(for: current).revision == connection.revision else { throw Self.changed }
+            guard try profiles.activeMySQLConnection(for: workspace).workRevision == connection.workRevision else { throw Self.changed }
             return page
         } catch MySQLProfileError.connectionTimedOut {
             try session.requireActive()
@@ -95,20 +93,17 @@ actor WorkspaceConnectionSetup {
     private func save(_ request: Request) async throws -> Settings {
         let (workspace, session) = try authorize(request)
         let profile = try decode(request)
-        let generation = saveGenerations[workspace, default: 0]
         do {
-            let current = try profiles.activeConnectionProfile(for: workspace)
-            let candidate = try profiles.setupCandidate(profile, for: workspace, current: current)
+            let current = try profiles.activeActivation(for: workspace)
+            let candidate = try profiles.setupCandidate(profile, for: workspace, current: current.profile)
             _ = try await probe(candidate, workspace, request.eventLoop)
             try session.requireActive()
             // Actor isolation keeps the final comparison and activation together across browser saves.
-            guard saveGenerations[workspace, default: 0] == generation,
-                  (try? profiles.activeConnectionProfile(for: workspace)) == current,
-                  (try? profiles.setupCandidate(profile, for: workspace, current: current).revision) == candidate.revision else {
+            guard (try? profiles.activeActivation(for: workspace)) == current,
+                  (try? profiles.setupCandidate(profile, for: workspace, current: current.profile).revision) == candidate.revision else {
                 throw Self.changed
             }
             try profiles.persist(profile, for: workspace)
-            saveGenerations[workspace, default: 0] &+= 1
             return settings(for: workspace, profile: profile)
         } catch let error as MySQLProfileError {
             try session.requireActive()

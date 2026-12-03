@@ -134,9 +134,14 @@ if [[ ${1:-} == --driver ]]; then
     "${admin[@]}" -d rowframe_fixture -c 'CREATE SCHEMA rf58_setup; CREATE SCHEMA rf58_denied; GRANT USAGE ON SCHEMA rf58_setup TO rowframe_query;'
     bash Database/make-local-tls.sh "$work/other-tls" 'RowFrame Untrusted Fixture CA' > "$work/other-tls.log" 2>&1 ||
         { cat "$work/other-tls.log" >&2; exit 1; }
-    printf '%s\n' '[{"host":"127.0.0.1","port":3306,"address":"127.0.0.1"}]' > "$work/mysql-network.json"
+    mysql_port=3306
+    if [[ ${ROWFRAME_TEST_MIXED_ENGINES:-} == 1 ]]; then
+        : "${ROWFRAME_MYSQL_PORT:?Start the disposable MySQL fixture with --postgres-driver.}"
+        mysql_port=$ROWFRAME_MYSQL_PORT
+    fi
+    printf '[{"host":"127.0.0.1","port":%s,"address":"127.0.0.1"}]\n' "$mysql_port" > "$work/mysql-network.json"
     ROWFRAME_TEST_POSTGRES_FIXTURE="$work" ROWFRAME_TEST_POSTGRES_PORT="$port" \
-        ROWFRAME_MYSQL_HOST=127.0.0.1 ROWFRAME_MYSQL_PORT=3306 \
+        ROWFRAME_MYSQL_HOST=127.0.0.1 ROWFRAME_MYSQL_PORT="$mysql_port" \
         ROWFRAME_MYSQL_PROFILE_DIR="$work/mysql-profiles" ROWFRAME_MYSQL_NETWORK_POLICY_FILE="$work/mysql-network.json" \
         swift test --package-path Service --force-resolved-versions --filter PostgresNIOIntegrationTests
 fi

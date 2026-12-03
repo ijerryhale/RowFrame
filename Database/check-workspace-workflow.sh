@@ -21,12 +21,12 @@ umask 077
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 unset ROWFRAME_OIDC_CONFIG_FILE
 if [[ $# -gt 1 ]]; then
-    printf 'Usage: bash Database/check-workspace-workflow.sh [--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql|--qualify]\n' >&2
+    printf 'Usage: bash Database/check-workspace-workflow.sh [--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql|--qualify|--postgres-driver]\n' >&2
     exit 2
 fi
 verification_mode=${1:-}
 case "$verification_mode" in
-    ''|--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql|--qualify) ;;
+    ''|--browser|--browser=safari|--browser=edge|--browsers|--report-migrations|--staging|--pilot-sql|--qualify|--postgres-driver) ;;
     *) printf 'Unknown verification mode: %s\n' "$verification_mode" >&2; exit 2 ;;
 esac
 
@@ -38,20 +38,24 @@ export ROWFRAME_TLS_KEY=${ROWFRAME_TLS_KEY:-"$PWD/.tls/localhost-key.pem"}
 export ROWFRAME_WEB_ROOT="$PWD/Web/dist"
 export NODE_EXTRA_CA_CERTS=${NODE_EXTRA_CA_CERTS:-${ROWFRAME_OIDC_TRUST_FILE:-"$ROWFRAME_TLS_CERT"}}
 export ROWFRAME_OIDC_TRUST_FILE="$NODE_EXTRA_CA_CERTS"
-for path in "$verifier" "$ROWFRAME_TLS_CERT" "$ROWFRAME_TLS_KEY" "$NODE_EXTRA_CA_CERTS" Web/dist/index.html; do
-    if [[ ! -r "$path" ]]; then
-        printf 'Missing %s. Build RowFrame and configure local HTTPS first.\n' "$path" >&2
-        exit 1
-    fi
-done
-npm --prefix API run check
+if [[ "$verification_mode" != --postgres-driver ]]; then
+    for path in "$verifier" "$ROWFRAME_TLS_CERT" "$ROWFRAME_TLS_KEY" "$NODE_EXTRA_CA_CERTS" Web/dist/index.html; do
+        if [[ ! -r "$path" ]]; then
+            printf 'Missing %s. Build RowFrame and configure local HTTPS first.\n' "$path" >&2
+            exit 1
+        fi
+    done
+    npm --prefix API run check
+fi
 
 export ROWFRAME_MYSQL_HOST=127.0.0.1
 export ROWFRAME_MYSQL_PORT=${ROWFRAME_RF15_MYSQL_PORT:-33306}
 export MYSQLDUMP_BIN=${MYSQLDUMP_BIN:-"$(dirname "$(command -v "$mysqld_bin")")/mysqldump"}
 node --input-type=module - "$verification_mode" <<'JS'
 import { createServer } from "node:net";
-const httpsPorts = ["--staging", "--pilot-sql", "--qualify"].includes(process.argv[2]) ? [8446, 8447] : [8443, 8444, 8445];
+const mode = process.argv[2];
+const httpsPorts = mode === "--postgres-driver" ? [] :
+  ["--staging", "--pilot-sql", "--qualify"].includes(mode) ? [8446, 8447] : [8443, 8444, 8445];
 const ports = [...httpsPorts, Number(process.env.ROWFRAME_MYSQL_PORT)];
 for (const port of ports) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid fixture port.");
@@ -180,6 +184,10 @@ SQL
 rm "$work/init.sql" "$work/root-password"
 
 case "$verification_mode" in
+    --postgres-driver)
+        ROWFRAME_TEST_MIXED_ENGINES=1 bash Database/check-postgres-fixture.sh --driver
+        exit
+        ;;
     --staging|--pilot-sql|--qualify)
         bash Service/package-release.sh "$work/releases/initial"
         if [[ "$verification_mode" == --staging ]]; then

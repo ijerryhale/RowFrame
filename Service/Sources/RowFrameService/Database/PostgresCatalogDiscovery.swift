@@ -10,6 +10,7 @@
 //  SPDX-License-Identifier: AGPL-3.0-only
 //
 
+import Crypto
 import Foundation
 import NIOCore
 import PostgresNIO
@@ -41,8 +42,9 @@ struct PostgresCatalogDiscovery: Sendable {
                                             message: "PostgreSQL could not read the source metadata in time. Try again.")
     private static let columnLimitExceeded = APIProblem(.unprocessableEntity, code: "catalog_too_large",
                                                         message: "This source exceeds the PostgreSQL catalog limit of 256 readable columns.")
-    private static let invalidCursor = APIProblem(.badRequest, code: "invalid_catalog_request",
-                                                 message: "Use the cursor from the preceding dataset page.")
+    private static let cursorKey = SymmetricKey(size: .bits256)
+    static let invalidCursor = APIProblem(.badRequest, code: "invalid_catalog_request",
+                                         message: "Use the cursor from the preceding dataset page on the active connection.")
 
     // Both catalog queries join pg_class as c and pg_namespace as n.
     static let readableRelation = """
@@ -63,7 +65,7 @@ struct PostgresCatalogDiscovery: Sendable {
     func list(cursor: String?, excluding: DatasetSourceName?, on loop: any EventLoop) async throws -> Page {
         let after: DatasetSourceName?
         if let cursor {
-            guard let name = Self.decode(cursor, prefix: "postgres-page") else { throw Self.invalidCursor }
+            guard let name = decodeCursor(cursor) else { throw Self.invalidCursor }
             after = name
         } else {
             after = nil
@@ -73,7 +75,7 @@ struct PostgresCatalogDiscovery: Sendable {
             let rows = try await connection.query(query, logger: Self.logger).collect()
             let candidates = try rows.prefix(Self.pageSize).map { try Self.candidate($0).0 }
             let next = rows.count > Self.pageSize
-                ? candidates.last.map { Self.encode($0.name, prefix: "postgres-page") } : nil
+                ? candidates.last.map { encodeCursor($0.name) } : nil
             return Page(candidates: candidates, nextCursor: next)
         }
     }
@@ -109,9 +111,9 @@ struct PostgresCatalogDiscovery: Sendable {
     }
 
     func requireCurrent() throws {
-        guard case .postgresql(let profile) = try? profiles.activeConnectionProfile(for: workspace),
-              let current = try? profiles.postgresConnection(profile, for: workspace),
-              current.revision == active.revision else {
+        guard let activation = try? profiles.activeActivation(for: workspace), case .postgresql(let profile) = activation.profile,
+              let current = try? profiles.postgresConnection(profile, for: workspace, activation: activation.activation),
+              current.workRevision == active.workRevision else {
             throw APIProblem(.conflict, code: "profile_changed", message: "The workspace connection changed. Reload and try again.")
         }
     }
@@ -189,16 +191,24 @@ struct PostgresCatalogDiscovery: Sendable {
         }
     }
 
-    static func encode(_ name: DatasetSourceName, prefix: String = "postgres-source") -> String {
-        [prefix, DiscoveredDatasetID.encode(name.schema), DiscoveredDatasetID.encode(name.name)].joined(separator: ".")
+    private func cursorContext(_ anchor: String) -> Data {
+        Data("\(workspace.rawValue).\(active.workRevision).\(anchor)".utf8)
     }
 
-    static func decode(_ value: String, prefix: String = "postgres-source") -> DatasetSourceName? {
-        guard value.utf8.count <= 200 else { return nil }
-        let parts = value.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 3, parts[0] == prefix,
-              let schema = DiscoveredDatasetID.decode(String(parts[1])), PostgresConnectionProfile.isIdentifier(schema),
-              let name = DiscoveredDatasetID.decode(String(parts[2])), PostgresConnectionProfile.isIdentifier(name) else { return nil }
-        return .init(schema: schema, name: name)
+    private func encodeCursor(_ name: DatasetSourceName) -> String {
+        let anchor = ["postgres-page", DiscoveredDatasetID.encode(name.schema), DiscoveredDatasetID.encode(name.name)]
+            .joined(separator: ".")
+        let tag = HMAC<SHA256>.authenticationCode(for: cursorContext(anchor), using: Self.cursorKey)
+        return "\(anchor).\(DiscoveredDatasetID.encode(Data(tag)))"
+    }
+
+    private func decodeCursor(_ value: String) -> DatasetSourceName? {
+        guard value.utf8.count <= 240 else { return nil }
+        let parts = value.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 4, parts[0] == "postgres-page",
+              let tag = DiscoveredDatasetID.decodeBytes(parts[3]),
+              HMAC<SHA256>.isValidAuthenticationCode(tag, authenticating: cursorContext(parts.prefix(3).joined(separator: ".")),
+                                                    using: Self.cursorKey) else { return nil }
+        return PostgresDatasetID.name(schema: parts[1], relation: parts[2])
     }
 }
