@@ -26,7 +26,7 @@ struct VerifyMySQLCommand: AsyncCommand {
               workspace.fixture != nil else {
             throw StartupError("Choose a known fixture workspace.")
         }
-        let profiles = WorkspaceMySQLProfiles()
+        let profiles = WorkspaceConnectionProfiles()
         let source = try profiles.source(for: workspace, dataset: .orderDetails)
         let reading = try await profiles.database(for: source).verify(on: application.eventLoopGroup.next())
         try printMySQLReading(reading)
@@ -48,7 +48,7 @@ struct ConfigureMySQLProfileCommand: AsyncCommand {
     private struct Receipt: Encodable {
         let workspace: String
         let saved: Bool
-        let connection: MySQLConnectionReading
+        let connection: ConnectionReading
     }
 
     let help = "Test a workspace MySQL profile and optionally save it."
@@ -58,10 +58,10 @@ struct ConfigureMySQLProfileCommand: AsyncCommand {
             throw StartupError("Choose a valid workspace ID.")
         }
         let url = URL(fileURLWithPath: signature.file)
-        guard let profile = try? readMySQLSettings(MySQLConnectionProfile.self, from: url) else {
+        guard case .mysql(let profile) = try? readMySQLSettings(WorkspaceConnectionProfile.self, from: url) else {
             throw MySQLProfileError.invalidProfile
         }
-        let profiles = WorkspaceMySQLProfiles()
+        let profiles = WorkspaceConnectionProfiles()
         let loop = context.application.eventLoopGroup.next()
         let reading = try await (signature.save ? profiles.save(profile, for: workspace, on: loop) : profiles.test(profile, for: workspace, on: loop))
         try printMySQLReading(Receipt(workspace: workspace.rawValue, saved: signature.save, connection: reading))

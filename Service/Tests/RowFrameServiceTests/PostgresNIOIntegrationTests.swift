@@ -23,12 +23,113 @@ final class PostgresNIOIntegrationTests: XCTestCase {
     private let loop = MultiThreadedEventLoopGroup.singleton.next()
     private let logger = LocalPostgres.driverLogger
 
+    func testConnectionAPIRecognizesPostgresProfilesAndScopesChoicesToTheEngine() async throws {
+        let fixture = try Fixture()
+        let workspace = FixtureWorkspace.test
+        let directory = URL(fileURLWithPath: fixture.path("rf58-profiles"), isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let profileFile = directory.appendingPathComponent(workspace.rawValue + ".json")
+        let network = directory.appendingPathComponent("network.json")
+        let resources = directory.appendingPathComponent("resources.json")
+        let postgresRefs = [["tlsTrust": "pg-ca", "secretRef": "pg-reader"]]
+        let mysqlRefs = [["tlsTrust": "mysql-ca", "secretRef": "mysql-reader"]]
+        var targets: [[String: Any]] = [
+            ["host": "localhost", "port": fixture.port, "address": "127.0.0.1", "workspaceProfiles": [workspace.rawValue: mysqlRefs]],
+            ["engine": "postgresql", "host": "localhost", "port": fixture.port, "address": "127.0.0.1", "workspaceProfiles": [workspace.rawValue: postgresRefs]],
+        ]
+        if fixture.port != 5432 {
+            targets.append(["engine": "postgresql", "host": "localhost", "port": 5432, "address": "127.0.0.1", "workspaceProfiles": [workspace.rawValue: postgresRefs]])
+        }
+        try JSONSerialization.data(withJSONObject: targets).write(to: network)
+        try JSONSerialization.data(withJSONObject: [
+            "secrets": ["pg-reader": ["username": "rowframe_query", "passwordFile": fixture.path("reporting-password")]],
+            "trust": ["pg-ca": fixture.path("tls/ca.pem")],
+        ]).write(to: resources)
+        let profiles = WorkspaceConnectionProfiles(environment: [
+            "ROWFRAME_MYSQL_PROFILE_DIR": directory.path,
+            "ROWFRAME_MYSQL_NETWORK_POLICY_FILE": network.path,
+            "ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE": resources.path,
+        ])
+        let app = try await Application.make(.testing)
+        do {
+            WorkspaceConnectionSetup(profiles: profiles).register(on: app.grouped("api", "v1")
+                .grouped(PrivateAPIResponses(), EngineRoutingTestSession(administrator: true)))
+            try await checkPostgresConnectionAPI(app, workspace: workspace, port: fixture.port, profileFile: profileFile)
+            XCTAssertThrowsError(try profiles.activeProfile(for: workspace.id)) { error in
+                XCTAssertEqual(error as? MySQLProfileError, .engineUnavailable)
+            }
+            try await app.asyncShutdown()
+        } catch {
+            try? await app.asyncShutdown()
+            throw error
+        }
+    }
+
+    private func checkPostgresConnectionAPI(_ app: Application, workspace: FixtureWorkspace,
+                                            port: Int, profileFile: URL) async throws {
+        let path = "/api/v1/workspaces/\(workspace.rawValue)/connection"
+        let headers: HTTPHeaders = ["X-Test-Workspace": workspace.rawValue, "Content-Type": "application/json"]
+        let proposal: [String: Any] = [
+            "engine": "postgresql", "name": "PostgreSQL setup", "host": "localhost", "port": port,
+            "database": "rowframe_fixture", "schema": "rf58_setup", "tlsTrust": "pg-ca", "secretRef": "pg-reader",
+            "allowedSchemas": ["rf58_setup"], "allowedViews": [],
+        ]
+
+        func send(_ method: HTTPMethod, _ path: String, proposal: [String: Any]) async throws -> XCTHTTPResponse {
+            let bytes = try JSONSerialization.data(withJSONObject: proposal)
+            return try await app.sendRequest(method, path, headers: headers, body: ByteBuffer(bytes: bytes))
+        }
+
+        let before = try await app.sendRequest(.GET, path, headers: headers)
+        XCTAssertEqual(before.status, .ok)
+        let settings = try before.content.decode(FixtureConnectionSettings.self)
+        XCTAssertEqual(settings.profile.selection.engine, .mysql)
+        let sameEndpoint = settings.selections.filter { $0.host == "localhost" && $0.port == port }
+        XCTAssertEqual(Set(sameEndpoint.map(\.engine)), [.mysql, .postgresql])
+        var live = proposal
+        if port == 5432 { live.removeValue(forKey: "port") }
+        let tested = try await send(.POST, path + "/test", proposal: live)
+        XCTAssertEqual(tested.status, .ok)
+        let reading = try tested.content.decode(ConnectionReading.self)
+        XCTAssertTrue(reading.tlsVersion.hasPrefix("TLSv1."))
+        XCTAssertFalse(reading.tlsCipher.isEmpty)
+
+        for (replacement, code) in [
+            (["secretRef": "mysql-reader", "tlsTrust": "mysql-ca"], "profile_selection_not_allowed"),
+            (["schema": "rf58_denied"], "source_unavailable"),
+            (["schema": "rf58_missing"], "source_unavailable"),
+            (["engine": "unknown"], "invalid_profile"),
+        ] {
+            let response = try await send(.POST, path + "/test", proposal: proposal.merging(replacement) { _, candidate in candidate })
+            XCTAssertEqual(response.status, .unprocessableEntity)
+            XCTAssertEqual(try response.content.decode(APIErrorBody.self).code, code)
+        }
+        let activation = try await send(.PUT, path, proposal: proposal)
+        XCTAssertEqual(activation.status, .unprocessableEntity)
+        XCTAssertEqual(try activation.content.decode(APIErrorBody.self).code, "connection_engine_unavailable")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: profileFile.path))
+        let after = try await app.sendRequest(.GET, path, headers: headers)
+        XCTAssertEqual(try after.content.decode(FixtureConnectionSettings.self), settings)
+
+        var saved = proposal
+        saved.removeValue(forKey: "port")
+        try JSONSerialization.data(withJSONObject: saved).write(to: profileFile)
+        let configured = try await app.sendRequest(.GET, path, headers: headers)
+        XCTAssertEqual(configured.status, .ok)
+        guard case .postgresql(let profile) = try configured.content.decode(FixtureConnectionSettings.self).profile else {
+            return XCTFail("Expected a stored PostgreSQL profile.")
+        }
+        XCTAssertEqual(profile.database, "rowframe_fixture")
+        XCTAssertEqual(profile.schema, "rf58_setup")
+        XCTAssertEqual(profile.port, 5432)
+    }
+
     func testWorkspaceRoutesKeepMySQLAndPostgresSourcesSeparate() async throws {
         let postgres = try Fixture().connection()
         let rowPolicy = WorkspaceRowPolicy(file: nil, memberships: nil)
         let backend = PostgresWorkspaceDatasets(rowPolicy: rowPolicy, connection: postgres,
                                                sourceRevision: "postgres:rf57-fixture")
-        let datasets = WorkspaceDatasets(rowPolicy: rowPolicy, profiles: WorkspaceMySQLProfiles(),
+        let datasets = WorkspaceDatasets(rowPolicy: rowPolicy, profiles: WorkspaceConnectionProfiles(),
                                          overrides: [FixtureWorkspace.test.id: backend])
         let app = try await Application.make(.testing)
         do {
@@ -304,13 +405,21 @@ private struct EngineRoutingTestProof: Content {
     let definition: PivotRequest
 }
 
+private struct FixtureConnectionSettings: Content, Equatable {
+    let profile: WorkspaceConnectionProfile
+    let selections: [WorkspaceConnectionSelection]
+}
+
 private struct EngineRoutingTestSession: AsyncMiddleware {
+    var administrator = false
+
     func respond(to request: Request, chainingTo next: any AsyncResponder) async throws -> Response {
         guard let raw = request.headers.first(name: "X-Test-Workspace"), let workspace = FixtureWorkspace(rawValue: raw) else {
             throw Abort(.unauthorized)
         }
         let identity = OIDCIdentity(issuer: workspace.provider.issuer, subject: FixtureAccount.analyst.rawValue)
-        let role: WorkspaceRole = request.headers.first(name: "X-Test-Restricted") == nil ? .broadAnalyst : .restrictedAnalyst
+        let role: WorkspaceRole = administrator ? .administrator
+            : request.headers.first(name: "X-Test-Restricted") == nil ? .broadAnalyst : .restrictedAnalyst
         let access = WorkspaceAccess(workspace: workspace.id, identity: identity, displayName: "Fixture analyst",
                                      role: role, summary: workspace.summary)
         request.auth.login(access)

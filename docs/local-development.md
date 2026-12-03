@@ -375,6 +375,9 @@ swift run --package-path Service --skip-build RowFrameService configure-mysql-pr
 }
 ```
 
+Existing profiles and requests without an `engine` use MySQL. Connection
+settings and newly saved MySQL profiles include `"engine": "mysql"`.
+
 **Order details** reads `approved_order_details` at one row per order and
 product. It exposes Customer, Product line, Customer country, Order date,
 Quantity ordered, and Line amount. Line amount is quantity ordered multiplied
@@ -630,7 +633,8 @@ configured above. To define other references, point
 The default network policy allows the configured local fixture host and port
 with a numeric IP or `localhost`. To allow other endpoints or use a DNS name,
 point `ROWFRAME_MYSQL_NETWORK_POLICY_FILE` at an operator-owned JSON list of
-approved host, port, and IP triples. The connector opens the pinned IP and
+approved engine, host, port, and IP entries. Entries without an `engine`
+authorize MySQL. The connector opens the pinned IP and
 requires the certificate's subject alternative names to cover the profile host.
 
 ```json
@@ -681,6 +685,22 @@ with both `rf13-trusted` and `rf13-untrusted` for `fixture-test`. Authorize
 `rf14-development-only` with `rf13-trusted` for `fixture` and map that
 credential reference to the disposable query account in the resource file.
 The check saves and removes a Test profile after verifying the live pivot.
+
+### Test a PostgreSQL connection through the API
+
+Use `POST /api/v1/workspaces/{workspaceId}/connection/test` as a workspace
+administrator with the normal CSRF header. Set `engine` to `postgresql` and
+provide `database` and `schema` separately. Omit `port` to use `5432`. The
+probe verifies TLS and checks `USAGE` on the named schema in that database.
+`allowedSchemas` and `allowedViews` describe the profile's source scope.
+This API test leaves the current connection active. PostgreSQL activation and
+the browser engine selector are covered by RF59.
+
+Add a network policy entry with `"engine": "postgresql"`, the exact host and
+port, the pinned IP, and the workspace's approved credential and trust
+references. Use `ROWFRAME_MYSQL_PROFILE_RESOURCES_FILE` for the server-side
+password and CA files. The connection settings response includes the engine
+on each approved selection. [PostgreSQL schema privileges](https://www.postgresql.org/docs/19/functions-info.html#FUNCTIONS-INFO-ACCESS-TABLE)
 
 ## API contract
 

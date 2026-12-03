@@ -163,6 +163,8 @@ try {
   await result(test, oldQuery.queryId);
 
   await configure(candidate);
+  await configure({ ...candidate, engine: "mysql" });
+  await configure({ ...candidate, engine: "postgresql", schema: approvedView.schema }, { error: "invalid_profile" });
   await configure({ ...candidate, allowedViews: [{ ...approvedView, view: "approved_orders" }] });
   await configure({ ...candidate, allowedViews: [], allowedSchemas: [approvedView.schema] });
   await configure({ ...candidate, allowedViews: [] }, { error: "source_not_allowed" });
@@ -175,7 +177,7 @@ try {
 
   await configure({ ...candidate, password: passwordMarker }, { save: true });
   const stored = readFileSync(savedProfile, "utf8");
-  assert.deepEqual(JSON.parse(stored), candidate);
+  assert.deepEqual(JSON.parse(stored), { ...candidate, engine: "mysql" });
   await configure({ ...candidate, tlsTrust: "rf13-untrusted" }, { save: true, error: "tls_verification_failed" });
   assert.equal(readFileSync(savedProfile, "utf8"), stored);
   await checkMembers(development, allCustomers);

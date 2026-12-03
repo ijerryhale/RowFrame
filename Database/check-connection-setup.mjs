@@ -13,7 +13,7 @@
 // Exercise the administrator setup flow from testing a candidate connection through saving it and running a pivot.
 
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { app, FixtureBrowser, signIn } from "../Identity/fixture-browser.mjs";
@@ -36,6 +36,7 @@ const body = {
   allowedSchemas: ["rowframe_fixture_test"],
   allowedViews: [],
 };
+const explicitMySQL = { ...body, engine: "mysql" };
 const devOnly = "rf14-development-only";
 const membersPath = "/api/v1/datasets/order-details/fields/customer/members";
 const otherCustomer = "145";
@@ -106,10 +107,11 @@ try {
   await assertNoAccess(analyst, workspace);
 
   const before = await json(await admin.get(connection(workspace)), 200);
+  assert.equal(before.profile.engine, "mysql");
   assert.equal(before.profile.database, "rowframe_fixture");
   assert.deepEqual(Object.keys(before).sort(), ["profile", "selections"]);
-  assert.ok(before.selections.some(({ host, tlsTrust, secretRef }) =>
-    host === body.host && tlsTrust === body.tlsTrust && secretRef === body.secretRef));
+  assert.ok(before.selections.some(({ engine, host, tlsTrust, secretRef }) =>
+    engine === "mysql" && host === body.host && tlsTrust === body.tlsTrust && secretRef === body.secretRef));
   assert.ok(!before.selections.some(({ secretRef }) => secretRef === devOnly));
   const devProfile = await json(await development.get(connection("fixture")), 200);
   assert.ok(devProfile.selections.some(({ secretRef }) => secretRef === devOnly));
@@ -128,15 +130,18 @@ try {
   assert.match(test.tlsVersion, /^TLSv1\.[23]$/);
   assert.ok(test.tlsCipher);
   assert.deepEqual(Object.keys(test).sort(), ["tlsCipher", "tlsVersion"]);
+  await json(await admin.write("POST", testPath(workspace), explicitMySQL), 200);
   assert.deepEqual(await json(await admin.get(connection(workspace)), 200), before);
   assert.ok(!existsSync(profileFile));
   await checkMembers(analyst, customers);
 
   const saved = await json(await admin.write("PUT", connection(workspace), body), 200);
-  assert.deepEqual(saved.profile, body);
-  assert.deepEqual(JSON.parse(readFileSync(profileFile, "utf8")), body);
+  assert.deepEqual(saved.profile, explicitMySQL);
+  assert.deepEqual(JSON.parse(readFileSync(profileFile, "utf8")), explicitMySQL);
   const reload = await client("fixture-test-admin", workspace, true);
+  writeFileSync(profileFile, JSON.stringify(body), { mode: 0o600 });
   assert.deepEqual(await json(await reload.get(connection(workspace)), 200), saved);
+  assert.deepEqual(await json(await reload.write("PUT", connection(workspace), explicitMySQL), 200), saved);
   await json(await reload.write("PUT", connection(workspace), { ...badTrust, name: "Failed update" }), 422, "tls_verification_failed");
   if (process.geteuid() !== 0) {
     const mode = statSync(directory).mode & 0o777;

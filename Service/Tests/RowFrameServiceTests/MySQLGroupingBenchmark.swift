@@ -95,7 +95,7 @@ struct GroupingFixture: Sendable {
         let permissions = PivotPermissions(workspace: "fixture", dataset: catalog.id.rawValue, definitionRevision: "fixture",
                                            sourceRevision: "fixture", role: .broadAnalyst, rows: .all, policyRevision: nil)
         let view = MySQLCatalogView(schema: Self.schema, view: source)
-        let queries = MySQLWorkspaceQuery(source: .init(connection: connection, view: view), profiles: WorkspaceMySQLProfiles())
+        let queries = MySQLWorkspaceQuery(source: .init(connection: connection, view: view), profiles: WorkspaceConnectionProfiles())
         let dataset = AuthorizedDataset(catalog: catalog, published: published,
                                         source: .init(name: .init(schema: view.schema, name: view.view), queries: queries),
                                         permissions: permissions)

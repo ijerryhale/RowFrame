@@ -71,7 +71,7 @@ paths:
       - { $ref: '#/components/parameters/WorkspaceId' }
     get:
       operationId: getWorkspaceConnection
-      summary: Read the active MySQL profile and approved setup selections
+      summary: Read the active connection profile and approved setup selections
       description: Available to administrators signed in to the requested workspace. Only reference IDs are returned for credentials and trust.
       security: [{ SessionCookie: [] }]
       responses:
@@ -82,12 +82,12 @@ paths:
     put:
       operationId: saveWorkspaceConnection
       summary: Test and activate a workspace MySQL profile
-      description: The active profile is replaced atomically after an authorized connection test succeeds.
+      description: The active MySQL profile is replaced atomically after an authorized connection test succeeds. PostgreSQL profiles are available for connection tests.
       security: [{ SessionCookie: [] }]
       parameters:
         - { $ref: '#/components/parameters/CSRFHeader' }
       requestBody:
-        $ref: '#/components/requestBodies/MySQLProfile'
+        $ref: '#/components/requestBodies/WorkspaceProfile'
       responses:
         '200': { $ref: '#/components/responses/ConnectionSettings' }
         '401': { $ref: '#/components/responses/AuthenticationRequired' }
@@ -102,19 +102,19 @@ paths:
       - { $ref: '#/components/parameters/WorkspaceId' }
     post:
       operationId: testWorkspaceConnection
-      summary: Test a proposed workspace MySQL profile
-      description: Checks the allowed endpoint, verifies TLS, and reads the approved catalog sources. The active profile is retained.
+      summary: Test a proposed workspace connection profile
+      description: Checks the approved engine and endpoint, verifies TLS, and leaves the active profile in place. The MySQL test checks approved sources. The PostgreSQL test checks the connection to the named database and access to the selected schema.
       security: [{ SessionCookie: [] }]
       parameters:
         - { $ref: '#/components/parameters/CSRFHeader' }
       requestBody:
-        $ref: '#/components/requestBodies/MySQLProfile'
+        $ref: '#/components/requestBodies/WorkspaceProfile'
       responses:
         '200':
           description: The profile passed the connection and source checks.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/MySQLConnectionReading' }
+              schema: { $ref: '#/components/schemas/ConnectionReading' }
               example: { tlsVersion: TLSv1.3, tlsCipher: TLS_AES_128_GCM_SHA256 }
         '401': { $ref: '#/components/responses/AuthenticationRequired' }
         '403': { $ref: '#/components/responses/ConnectionWriteDenied' }
@@ -1073,13 +1073,35 @@ components:
       schema: { type: string }
       example: '"2026-11-26T17:00:00.000000Z"'
   requestBodies:
-    MySQLProfile:
+    WorkspaceProfile:
       required: true
       content:
         application/json:
-          schema: { $ref: '#/components/schemas/MySQLConnectionProfile' }
+          schema: { $ref: '#/components/schemas/ConnectionProfileRequest' }
           examples:
-            proposal: { $ref: '#/components/examples/ConnectionProfile' }
+            legacyMySQL: { $ref: '#/components/examples/ConnectionProfile' }
+            mysql:
+              value:
+                engine: mysql
+                name: Analytics
+                host: mysql.example.com
+                port: 3306
+                database: analytics
+                tlsTrust: analytics-ca
+                secretRef: analytics-reader
+                allowedSchemas: [analytics]
+                allowedViews: []
+            postgresql:
+              value:
+                engine: postgresql
+                name: Sales analytics
+                host: postgres.example.com
+                database: warehouse
+                schema: sales
+                tlsTrust: sales-ca
+                secretRef: sales-reader
+                allowedSchemas: [sales]
+                allowedViews: []
     SaveReport:
       required: true
       content:
@@ -1126,22 +1148,41 @@ components:
           schema: { $ref: '#/components/schemas/ApiError' }
           example: { code: dataset_publication_forbidden, message: Publishing definitions requires administrator access in this workspace. }
     ConnectionSettings:
-      description: The active profile and the endpoint, trust, and credential reference selections available in this workspace.
+      description: The active profile and the engine, endpoint, trust, and credential reference selections available in this workspace.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ConnectionSettings' }
-          example:
-            profile:
-              name: Analytics
-              host: mysql.example.com
-              port: 3306
-              database: analytics
-              tlsTrust: analytics-ca
-              secretRef: analytics-reader
-              allowedSchemas: [analytics]
-              allowedViews: []
-            selections:
-              - { host: mysql.example.com, port: 3306, tlsTrust: analytics-ca, secretRef: analytics-reader }
+          examples:
+            mysql:
+              value:
+                profile:
+                  engine: mysql
+                  name: Analytics
+                  host: mysql.example.com
+                  port: 3306
+                  database: analytics
+                  tlsTrust: analytics-ca
+                  secretRef: analytics-reader
+                  allowedSchemas: [analytics]
+                  allowedViews: []
+                selections:
+                  - { engine: mysql, host: mysql.example.com, port: 3306, tlsTrust: analytics-ca, secretRef: analytics-reader }
+                  - { engine: postgresql, host: postgres.example.com, port: 5432, tlsTrust: sales-ca, secretRef: sales-reader }
+            postgresql:
+              value:
+                profile:
+                  engine: postgresql
+                  name: Sales analytics
+                  host: postgres.example.com
+                  port: 5432
+                  database: warehouse
+                  schema: sales
+                  tlsTrust: sales-ca
+                  secretRef: sales-reader
+                  allowedSchemas: [sales]
+                  allowedViews: []
+                selections:
+                  - { engine: postgresql, host: postgres.example.com, port: 5432, tlsTrust: sales-ca, secretRef: sales-reader }
     ConnectionSetupForbidden:
       description: Administrator access is required in the requested workspace.
       content:
@@ -1165,7 +1206,7 @@ components:
           schema: { $ref: '#/components/schemas/ApiError' }
           example: { code: profile_changed, message: The connection settings changed. Reload setup and try again. }
     ConnectionTestFailed:
-      description: The proposed profile is invalid or the MySQL connection or approved source check failed.
+      description: The proposed profile is invalid, the selected operation is unavailable, or a connection check failed.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ApiError' }
@@ -1174,6 +1215,10 @@ components:
               value: { code: tls_verification_failed, message: Verify the MySQL certificate chain and hostname. }
             selection:
               value: { code: profile_selection_not_allowed, message: Choose a credential and TLS trust combination approved for this workspace and endpoint. }
+            activation:
+              value: { code: connection_engine_unavailable, message: This operation is unavailable for the selected connection engine. }
+            schema:
+              value: { code: source_unavailable, message: Check that the selected PostgreSQL schema exists and grants USAGE to the reporting account. }
     ConnectionSetupUnavailable:
       description: Workspace profile storage or the server network policy is unavailable.
       content:
@@ -1181,7 +1226,7 @@ components:
           schema: { $ref: '#/components/schemas/ApiError' }
           example: { code: profile_storage_unavailable, message: The workspace profile could not be read or saved. }
     ConnectionTestTimedOut:
-      description: MySQL exceeded the connection test deadline.
+      description: The database exceeded the connection test deadline.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ApiError' }
@@ -1589,8 +1634,9 @@ components:
     MySQLConnectionProfile:
       type: object
       additionalProperties: false
-      required: [name, host, port, database, tlsTrust, secretRef, allowedSchemas, allowedViews]
-      properties:
+      required: [engine, name, host, port, database, tlsTrust, secretRef, allowedSchemas, allowedViews]
+      properties: &mysqlProfileProperties
+        engine: { type: string, const: mysql }
         name: { type: string, minLength: 1, maxLength: 120 }
         host: { type: string, minLength: 1, maxLength: 253 }
         port: { type: integer, minimum: 1, maximum: 65535 }
@@ -1603,11 +1649,62 @@ components:
         allowedViews:
           type: array
           items: { $ref: '#/components/schemas/MySQLCatalogView' }
-    MySQLProfileSelection:
+    MySQLConnectionProfileRequest:
+      description: An omitted engine selects MySQL for existing clients.
       type: object
       additionalProperties: false
-      required: [host, port, tlsTrust, secretRef]
+      required: [name, host, port, database, tlsTrust, secretRef, allowedSchemas, allowedViews]
+      properties: *mysqlProfileProperties
+    PostgresIdentifier:
+      type: string
+      pattern: '^[A-Za-z0-9_]{1,63}$'
+    PostgresConnectionProfile:
+      type: object
+      additionalProperties: false
+      required: [engine, name, host, port, database, schema, tlsTrust, secretRef, allowedSchemas, allowedViews]
+      properties: &postgresProfileProperties
+        engine: { type: string, const: postgresql }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        host: { type: string, minLength: 1, maxLength: 253 }
+        port: { type: integer, minimum: 1, maximum: 65535, description: Defaults to 5432 when omitted from a proposal. }
+        database: { $ref: '#/components/schemas/PostgresIdentifier' }
+        schema:
+          $ref: '#/components/schemas/PostgresIdentifier'
+          description: Schema to check inside the connected database. The approved schemas and views govern source access.
+        tlsTrust: { $ref: '#/components/schemas/MySQLReference' }
+        secretRef: { $ref: '#/components/schemas/MySQLReference' }
+        allowedSchemas:
+          type: array
+          items: { $ref: '#/components/schemas/PostgresIdentifier' }
+        allowedViews:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [schema, view]
+            properties:
+              schema: { $ref: '#/components/schemas/PostgresIdentifier' }
+              view: { $ref: '#/components/schemas/PostgresIdentifier' }
+    PostgresConnectionProfileRequest:
+      description: An omitted port selects 5432 for PostgreSQL.
+      type: object
+      additionalProperties: false
+      required: [engine, name, host, database, schema, tlsTrust, secretRef, allowedSchemas, allowedViews]
+      properties: *postgresProfileProperties
+    ConnectionProfileRequest:
+      oneOf:
+        - { $ref: '#/components/schemas/MySQLConnectionProfileRequest' }
+        - { $ref: '#/components/schemas/PostgresConnectionProfileRequest' }
+    WorkspaceConnectionProfile:
+      oneOf:
+        - { $ref: '#/components/schemas/MySQLConnectionProfile' }
+        - { $ref: '#/components/schemas/PostgresConnectionProfile' }
+    WorkspaceConnectionSelection:
+      type: object
+      additionalProperties: false
+      required: [engine, host, port, tlsTrust, secretRef]
       properties:
+        engine: { type: string, enum: [mysql, postgresql] }
         host: { type: string }
         port: { type: integer }
         tlsTrust: { $ref: '#/components/schemas/MySQLReference' }
@@ -1617,11 +1714,11 @@ components:
       additionalProperties: false
       required: [profile, selections]
       properties:
-        profile: { $ref: '#/components/schemas/MySQLConnectionProfile' }
+        profile: { $ref: '#/components/schemas/WorkspaceConnectionProfile' }
         selections:
           type: array
-          items: { $ref: '#/components/schemas/MySQLProfileSelection' }
-    MySQLConnectionReading:
+          items: { $ref: '#/components/schemas/WorkspaceConnectionSelection' }
+    ConnectionReading:
       type: object
       additionalProperties: false
       required: [tlsVersion, tlsCipher]

@@ -122,6 +122,7 @@ printf 'Approved view over verified TLS: 5 rows totaling 734.35. Restricted SQL 
 printf 'Base-table reads, view writes, and plaintext connections denied.\n'
 
 if [[ ${1:-} == --driver ]]; then
+    "${admin[@]}" -d rowframe_fixture -c 'CREATE SCHEMA rf58_setup; CREATE SCHEMA rf58_denied; GRANT USAGE ON SCHEMA rf58_setup TO rowframe_query;'
     bash Database/make-local-tls.sh "$work/other-tls" 'RowFrame Untrusted Fixture CA' > "$work/other-tls.log" 2>&1 ||
         { cat "$work/other-tls.log" >&2; exit 1; }
     printf '%s\n' '[{"host":"127.0.0.1","port":3306,"address":"127.0.0.1"}]' > "$work/mysql-network.json"

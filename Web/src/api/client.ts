@@ -26,6 +26,7 @@ type SaveReportRequest = components["schemas"]["SaveReportRequest"];
 export type ReportRevision = Pick<SavedReport, "id" | "updatedAt">;
 export type ConnectionProfile = components["schemas"]["MySQLConnectionProfile"];
 export type ConnectionSettings = components["schemas"]["ConnectionSettings"];
+type ConnectionProfileRequest = components["schemas"]["ConnectionProfileRequest"];
 export type CuratedDatasetDraft = components["schemas"]["CuratedDatasetDraft"];
 export type CuratedDatasetRecord = components["schemas"]["CuratedDatasetRecord"];
 export type JoinPath = components["schemas"]["JoinPath"];
@@ -315,14 +316,14 @@ export function createWorkspaceApi(
         if (!data) throw new Error(error?.message ?? "Could not load the connection settings.");
         return data;
       },
-      async test(body: ConnectionProfile) {
+      async test(body: ConnectionProfileRequest) {
         const { data, error } = await api.POST("/api/v1/workspaces/{workspaceId}/connection/test", {
           params: { path, header }, body,
         });
         if (!data) throw new Error(error?.message ?? "Could not test the connection.");
         return data;
       },
-      async save(body: ConnectionProfile): Promise<ConnectionSettings> {
+      async save(body: ConnectionProfileRequest): Promise<ConnectionSettings> {
         const { data, error } = await api.PUT("/api/v1/workspaces/{workspaceId}/connection", {
           params: { path, header }, body,
         });

@@ -25,15 +25,15 @@ struct BrowserAuthRoutes: Sendable {
     private let authentication: BrowserAuthentication
     private let sessions: BrowserSessions
     private let pivots: PivotRoutes
-    private let connectionSetup: MySQLConnectionSetup
+    private let connectionSetup: WorkspaceConnectionSetup
     private let sessionLifetime: Int
 
     init(authentication: BrowserAuthentication, sessionLifetime: Int, rowPolicy: WorkspaceRowPolicy) {
-        let profiles = WorkspaceMySQLProfiles()
+        let profiles = WorkspaceConnectionProfiles()
         let pivots = PivotRoutes(datasets: .init(rowPolicy: rowPolicy, profiles: profiles))
         self.authentication = authentication
         self.pivots = pivots
-        connectionSetup = MySQLConnectionSetup(profiles: profiles)
+        connectionSetup = WorkspaceConnectionSetup(profiles: profiles)
         self.sessionLifetime = sessionLifetime
         sessions = BrowserSessions(jobs: pivots.jobs, lifetime: sessionLifetime, authentication: authentication)
     }

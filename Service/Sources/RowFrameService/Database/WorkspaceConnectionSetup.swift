@@ -1,5 +1,5 @@
 //
-//  MySQLConnectionSetup.swift
+//  WorkspaceConnectionSetup.swift
 //  RowFrame
 //
 //  Copyright (c) 2026 Jerry Hale.
@@ -12,17 +12,17 @@
 
 import Vapor
 
-actor MySQLConnectionSetup {
+actor WorkspaceConnectionSetup {
     private struct Settings: Content {
-        let profile: MySQLConnectionProfile
-        let selections: [MySQLProfileSelection]
+        let profile: WorkspaceConnectionProfile
+        let selections: [WorkspaceConnectionSelection]
     }
 
-    private let profiles: WorkspaceMySQLProfiles
+    private let profiles: WorkspaceConnectionProfiles
     private static let changed = APIProblem(.conflict, code: "profile_changed",
         message: "The connection settings changed. Reload setup and try again.")
 
-    init(profiles: WorkspaceMySQLProfiles) {
+    init(profiles: WorkspaceConnectionProfiles) {
         self.profiles = profiles
     }
 
@@ -65,50 +65,57 @@ actor MySQLConnectionSetup {
     private func read(_ request: Request) async throws -> Settings {
         let (workspace, _) = try authorize(request)
         do {
-            let profile = try profiles.activeProfile(for: workspace)
+            let profile = try profiles.activeConnectionProfile(for: workspace)
             return settings(for: workspace, profile: profile)
         } catch let error as MySQLProfileError {
             throw Self.problem(error)
         }
     }
 
-    private func test(_ request: Request) async throws -> MySQLConnectionReading {
+    private func test(_ request: Request) async throws -> ConnectionReading {
         let (workspace, session) = try authorize(request)
-        let profile = try decode(request)
+        let proposed = try decode(request)
         do {
-            let current = try profiles.activeProfile(for: workspace)
-            let candidate = try profiles.setupCandidate(profile, for: workspace, current: current)
-            let result = try await profiles.test(candidate, for: workspace, on: request.eventLoop)
+            let result: ConnectionReading
+            switch proposed {
+            case .mysql(let profile):
+                let current = try profiles.activeConnectionProfile(for: workspace)
+                let candidate = try profiles.setupCandidate(profile, for: workspace, current: current)
+                result = try await profiles.test(candidate, for: workspace, on: request.eventLoop)
+            case .postgresql(let profile):
+                let connection = try profiles.postgresCandidate(profile, for: workspace)
+                result = try await connection.probeSchema(profile.schema, on: request.eventLoop)
+            }
             try session.requireActive()
             return result
         } catch let error as MySQLProfileError {
             try session.requireActive()
-            throw Self.problem(error)
+            throw Self.problem(error, engine: proposed.selection.engine)
         }
     }
 
     private func save(_ request: Request) async throws -> Settings {
         let (workspace, session) = try authorize(request)
-        let profile = try decode(request)
+        guard case .mysql(let profile) = try decode(request) else { throw Self.problem(.engineUnavailable) }
         do {
-            let current = try profiles.activeProfile(for: workspace)
+            let current = try profiles.activeConnectionProfile(for: workspace)
             let candidate = try profiles.setupCandidate(profile, for: workspace, current: current)
             _ = try await profiles.test(candidate, for: workspace, on: request.eventLoop)
             try session.requireActive()
             // Actor isolation keeps the final comparison and activation together across browser saves.
-            guard try profiles.activeProfile(for: workspace) == current,
+            guard try profiles.activeConnectionProfile(for: workspace) == current,
                   try profiles.setupCandidate(profile, for: workspace, current: current).revision == candidate.revision else {
                 throw Self.changed
             }
             try profiles.persist(profile, for: workspace)
-            return settings(for: workspace, profile: profile)
+            return settings(for: workspace, profile: .mysql(profile))
         } catch let error as MySQLProfileError {
             try session.requireActive()
             throw Self.problem(error)
         }
     }
 
-    private func settings(for workspace: WorkspaceID, profile: MySQLConnectionProfile) -> Settings {
+    private func settings(for workspace: WorkspaceID, profile: WorkspaceConnectionProfile) -> Settings {
         Settings(profile: profile, selections: profiles.setupSelections(for: workspace, current: profile))
     }
 
@@ -123,20 +130,34 @@ actor MySQLConnectionSetup {
         return (access.workspace, session)
     }
 
-    private func decode(_ request: Request) throws -> MySQLConnectionProfile {
-        guard let profile = try? request.content.decode(MySQLConnectionProfile.self) else {
+    private func decode(_ request: Request) throws -> WorkspaceConnectionProfile {
+        guard let profile = try? request.content.decode(WorkspaceConnectionProfile.self) else {
             throw Self.problem(.invalidProfile)
+        }
+        if case .postgresql(let postgres) = profile {
+            do { try WorkspaceConnectionProfiles.validate(postgres) }
+            catch { throw Self.problem(.invalidProfile) }
         }
         return profile
     }
 
-    private static func problem(_ error: MySQLProfileError) -> APIProblem {
+    private static func problem(_ error: MySQLProfileError, engine: ConnectionEngine = .mysql) -> APIProblem {
         let status: HTTPResponseStatus
         switch error {
         case .profileStorageUnavailable, .networkPolicyUnavailable: status = .serviceUnavailable
         case .connectionTimedOut: status = .gatewayTimeout
         default: status = .unprocessableEntity
         }
-        return APIProblem(status, code: error.rawValue, message: error.message)
+        let message: String
+        switch (engine, error) {
+        case (.postgresql, .targetNotAllowed): message = "The PostgreSQL host and port are outside the approved network policy."
+        case (.postgresql, .trustUnavailable): message = "Check the server-side PostgreSQL CA reference."
+        case (.postgresql, .tlsVerificationFailed): message = "Verify the PostgreSQL certificate chain and hostname."
+        case (.postgresql, .connectionTimedOut): message = "PostgreSQL did not respond within the connection test limit."
+        case (.postgresql, .connectionFailed): message = "Check that PostgreSQL is reachable and accepts the reporting credentials."
+        case (.postgresql, .sourceUnavailable): message = "Check that the selected PostgreSQL schema exists and grants USAGE to the reporting account."
+        default: message = error.message
+        }
+        return APIProblem(status, code: error.rawValue, message: message)
     }
 }

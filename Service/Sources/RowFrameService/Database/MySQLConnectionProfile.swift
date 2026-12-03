@@ -24,8 +24,8 @@ struct MySQLConnectionProfile: Content, Equatable {
     let allowedSchemas: [String]
     let allowedViews: [MySQLCatalogView]
 
-    var selection: MySQLProfileSelection {
-        .init(host: host.lowercased(), port: port, tlsTrust: tlsTrust, secretRef: secretRef)
+    var selection: WorkspaceConnectionSelection {
+        .init(engine: .mysql, host: host.lowercased(), port: port, tlsTrust: tlsTrust, secretRef: secretRef)
     }
 
     func allows(_ source: MySQLCatalogView) -> Bool {
@@ -50,13 +50,6 @@ struct MySQLCatalogView: Codable, Equatable, Sendable {
     }
 }
 
-struct MySQLProfileSelection: Content, Hashable {
-    let host: String
-    let port: Int
-    let tlsTrust: String
-    let secretRef: String
-}
-
 enum MySQLProfileError: String, Error, CustomStringConvertible {
     case invalidProfile = "invalid_profile"
     case profileStorageUnavailable = "profile_storage_unavailable"
@@ -70,6 +63,7 @@ enum MySQLProfileError: String, Error, CustomStringConvertible {
     case connectionTimedOut = "connection_timed_out"
     case connectionFailed = "connection_failed"
     case sourceUnavailable = "source_unavailable"
+    case engineUnavailable = "connection_engine_unavailable"
 
     static let queryUnavailable = APIProblem(.serviceUnavailable, code: "database_unavailable",
                                              message: "The workspace MySQL connection is unavailable.")
@@ -90,43 +84,67 @@ enum MySQLProfileError: String, Error, CustomStringConvertible {
         case .connectionTimedOut: "MySQL did not respond within the connection test limit."
         case .connectionFailed: "Check that MySQL is reachable and accepts the reporting credentials."
         case .sourceUnavailable: "Check the approved sources, columns, and read grants."
+        case .engineUnavailable: "This operation is unavailable for the selected connection engine."
         }
     }
 }
 
-struct MySQLNetworkPolicy: Sendable {
+struct WorkspaceNetworkPolicy: Sendable {
     struct Target: Decodable {
         struct References: Decodable {
             let tlsTrust: String
             let secretRef: String
         }
+        let engine: ConnectionEngine
         let host: String
         let port: Int
         let address: String
         let workspaceProfiles: [String: [References]]?
+
+        private enum CodingKeys: String, CodingKey { case engine, host, port, address, workspaceProfiles }
+
+        init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            engine = fields.contains(.engine) ? try fields.decode(ConnectionEngine.self, forKey: .engine) : .mysql
+            host = try fields.decode(String.self, forKey: .host)
+            port = try fields.decode(Int.self, forKey: .port)
+            address = try fields.decode(String.self, forKey: .address)
+            workspaceProfiles = try fields.decodeIfPresent([String: [References]].self, forKey: .workspaceProfiles)
+        }
+
+        init(fixtureHost: String, port: Int) {
+            engine = .mysql
+            host = fixtureHost
+            self.port = port
+            address = fixtureHost.lowercased() == "localhost" ? "127.0.0.1" : fixtureHost
+            workspaceProfiles = nil
+        }
     }
 
     let file: String?
     let fixtureHost: String
     let fixturePort: Int
 
-    func address(for profile: MySQLConnectionProfile) throws -> SocketAddress {
-        let matching = try targets().filter { $0.port == profile.port && $0.host.lowercased() == profile.host.lowercased() }
+    func address(for selection: WorkspaceConnectionSelection) throws -> SocketAddress {
+        let matching = try targets().filter {
+            $0.engine == selection.engine && $0.port == selection.port && $0.host.lowercased() == selection.host
+        }
         guard matching.count == 1, let target = matching.first,
               let address = try? SocketAddress(ipAddress: target.address, port: target.port) else {
             throw MySQLProfileError.targetNotAllowed
         }
-        // MySQLKit verifies IP certificates against the socket address and DNS certificates against the hostname.
-        if let literal = try? SocketAddress(ipAddress: profile.host, port: profile.port), address != literal {
+        // A profile using an IP literal must verify that address, even when the policy pins its destination.
+        if let literal = try? SocketAddress(ipAddress: selection.host, port: selection.port), address != literal {
             throw MySQLProfileError.targetNotAllowed
         }
         return address
     }
 
-    func setupSelections(for workspace: WorkspaceID) throws -> [MySQLProfileSelection] {
+    func setupSelections(for workspace: WorkspaceID) throws -> [WorkspaceConnectionSelection] {
         try targets().flatMap { target in
             (target.workspaceProfiles?[workspace.rawValue] ?? []).map {
-                MySQLProfileSelection(host: target.host.lowercased(), port: target.port, tlsTrust: $0.tlsTrust, secretRef: $0.secretRef)
+                WorkspaceConnectionSelection(engine: target.engine, host: target.host.lowercased(), port: target.port,
+                                             tlsTrust: $0.tlsTrust, secretRef: $0.secretRef)
             }
         }
     }
@@ -139,8 +157,7 @@ struct MySQLNetworkPolicy: Sendable {
             }
             return configured
         }
-        let address = fixtureHost.lowercased() == "localhost" ? "127.0.0.1" : fixtureHost
-        return [Target(host: fixtureHost, port: fixturePort, address: address, workspaceProfiles: nil)]
+        return [Target(fixtureHost: fixtureHost, port: fixturePort)]
     }
 }
 

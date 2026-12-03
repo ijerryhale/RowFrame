@@ -295,7 +295,7 @@ struct WorkspaceDatasets: Sendable {
     private let mysql: MySQLWorkspaceDatasets
     private let overrides: [WorkspaceID: any WorkspaceDatasetBackend]
 
-    init(rowPolicy: WorkspaceRowPolicy, profiles: WorkspaceMySQLProfiles,
+    init(rowPolicy: WorkspaceRowPolicy, profiles: WorkspaceConnectionProfiles,
          overrides: [WorkspaceID: any WorkspaceDatasetBackend] = [:]) {
         mysql = MySQLWorkspaceDatasets(rowPolicy: rowPolicy, profiles: profiles)
         self.overrides = overrides
@@ -331,11 +331,11 @@ struct WorkspaceDatasets: Sendable {
 
 struct MySQLWorkspaceDatasets: WorkspaceDatasetBackend {
     let rowPolicy: WorkspaceRowPolicy
-    let profiles: WorkspaceMySQLProfiles
+    let profiles: WorkspaceConnectionProfiles
     let curated: CuratedDatasetStore
     let joins: JoinReviewStore
 
-    init(rowPolicy: WorkspaceRowPolicy, profiles: WorkspaceMySQLProfiles) {
+    init(rowPolicy: WorkspaceRowPolicy, profiles: WorkspaceConnectionProfiles) {
         self.rowPolicy = rowPolicy
         self.profiles = profiles
         curated = CuratedDatasetStore(directory: profiles.curatedDirectory)

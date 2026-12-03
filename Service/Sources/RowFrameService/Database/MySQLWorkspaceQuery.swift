@@ -15,7 +15,7 @@ import Vapor
 
 struct MySQLWorkspaceQuery: WorkspaceQueries {
     let source: WorkspaceMySQLSource
-    let profiles: WorkspaceMySQLProfiles
+    let profiles: WorkspaceConnectionProfiles
 
     func pivot(_ definition: PivotDefinition, dataset: AuthorizedDataset) throws -> WorkspacePivotPlan {
         let plan = try MySQLPivotPlan(definition, dataset: dataset)
@@ -71,7 +71,7 @@ struct MySQLWorkspaceQuery: WorkspaceQueries {
         return Set(columns).isSubset(of: Set(metadata.columns.map(\.name)))
     }
 
-    static func discover<Result>(_ connection: WorkspaceMySQLConnection, profiles: WorkspaceMySQLProfiles,
+    static func discover<Result>(_ connection: WorkspaceMySQLConnection, profiles: WorkspaceConnectionProfiles,
                                  _ read: (MySQLCatalogDiscovery) async throws -> Result) async throws -> Result {
         do {
             let discovery = try MySQLCatalogDiscovery(mysql: profiles.reportingDatabase(for: connection), profile: connection.profile)

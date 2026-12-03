@@ -25,16 +25,11 @@ struct MySQLFixtureReading: Encodable, Sendable {
     let tlsCipher: String
 }
 
-struct MySQLConnectionReading: Content {
-    let tlsVersion: String
-    let tlsCipher: String
-}
-
 struct MySQLFixtureDatabase: Sendable {
     let mysql: LocalMySQL
     let source: MySQLCatalogView
 
-    func test(_ datasets: [DatasetBinding], schema: String, on eventLoop: any EventLoop) async throws -> MySQLConnectionReading {
+    func test(_ datasets: [DatasetBinding], schema: String, on eventLoop: any EventLoop) async throws -> ConnectionReading {
         try await mysql.withMetadataConnection(on: eventLoop) { connection in
             let tls = try await mysql.tlsStatus(using: connection)
             for dataset in datasets {

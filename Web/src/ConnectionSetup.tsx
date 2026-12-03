@@ -15,6 +15,7 @@ import type { ConnectionProfile, ConnectionSettings, WorkspaceApi } from "./api/
 import { SharedDatasetSetup } from "./SharedDatasetSetup";
 
 type ConnectionApi = ReturnType<WorkspaceApi["connectionSetup"]>;
+type MySQLSettings = Omit<ConnectionSettings, "profile"> & { profile: ConnectionProfile };
 type Draft = Omit<ConnectionProfile, "port" | "allowedSchemas" | "allowedViews"> & {
   port: string;
   allowedSchemas: string;
@@ -39,7 +40,7 @@ function messageFor(error: unknown, fallback: string) {
 }
 
 function ConnectionForm({ initial, api, onSaved }: {
-  initial: ConnectionSettings;
+  initial: MySQLSettings;
   api: ConnectionApi;
   onSaved: () => void;
 }) {
@@ -49,7 +50,7 @@ function ConnectionForm({ initial, api, onSaved }: {
   const [feedback, setFeedback] = useState<{ role: "status" | "alert"; message: string }>();
   const host = draft.host.trim();
   const port = Number(draft.port);
-  const selections = settings.selections.filter((entry) => entry.host.toLowerCase() === host.toLowerCase() && entry.port === port);
+  const selections = settings.selections.filter((entry) => entry.engine === draft.engine && entry.host.toLowerCase() === host.toLowerCase() && entry.port === port);
   const trustRefs = [...new Set(selections.map(({ tlsTrust }) => tlsTrust))];
   const tlsTrust = trustRefs.includes(draft.tlsTrust) ? draft.tlsTrust : trustRefs[0] ?? "";
   const credentialRefs = [...new Set(selections.filter((entry) => entry.tlsTrust === tlsTrust).map(({ secretRef }) => secretRef))];
@@ -80,7 +81,8 @@ function ConnectionForm({ initial, api, onSaved }: {
     try {
       if (action === "save") {
         const active = await api.save(profile);
-        setSettings(active);
+        if (active.profile.engine !== "mysql") throw new Error("The workspace connection changed. Reload setup and try again.");
+        setSettings({ ...active, profile: active.profile });
         setDraft(edit(active.profile));
         setFeedback({ role: "status", message: "Connection saved and active for this workspace." });
         onSaved();
@@ -183,20 +185,20 @@ export function ConnectionSetup({ api, workspaceId, onSaved }: {
 
   return (
     <section className="connection-setup" aria-labelledby="connection-heading">
-      <h3 id="connection-heading">MySQL connection setup</h3>
+      <h3 id="connection-heading">Connection setup</h3>
       {error ? <>
         <p className="report-error" role="alert">{error}</p>
         <div className="connection-actions"><button type="button" onClick={() => {
           setError(undefined);
           setRetry((attempt) => attempt + 1);
         }}>Retry</button></div>
-      </> : settings
-        ? <ConnectionForm initial={settings} api={connection} onSaved={() => {
+      </> : settings?.profile.engine === "mysql"
+        ? <ConnectionForm initial={{ ...settings, profile: settings.profile }} api={connection} onSaved={() => {
           setRevision((value) => value + 1);
           onSaved();
         }} />
-        : <p className="status" role="status">Loading connection settings…</p>}
-      {settings && <details className="shared-datasets" onToggle={({ currentTarget }) => setShowShared(currentTarget.open)}>
+        : <p className="status" role="status">{settings ? "This workspace uses PostgreSQL." : "Loading connection settings…"}</p>}
+      {settings?.profile.engine === "mysql" && <details className="shared-datasets" onToggle={({ currentTarget }) => setShowShared(currentTarget.open)}>
         <summary>Shared dataset definitions</summary>
         {showShared && <SharedDatasetSetup key={revision} api={api} workspaceId={workspaceId} onPublished={onSaved} />}
       </details>}

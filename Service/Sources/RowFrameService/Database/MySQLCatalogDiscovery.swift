@@ -169,7 +169,7 @@ struct MySQLCatalogDiscovery: Sendable {
         }
     }
 
-    func checkAccess(on loop: any EventLoop) async throws -> MySQLConnectionReading {
+    func checkAccess(on loop: any EventLoop) async throws -> ConnectionReading {
         try await mysql.withMetadataConnection(on: loop) { connection in
             let settings = Parameters(schema: nil, source: nil, cursor: nil, limit: 1)
             guard try await !candidates(settings, after: nil, using: connection).sources.isEmpty else {

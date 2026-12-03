@@ -108,7 +108,7 @@ struct LocalMySQL: Sendable {
         }
     }
 
-    func tlsStatus(using connection: MySQLConnection) async throws -> MySQLConnectionReading {
+    func tlsStatus(using connection: MySQLConnection) async throws -> ConnectionReading {
         let status = try await connection.simpleQuery("""
             SHOW SESSION STATUS WHERE Variable_name IN ('Ssl_version', 'Ssl_cipher')
             """).get()
@@ -116,7 +116,7 @@ struct LocalMySQL: Sendable {
               let cipher = statusValue("Ssl_cipher", in: status) else {
             throw MySQLProfileError.tlsVerificationFailed
         }
-        return MySQLConnectionReading(tlsVersion: version, tlsCipher: cipher)
+        return ConnectionReading(tlsVersion: version, tlsCipher: cipher)
     }
 
     private func statusValue(_ name: String, in rows: [MySQLRow]) -> String? {

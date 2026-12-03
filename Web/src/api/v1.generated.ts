@@ -65,13 +65,13 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Read the active MySQL profile and approved setup selections
+         * Read the active connection profile and approved setup selections
          * @description Available to administrators signed in to the requested workspace. Only reference IDs are returned for credentials and trust.
          */
         get: operations["getWorkspaceConnection"];
         /**
          * Test and activate a workspace MySQL profile
-         * @description The active profile is replaced atomically after an authorized connection test succeeds.
+         * @description The active MySQL profile is replaced atomically after an authorized connection test succeeds. PostgreSQL profiles are available for connection tests.
          */
         put: operations["saveWorkspaceConnection"];
         post?: never;
@@ -93,8 +93,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Test a proposed workspace MySQL profile
-         * @description Checks the allowed endpoint, verifies TLS, and reads the approved catalog sources. The active profile is retained.
+         * Test a proposed workspace connection profile
+         * @description Checks the approved engine and endpoint, verifies TLS, and leaves the active profile in place. The MySQL test checks approved sources. The PostgreSQL test checks the connection to the named database and access to the selected schema.
          */
         post: operations["testWorkspaceConnection"];
         delete?: never;
@@ -592,6 +592,8 @@ export interface components {
             status: "approved" | "needsReview";
         };
         MySQLConnectionProfile: {
+            /** @constant */
+            engine: "mysql";
             name: string;
             host: string;
             port: number;
@@ -601,17 +603,72 @@ export interface components {
             allowedSchemas: components["schemas"]["MySQLIdentifier"][];
             allowedViews: components["schemas"]["MySQLCatalogView"][];
         };
-        MySQLProfileSelection: {
+        /** @description An omitted engine selects MySQL for existing clients. */
+        MySQLConnectionProfileRequest: {
+            /** @constant */
+            engine?: "mysql";
+            name: string;
+            host: string;
+            port: number;
+            database: components["schemas"]["MySQLIdentifier"];
+            tlsTrust: components["schemas"]["MySQLReference"];
+            secretRef: components["schemas"]["MySQLReference"];
+            allowedSchemas: components["schemas"]["MySQLIdentifier"][];
+            allowedViews: components["schemas"]["MySQLCatalogView"][];
+        };
+        PostgresIdentifier: string;
+        PostgresConnectionProfile: {
+            /** @constant */
+            engine: "postgresql";
+            name: string;
+            host: string;
+            /** @description Defaults to 5432 when omitted from a proposal. */
+            port: number;
+            database: components["schemas"]["PostgresIdentifier"];
+            /** @description Schema to check inside the connected database. The approved schemas and views govern source access. */
+            schema: components["schemas"]["PostgresIdentifier"];
+            tlsTrust: components["schemas"]["MySQLReference"];
+            secretRef: components["schemas"]["MySQLReference"];
+            allowedSchemas: components["schemas"]["PostgresIdentifier"][];
+            allowedViews: {
+                schema: components["schemas"]["PostgresIdentifier"];
+                view: components["schemas"]["PostgresIdentifier"];
+            }[];
+        };
+        /** @description An omitted port selects 5432 for PostgreSQL. */
+        PostgresConnectionProfileRequest: {
+            /** @constant */
+            engine: "postgresql";
+            name: string;
+            host: string;
+            /** @description Defaults to 5432 when omitted from a proposal. */
+            port?: number;
+            database: components["schemas"]["PostgresIdentifier"];
+            /** @description Schema to check inside the connected database. The approved schemas and views govern source access. */
+            schema: components["schemas"]["PostgresIdentifier"];
+            tlsTrust: components["schemas"]["MySQLReference"];
+            secretRef: components["schemas"]["MySQLReference"];
+            allowedSchemas: components["schemas"]["PostgresIdentifier"][];
+            allowedViews: {
+                schema: components["schemas"]["PostgresIdentifier"];
+                view: components["schemas"]["PostgresIdentifier"];
+            }[];
+        };
+        ConnectionProfileRequest: components["schemas"]["MySQLConnectionProfileRequest"] | components["schemas"]["PostgresConnectionProfileRequest"];
+        WorkspaceConnectionProfile: components["schemas"]["MySQLConnectionProfile"] | components["schemas"]["PostgresConnectionProfile"];
+        WorkspaceConnectionSelection: {
+            /** @enum {string} */
+            engine: "mysql" | "postgresql";
             host: string;
             port: number;
             tlsTrust: components["schemas"]["MySQLReference"];
             secretRef: components["schemas"]["MySQLReference"];
         };
         ConnectionSettings: {
-            profile: components["schemas"]["MySQLConnectionProfile"];
-            selections: components["schemas"]["MySQLProfileSelection"][];
+            profile: components["schemas"]["WorkspaceConnectionProfile"];
+            selections: components["schemas"]["WorkspaceConnectionSelection"][];
         };
-        MySQLConnectionReading: {
+        ConnectionReading: {
             tlsVersion: string;
             tlsCipher: string;
         };
@@ -1223,36 +1280,12 @@ export interface components {
                 "application/json": components["schemas"]["ApiError"];
             };
         };
-        /** @description The active profile and the endpoint, trust, and credential reference selections available in this workspace. */
+        /** @description The active profile and the engine, endpoint, trust, and credential reference selections available in this workspace. */
         ConnectionSettings: {
             headers: {
                 [name: string]: unknown;
             };
             content: {
-                /**
-                 * @example {
-                 *       "profile": {
-                 *         "name": "Analytics",
-                 *         "host": "mysql.example.com",
-                 *         "port": 3306,
-                 *         "database": "analytics",
-                 *         "tlsTrust": "analytics-ca",
-                 *         "secretRef": "analytics-reader",
-                 *         "allowedSchemas": [
-                 *           "analytics"
-                 *         ],
-                 *         "allowedViews": []
-                 *       },
-                 *       "selections": [
-                 *         {
-                 *           "host": "mysql.example.com",
-                 *           "port": 3306,
-                 *           "tlsTrust": "analytics-ca",
-                 *           "secretRef": "analytics-reader"
-                 *         }
-                 *       ]
-                 *     }
-                 */
                 "application/json": components["schemas"]["ConnectionSettings"];
             };
         };
@@ -1295,7 +1328,7 @@ export interface components {
                 "application/json": components["schemas"]["ApiError"];
             };
         };
-        /** @description The proposed profile is invalid or the MySQL connection or approved source check failed. */
+        /** @description The proposed profile is invalid, the selected operation is unavailable, or a connection check failed. */
         ConnectionTestFailed: {
             headers: {
                 [name: string]: unknown;
@@ -1319,7 +1352,7 @@ export interface components {
                 "application/json": components["schemas"]["ApiError"];
             };
         };
-        /** @description MySQL exceeded the connection test deadline. */
+        /** @description The database exceeded the connection test deadline. */
         ConnectionTestTimedOut: {
             headers: {
                 [name: string]: unknown;
@@ -1563,9 +1596,9 @@ export interface components {
         ReportIfMatch: string;
     };
     requestBodies: {
-        MySQLProfile: {
+        WorkspaceProfile: {
             content: {
-                "application/json": components["schemas"]["MySQLConnectionProfile"];
+                "application/json": components["schemas"]["ConnectionProfileRequest"];
             };
         };
         SaveReport: {
@@ -1753,7 +1786,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: components["requestBodies"]["MySQLProfile"];
+        requestBody: components["requestBodies"]["WorkspaceProfile"];
         responses: {
             200: components["responses"]["ConnectionSettings"];
             401: components["responses"]["AuthenticationRequired"];
@@ -1776,7 +1809,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: components["requestBodies"]["MySQLProfile"];
+        requestBody: components["requestBodies"]["WorkspaceProfile"];
         responses: {
             /** @description The profile passed the connection and source checks. */
             200: {
@@ -1790,7 +1823,7 @@ export interface operations {
                      *       "tlsCipher": "TLS_AES_128_GCM_SHA256"
                      *     }
                      */
-                    "application/json": components["schemas"]["MySQLConnectionReading"];
+                    "application/json": components["schemas"]["ConnectionReading"];
                 };
             };
             401: components["responses"]["AuthenticationRequired"];
