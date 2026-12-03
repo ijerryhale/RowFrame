@@ -16,7 +16,7 @@ import NIOCore
 import RowFrameCore
 import Vapor
 
-extension WorkspaceDatasets {
+extension MySQLWorkspaceDatasets {
     static let joinApprovalRequired = APIProblem(.unprocessableEntity, code: "join_approval_required",
         message: "An attached join needs a current approval for this base grain and join type. Review the path in connection setup.")
     static let invalidJoinedField = APIProblem(.unprocessableEntity, code: "invalid_joined_field",

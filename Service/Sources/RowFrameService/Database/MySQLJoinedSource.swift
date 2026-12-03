@@ -55,8 +55,9 @@ struct MySQLJoinedSource: Sendable {
 
     init(dataset: AuthorizedDataset, columns: Set<String>) {
         let paths = dataset.published.joinPaths
+        let base = MySQLCatalogView(schema: dataset.source.name.schema, view: dataset.source.name.name)
         guard !paths.isEmpty else {
-            from = dataset.source.view.sql
+            from = base.sql
             ctes = []
             return
         }
@@ -113,7 +114,7 @@ struct MySQLJoinedSource: Sendable {
             "rf_join_guard AS (SELECT \(checks.joined(separator: " AND ")) AS \(Self.validAlias))",
             """
             rf_joined_rows AS (
-                SELECT \(projection.joined(separator: ", ")) FROM \(dataset.source.view.sql) AS rf_base
+                SELECT \(projection.joined(separator: ", ")) FROM \(base.sql) AS rf_base
                 \(joins.joined(separator: "\n"))
                 WHERE (SELECT \(Self.validAlias) FROM rf_join_guard)
             )
@@ -128,8 +129,8 @@ struct MySQLJoinedSource: Sendable {
 
     func validate(_ row: MySQLRow?) throws {
         guard hasJoins, let row else { return }
-        guard let valid = row.column(Self.validAlias)?.int else { throw MySQLReadFailure.invalidPlan }
-        guard valid == 1 else { throw MySQLReadFailure.joinFanOut }
+        guard let valid = row.column(Self.validAlias)?.int else { throw DatasetReadFailure.invalidPlan }
+        guard valid == 1 else { throw DatasetReadFailure.joinFanOut }
     }
 
     static func display(_ column: String) -> String {

@@ -280,12 +280,56 @@ extension WorkspaceID {
 struct AuthorizedDataset: Sendable {
     let catalog: DatasetDefinition
     let published: DatasetBinding
-    let source: WorkspaceMySQLSource
+    let source: DatasetSource
     let permissions: PivotPermissions
     var isDiscovered: Bool { published.schema != nil }
 }
 
+protocol WorkspaceDatasetBackend: Sendable {
+    func publishedList(for access: WorkspaceAccess, on loop: any EventLoop) async throws -> [AuthorizedDataset]
+    func list(for access: WorkspaceAccess, cursor: String?, on loop: any EventLoop) async throws -> DatasetList
+    func resolve(_ id: String?, for access: WorkspaceAccess, on loop: any EventLoop) async throws -> AuthorizedDataset
+}
+
 struct WorkspaceDatasets: Sendable {
+    private let mysql: MySQLWorkspaceDatasets
+    private let overrides: [WorkspaceID: any WorkspaceDatasetBackend]
+
+    init(rowPolicy: WorkspaceRowPolicy, profiles: WorkspaceMySQLProfiles,
+         overrides: [WorkspaceID: any WorkspaceDatasetBackend] = [:]) {
+        mysql = MySQLWorkspaceDatasets(rowPolicy: rowPolicy, profiles: profiles)
+        self.overrides = overrides
+    }
+
+    private func backend(for workspace: WorkspaceID) -> any WorkspaceDatasetBackend {
+        overrides[workspace] ?? mysql
+    }
+
+    func mysqlCuration(for workspace: WorkspaceID) throws -> MySQLWorkspaceDatasets {
+        guard overrides[workspace] == nil else { throw Self.sourceUnavailable }
+        return mysql
+    }
+
+    func hasDatasetGrant(_ access: WorkspaceAccess) -> Bool { access.role != .viewer }
+
+    func publishedList(for access: WorkspaceAccess, on loop: any EventLoop) async throws -> [AuthorizedDataset] {
+        try await backend(for: access.workspace).publishedList(for: access, on: loop)
+    }
+
+    func list(for access: WorkspaceAccess, cursor: String?, on loop: any EventLoop) async throws -> DatasetList {
+        try await backend(for: access.workspace).list(for: access, cursor: cursor, on: loop)
+    }
+
+    func resolve(_ id: String?, for access: WorkspaceAccess, on loop: any EventLoop) async throws -> AuthorizedDataset {
+        try await backend(for: access.workspace).resolve(id, for: access, on: loop)
+    }
+
+    static let notFound = APIProblem(.notFound, code: "dataset_not_found", message: "Dataset not found.")
+    static let sourceUnavailable = APIProblem(.notFound, code: "dataset_source_unavailable",
+                                               message: "The source is no longer available. Choose an authorized source or ask your administrator to check its grants.")
+}
+
+struct MySQLWorkspaceDatasets: WorkspaceDatasetBackend {
     let rowPolicy: WorkspaceRowPolicy
     let profiles: WorkspaceMySQLProfiles
     let curated: CuratedDatasetStore
@@ -376,7 +420,7 @@ struct WorkspaceDatasets: Sendable {
             guard let catalog = binding.catalog(for: access.role) else { throw Self.sourceUnavailable }
             let source = WorkspaceMySQLSource(connection: connection, view: binding.view(in: connection.profile.database))
             let permissions = try rowPolicy.permissions(for: access, dataset: binding, sourceRevision: source.revision)
-            return AuthorizedDataset(catalog: catalog, published: binding, source: source, permissions: permissions)
+            return AuthorizedDataset(catalog: catalog, published: binding, source: querySource(source), permissions: permissions)
         }
         guard let published = access.workspace.publishedDatasets.first(where: { $0.id == id }),
               let catalog = published.catalog(for: access.role) else { throw Self.notFound }
@@ -472,16 +516,7 @@ struct WorkspaceDatasets: Sendable {
     }
 
     func discover<T>(_ connection: WorkspaceMySQLConnection, _ read: (MySQLCatalogDiscovery) async throws -> T) async throws -> T {
-        do {
-            let discovery = try MySQLCatalogDiscovery(mysql: profiles.reportingDatabase(for: connection), profile: connection.profile)
-            return try await read(discovery)
-        } catch let problem as APIProblem {
-            throw problem
-        } catch MySQLProfileError.connectionTimedOut {
-            throw APIProblem(.gatewayTimeout, code: "catalog_timeout", message: "MySQL could not read the source metadata in time. Try again.")
-        } catch {
-            throw MySQLProfileError.queryUnavailable
-        }
+        try await MySQLWorkspaceQuery.discover(connection, profiles: profiles, read)
     }
 
     private func databaseConnection(_ profile: MySQLConnectionProfile) throws -> WorkspaceMySQLConnection {
@@ -510,10 +545,14 @@ struct WorkspaceDatasets: Sendable {
             throw MySQLProfileError.queryUnavailable
         }
         let permissions = try rowPolicy.permissions(for: access, dataset: published, sourceRevision: source.revision)
-        return AuthorizedDataset(catalog: catalog, published: published, source: source, permissions: permissions)
+        return AuthorizedDataset(catalog: catalog, published: published, source: querySource(source), permissions: permissions)
     }
 
-    static let notFound = APIProblem(.notFound, code: "dataset_not_found", message: "Dataset not found.")
-    static let sourceUnavailable = APIProblem(.notFound, code: "dataset_source_unavailable",
-                                               message: "The source is no longer available. Choose an authorized source or ask your administrator to check its grants.")
+    private func querySource(_ source: WorkspaceMySQLSource) -> DatasetSource {
+        .init(name: .init(schema: source.view.schema, name: source.view.view),
+              queries: MySQLWorkspaceQuery(source: source, profiles: profiles))
+    }
+
+    private static let notFound = WorkspaceDatasets.notFound
+    static let sourceUnavailable = WorkspaceDatasets.sourceUnavailable
 }

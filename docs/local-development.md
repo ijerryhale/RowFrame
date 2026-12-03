@@ -159,7 +159,11 @@ alone. [RF55 targets and baseline](rf55-postgres-targets.md)
 Add `--driver` to run the PostgresNIO integration checks against the same
 disposable fixture. The check builds the Swift tests and covers typed binds,
 exact numeric results, certificate and hostname checks, startup deadlines,
-and live query cancellation and recovery.
+and live query cancellation and recovery. It also exercises a MySQL workspace
+and a PostgreSQL workspace through the same dataset and pivot routes. The
+PostgreSQL routing fixture exposes a single approved view and a row count.
+The MySQL workspace uses its existing fixture catalog. Run the separate MySQL
+release gate to verify MySQL queries and report migrations.
 
 ```sh
 POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \

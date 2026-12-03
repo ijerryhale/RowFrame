@@ -95,7 +95,9 @@ struct GroupingFixture: Sendable {
         let permissions = PivotPermissions(workspace: "fixture", dataset: catalog.id.rawValue, definitionRevision: "fixture",
                                            sourceRevision: "fixture", role: .broadAnalyst, rows: .all, policyRevision: nil)
         let view = MySQLCatalogView(schema: Self.schema, view: source)
-        let dataset = AuthorizedDataset(catalog: catalog, published: published, source: .init(connection: connection, view: view),
+        let queries = MySQLWorkspaceQuery(source: .init(connection: connection, view: view), profiles: WorkspaceMySQLProfiles())
+        let dataset = AuthorizedDataset(catalog: catalog, published: published,
+                                        source: .init(name: .init(schema: view.schema, name: view.view), queries: queries),
                                         permissions: permissions)
         let definition = PivotDefinition(datasetID: catalog.id, rows: shape.rows.map(FieldID.init), columns: shape.columns.map(FieldID.init),
                                          measures: measures.map(\.id),
@@ -104,7 +106,7 @@ struct GroupingFixture: Sendable {
     }
 
     func read(
-        _ strategy: Strategy, plan: MySQLPivotPlan, control: MySQLReadControl = .init(),
+        _ strategy: Strategy, plan: MySQLPivotPlan, control: DatasetReadControl = .init(),
         afterBranch: @Sendable (Int) async throws -> Void = { _ in }
     ) async throws -> Reading {
         let database = MySQLFixtureDatabase(mysql: reader, source: .init(schema: Self.schema, view: Self.table))
@@ -254,12 +256,12 @@ struct GroupingFixture: Sendable {
                 do {
                     _ = try await read(strategy, plan: plan)
                     XCTFail("\(strategy) returned while its source was locked")
-                } catch MySQLReadFailure.timedOut {
+                } catch DatasetReadFailure.timedOut {
                     let elapsed = milliseconds(since: start)
                     XCTAssertLessThan(elapsed, 6_000)
                     print("Grouping \(strategy.rawValue) blocked read timed out in \(format(elapsed)) ms.")
                 }
-                let control = MySQLReadControl()
+                let control = DatasetReadControl()
                 async let work = read(strategy, plan: plan, control: control)
                 let blocked = try await waitForRead(state: "Waiting for table metadata lock", on: observer, source: Self.table)
                 let thread = try XCTUnwrap(blocked, "\(strategy) did not reach the locked source")

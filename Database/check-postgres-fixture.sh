@@ -124,6 +124,9 @@ printf 'Base-table reads, view writes, and plaintext connections denied.\n'
 if [[ ${1:-} == --driver ]]; then
     bash Database/make-local-tls.sh "$work/other-tls" 'RowFrame Untrusted Fixture CA' > "$work/other-tls.log" 2>&1 ||
         { cat "$work/other-tls.log" >&2; exit 1; }
+    printf '%s\n' '[{"host":"127.0.0.1","port":3306,"address":"127.0.0.1"}]' > "$work/mysql-network.json"
     ROWFRAME_TEST_POSTGRES_FIXTURE="$work" ROWFRAME_TEST_POSTGRES_PORT="$port" \
+        ROWFRAME_MYSQL_HOST=127.0.0.1 ROWFRAME_MYSQL_PORT=3306 \
+        ROWFRAME_MYSQL_PROFILE_DIR="$work/mysql-profiles" ROWFRAME_MYSQL_NETWORK_POLICY_FILE="$work/mysql-network.json" \
         swift test --package-path Service --force-resolved-versions --filter PostgresNIOIntegrationTests
 fi

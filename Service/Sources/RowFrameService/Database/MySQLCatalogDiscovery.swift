@@ -17,22 +17,10 @@ import NIOCore
 import Vapor
 
 struct MySQLCatalogDiscovery: Sendable {
-    struct SourceName: Content, Hashable {
-        let schema: String
-        let name: String
-
-        static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.schema.utf8.elementsEqual(rhs.schema.utf8) && lhs.name.utf8.elementsEqual(rhs.name.utf8)
-        }
-
-        func hash(into hasher: inout Hasher) {
-            hasher.combine(Data(schema.utf8))
-            hasher.combine(Data(name.utf8))
-        }
-    }
+    typealias SourceName = DatasetSourceName
 
     struct Source: Content {
-        enum Kind: String, Codable, Sendable { case table, view }
+        typealias Kind = DatasetSourceKind
         enum KeyEvidence: String, Codable, Sendable { case available, partial, unavailable }
 
         let schema: String

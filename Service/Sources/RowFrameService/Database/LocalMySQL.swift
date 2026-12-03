@@ -68,7 +68,7 @@ struct LocalMySQL: Sendable {
             return try await MySQLConnectionSource(configuration: configuration)
                 .makeConnection(logger: Self.driverLogger, on: loop).get()
         } catch ChannelError.connectTimeout {
-            throw MySQLReadFailure.timedOut
+            throw DatasetReadFailure.timedOut
         }
     }
 
@@ -76,7 +76,7 @@ struct LocalMySQL: Sendable {
         let connection: MySQLConnection
         do {
             connection = try await open(on: eventLoop)
-        } catch MySQLReadFailure.timedOut {
+        } catch DatasetReadFailure.timedOut {
             throw MySQLProfileError.connectionTimedOut
         } catch MySQLError.secureConnectionRequired {
             throw MySQLProfileError.tlsVerificationFailed

@@ -50,6 +50,7 @@ let package = Package(
             name: "RowFrameServiceTests",
             dependencies: [
                 "RowFrameService",
+                .product(name: "XCTVapor", package: "vapor"),
                 .product(name: "PostgresNIO", package: "postgres-nio"),
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),

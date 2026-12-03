@@ -16,19 +16,6 @@ import MySQLKit
 import NIOCore
 import RowFrameCore
 
-enum MySQLReadFailure: Error {
-    case invalidPlan
-    case invalidFilter(FieldID)
-    case deniedFilter(FieldID)
-    case invalidInput(InputID)
-    case deniedInput(InputID)
-    case currencyPolicyRequired
-    case currencyScopeRequired
-    case joinFanOut
-    case sourceChanged
-    case timedOut
-}
-
 enum MySQLPivotSQL {
     static let statementTimeMilliseconds = 2_000
     static let maxGroups = 500
@@ -65,18 +52,18 @@ enum MySQLPivotSQL {
         var rolledUp: String { "NULL AS \(idAlias), NULL AS \(labelAlias)" }
 
         func member(in row: MySQLRow) throws -> PivotResult.Member {
-            guard let raw = row.column(idAlias) else { throw MySQLReadFailure.invalidPlan }
+            guard let raw = row.column(idAlias) else { throw DatasetReadFailure.invalidPlan }
             guard raw.buffer != nil else { return .init(fieldId: field, memberId: nil, label: "NULL") }
-            guard let label = row.column(labelAlias)?.string else { throw MySQLReadFailure.invalidPlan }
+            guard let label = row.column(labelAlias)?.string else { throw DatasetReadFailure.invalidPlan }
             let id: String
             switch binding {
             case .unsignedMember: id = try row.exactUnsigned(idAlias)
             case .text: id = "text." + DiscoveredDatasetID.encode(label)
             case .dateBucket:
-                guard let key = raw.string else { throw MySQLReadFailure.invalidPlan }
+                guard let key = raw.string else { throw DatasetReadFailure.invalidPlan }
                 return .init(fieldId: field, memberId: key.isEmpty ? nil : key, label: label)
             case .joinedDimension:
-                guard let key = raw.string else { throw MySQLReadFailure.invalidPlan }
+                guard let key = raw.string else { throw DatasetReadFailure.invalidPlan }
                 return .init(fieldId: field, memberId: key == MySQLJoinedSource.nullMember ? nil : key, label: label)
             default: id = label
             }
@@ -130,7 +117,7 @@ enum MySQLPivotSQL {
         case .all: return Predicates()
         case .customers(let ids):
             guard let idColumn = dataset.published.customerColumn else {
-                throw MySQLReadFailure.invalidPlan
+                throw DatasetReadFailure.invalidPlan
             }
             guard !ids.isEmpty else { return Predicates(conditions: ["FALSE"]) }
             let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ", ")
@@ -144,13 +131,13 @@ enum MySQLPivotSQL {
     ) throws {
         for input in inputs {
             guard let mapping = dataset.published.inputs[input.inputID],
-                  let binding = dataset.published.fields[mapping.field] else { throw MySQLReadFailure.invalidPlan }
+                  let binding = dataset.published.fields[mapping.field] else { throw DatasetReadFailure.invalidPlan }
             let condition = input.selection.predicate
             if case .member(let field, let approvedIDs) = mapping {
                 for value in condition.operands {
-                    guard let id = unsignedMember(value) else { throw MySQLReadFailure.invalidInput(input.inputID) }
-                    if excludesMember(id, field: field, dataset: dataset) { throw MySQLReadFailure.deniedInput(input.inputID) }
-                    guard approvedIDs.contains(id) else { throw MySQLReadFailure.invalidInput(input.inputID) }
+                    guard let id = unsignedMember(value) else { throw DatasetReadFailure.invalidInput(input.inputID) }
+                    if excludesMember(id, field: field, dataset: dataset) { throw DatasetReadFailure.deniedInput(input.inputID) }
+                    guard approvedIDs.contains(id) else { throw DatasetReadFailure.invalidInput(input.inputID) }
                 }
             }
             try append(condition, binding: binding, failure: .invalidInput(input.inputID), to: &predicates)
@@ -159,7 +146,7 @@ enum MySQLPivotSQL {
 
     static func addFilters(_ filters: [PivotFilter], dataset: AuthorizedDataset, to predicates: inout Predicates) throws {
         for filter in filters {
-            guard let binding = dataset.published.fields[filter.fieldID] else { throw MySQLReadFailure.invalidPlan }
+            guard let binding = dataset.published.fields[filter.fieldID] else { throw DatasetReadFailure.invalidPlan }
             let customerIDs = filter.predicate.operands.compactMap { value -> UInt64? in
                 if case .integer(let id) = value, filter.predicate.operation == .equals || filter.predicate.operation == .oneOf {
                     return UInt64(id)
@@ -168,7 +155,7 @@ enum MySQLPivotSQL {
             }
             if customerIDs.contains(where: {
                 excludesMember($0, field: filter.fieldID, dataset: dataset)
-            }) { throw MySQLReadFailure.deniedFilter(filter.fieldID) }
+            }) { throw DatasetReadFailure.deniedFilter(filter.fieldID) }
             try append(filter.predicate, binding: binding, failure: .invalidFilter(filter.fieldID), to: &predicates)
         }
     }
@@ -180,7 +167,7 @@ enum MySQLPivotSQL {
     }
 
     private static func append(
-        _ predicate: PivotFilter.Predicate, binding: MySQLFieldBinding, failure: MySQLReadFailure,
+        _ predicate: PivotFilter.Predicate, binding: MySQLFieldBinding, failure: DatasetReadFailure,
         to predicates: inout Predicates
     ) throws {
         let column = comparisonColumn(binding)
@@ -371,7 +358,7 @@ struct MySQLPivotPlan: Sendable {
                 return
             }
             let codes = try fields.enumerated().map { index, id in
-                guard let binding = bindings[id], case .text = binding else { throw MySQLReadFailure.invalidPlan }
+                guard let binding = bindings[id], case .text = binding else { throw DatasetReadFailure.invalidPlan }
                 let column = MySQLPivotSQL.comparisonColumn(binding)
                 let code = "MIN(\(column))"
                 return """
@@ -389,12 +376,12 @@ struct MySQLPivotPlan: Sendable {
 
         func codes(from row: MySQLRow?) throws -> [FieldID: String] {
             guard !fields.isEmpty else { return [:] }
-            guard let row, let hasRows = row.column("scope_has_rows")?.int else { throw MySQLReadFailure.invalidPlan }
+            guard let row, let hasRows = row.column("scope_has_rows")?.int else { throw DatasetReadFailure.invalidPlan }
             guard hasRows != 0 else { return [:] }
             var codes: [FieldID: String] = [:]
             for (index, field) in fields.enumerated() {
                 guard let code = row.column("currency_\(index)")?.string, MeasureCurrency.isCode(code) else {
-                    throw MySQLReadFailure.currencyScopeRequired
+                    throw DatasetReadFailure.currencyScopeRequired
                 }
                 codes[field] = code
             }
@@ -442,7 +429,7 @@ struct MySQLPivotPlan: Sendable {
         let columnCount = definition.columns.count
         let grouped = try (definition.rows + definition.columns).enumerated().map { index, field in
             guard let dimension = MySQLPivotSQL.Dimension(field: field, binding: fields[field], index: index) else {
-                throw MySQLReadFailure.invalidPlan
+                throw DatasetReadFailure.invalidPlan
             }
             return dimension
         }
@@ -453,7 +440,7 @@ struct MySQLPivotPlan: Sendable {
             guard let measure = catalog.measures.first(where: { $0.id == id }),
                   let scope = dataset.published.measureScope(for: measure), scope.sourceGrain == catalog.grain,
                   Set(dataset.published.joinPaths.map(\.id)).isSubset(of: scope.allowedJoinPathIds) else {
-                throw MySQLReadFailure.invalidPlan
+                throw DatasetReadFailure.invalidPlan
             }
             return measure
         }
@@ -463,7 +450,7 @@ struct MySQLPivotPlan: Sendable {
         measureColumns = try measures.map { measure in
             let aggregate: MeasureDefinition
             if case .percentOfTotal(let percent) = measure.aggregation {
-                guard let base = catalog.additiveBase(for: percent) else { throw MySQLReadFailure.invalidPlan }
+                guard let base = catalog.additiveBase(for: percent) else { throw DatasetReadFailure.invalidPlan }
                 aggregate = base
             } else {
                 aggregate = measure
@@ -484,7 +471,7 @@ struct MySQLPivotPlan: Sendable {
         let currencyFields = try measures.compactMap { measure -> FieldID? in
             switch measure.currency {
             case .scoped(let id): return seenCurrencies.insert(id).inserted ? id : nil
-            case .unresolved: throw MySQLReadFailure.currencyPolicyRequired
+            case .unresolved: throw DatasetReadFailure.currencyPolicyRequired
             default: return nil
             }
         }
@@ -492,7 +479,7 @@ struct MySQLPivotPlan: Sendable {
         currencyScope = currency
         var readColumns = Set(grouped.flatMap { $0.binding.columns })
         for field in currencyFields {
-            guard let binding = fields[field] else { throw MySQLReadFailure.invalidPlan }
+            guard let binding = fields[field] else { throw DatasetReadFailure.invalidPlan }
             readColumns.insert(binding.valueColumn)
         }
         // Leave room for MySQL's internal decimal digits, sign, and point across UNION branches.
@@ -501,7 +488,7 @@ struct MySQLPivotPlan: Sendable {
         let expressions: [[String]] = try aggregateList.map { measure in
             let kind = measure.aggregation.kind
             let operands = try measure.aggregation.fieldIDs.map { field in
-                guard let binding = fields[field] else { throw MySQLReadFailure.invalidPlan }
+                guard let binding = fields[field] else { throw DatasetReadFailure.invalidPlan }
                 readColumns.insert(binding.valueColumn)
                 // A temporary DECIMAL accumulator has 65 digits. A row count can add up to 20.
                 if case .decimal(_, let precision, _) = binding, precision > 65 - 20,
@@ -520,7 +507,7 @@ struct MySQLPivotPlan: Sendable {
             case .rowCount: return ["COUNT(*)"]
             case .weightedRatio:
                 guard case .weightedRatio(let ratio) = measure.aggregation, operands.count == 2 else {
-                    throw MySQLReadFailure.invalidPlan
+                    throw DatasetReadFailure.invalidPlan
                 }
                 switch ratio.eligibleRows {
                 case .pairedNonNull:
@@ -528,7 +515,7 @@ struct MySQLPivotPlan: Sendable {
                     return operands.map { "CAST(SUM(CASE WHEN \(eligible) THEN \($0) END) AS \(decimalTextType))" }
                 }
             case .percentOfTotal:
-                throw MySQLReadFailure.invalidPlan
+                throw DatasetReadFailure.invalidPlan
             }
         }
         metrics = measures.map { measure in
@@ -618,17 +605,17 @@ struct MySQLPivotPlan: Sendable {
         for row in groups {
             guard let rowLevel = row.column("row_level")?.int, (0...rows.count).contains(rowLevel),
                   let columnLevel = row.column("column_level")?.int, (0...columns.count).contains(columnLevel) else {
-                throw MySQLReadFailure.invalidPlan
+                throw DatasetReadFailure.invalidPlan
             }
             let rowPath: Path = rowLevel == 0 ? .root : try Path(members: rows.prefix(rowLevel).map { try $0.member(in: row) }, encoder: encoder)
             let columnPath: Path = columnLevel == 0 ? .root : try Path(members: columns.prefix(columnLevel).map { try $0.member(in: row) }, encoder: encoder)
             let values: [PivotResult.Value?] = try aggregateDefinitions.enumerated().map { index, measure in
                 let name = "metric_\(index)_0"
-                guard let field = row.column(name) else { throw MySQLReadFailure.invalidPlan }
+                guard let field = row.column(name) else { throw DatasetReadFailure.invalidPlan }
                 guard field.buffer != nil else { return nil }
                 if case .weightedRatio(let ratio) = measure.aggregation {
                     guard let numerator = field.string, let denominator = row.column("metric_\(index)_1")?.string,
-                          let scale = measure.decimalScale else { throw MySQLReadFailure.invalidPlan }
+                          let scale = measure.decimalScale else { throw DatasetReadFailure.invalidPlan }
                     return try ExactRatio.divide(numerator, by: denominator, scale: scale,
                                                  rounding: ratio.rounding, zeroDenominator: ratio.zeroDenominator)
                         .map { .init(type: .decimal, value: $0) }
@@ -637,10 +624,10 @@ struct MySQLPivotPlan: Sendable {
                 case (.integer, _):
                     return try .init(type: .integer, value: row.exactInteger(name))
                 case (.decimal, .sum):
-                    guard let text = field.string else { throw MySQLReadFailure.invalidPlan }
+                    guard let text = field.string else { throw DatasetReadFailure.invalidPlan }
                     return .init(type: .decimal, value: text)
                 case (.decimal, .average):
-                    guard let text = field.string else { throw MySQLReadFailure.invalidPlan }
+                    guard let text = field.string else { throw DatasetReadFailure.invalidPlan }
                     let point = text.firstIndex(of: ".")
                     let scale = point.map { text.distance(from: text.index(after: $0), to: text.endIndex) } ?? 0
                     let padding = max(0, (measure.decimalScale ?? 4) - scale)
@@ -671,7 +658,7 @@ struct MySQLPivotPlan: Sendable {
         if hasPercentOfTotal {
             for group in details + rollups {
                 guard aggregatesByGroup.updateValue(group.values, forKey: group.key) == nil else {
-                    throw MySQLReadFailure.invalidPlan
+                    throw DatasetReadFailure.invalidPlan
                 }
             }
         }
@@ -688,14 +675,14 @@ struct MySQLPivotPlan: Sendable {
                 case .columnTotal: denominatorKey = .init(row: Path.root.key, column: group.column.key)
                 }
                 guard let numerator, let denominator = aggregatesByGroup[denominatorKey]?[column] else { return nil }
-                guard let scale = measure.decimalScale else { throw MySQLReadFailure.invalidPlan }
+                guard let scale = measure.decimalScale else { throw DatasetReadFailure.invalidPlan }
                 return try ExactRatio.divide(numerator.value, by: denominator.value, scale: scale)
                     .map { .init(type: .decimal, value: $0) }
             }
         }
         let positioned = try details.map { cell in
             guard let row = rowPaths.indices[cell.row.key], let column = columnPaths.indices[cell.column.key] else {
-                throw MySQLReadFailure.invalidPlan
+                throw DatasetReadFailure.invalidPlan
             }
             return PivotResult.Cell(row: row, column: column, values: try displayedValues(cell))
         }.sorted { ($0.row, $0.column) < ($1.row, $1.column) }
@@ -708,7 +695,7 @@ struct MySQLPivotPlan: Sendable {
             if (rowLevel == 0 || rowLevel == rows.count) && (columnLevel == 0 || columnLevel == columns.count) {
                 let row: Int? = rowLevel == 0 ? nil : rowPaths.indices[group.row.key]
                 let column: Int? = columnLevel == 0 ? nil : columnPaths.indices[group.column.key]
-                guard rowLevel == 0 || row != nil, columnLevel == 0 || column != nil else { throw MySQLReadFailure.invalidPlan }
+                guard rowLevel == 0 || row != nil, columnLevel == 0 || column != nil else { throw DatasetReadFailure.invalidPlan }
                 totals.append(.init(rowLevel: rowLevel, columnLevel: columnLevel, row: row, column: column, values: values))
             } else {
                 subtotals.append(.init(rowKey: group.row.key, columnKey: group.column.key,
@@ -775,7 +762,7 @@ struct MySQLMemberSearch: Sendable {
     ) throws {
         guard let dimension = MySQLPivotSQL.Dimension(field: field, binding: dataset.published.fields[field], index: 0),
               (1...100).contains(limit),
-              query.unicodeScalars.count <= (inputs == nil ? 256 : 768) else { throw MySQLReadFailure.invalidPlan }
+              query.unicodeScalars.count <= (inputs == nil ? 256 : 768) else { throw DatasetReadFailure.invalidPlan }
         self.dimension = dimension
         self.limit = limit
         returnsFilterValues = inputs != nil
@@ -805,7 +792,7 @@ struct MySQLMemberSearch: Sendable {
                   HMAC<SHA256>.isValidAuthenticationCode(bytes.suffix(signatureSize),
                       authenticating: cursorContext + bytes.dropLast(signatureSize), using: Self.cursorKey),
                   let parsed = try? JSONDecoder().decode(Cursor.self, from: bytes.dropLast(signatureSize)),
-                  let (placeholder, bound) = dimension.cursorParameter(parsed.after) else { throw MySQLReadFailure.invalidPlan }
+                  let (placeholder, bound) = dimension.cursorParameter(parsed.after) else { throw DatasetReadFailure.invalidPlan }
             predicates.append("\(id) > \(placeholder)", [bound])
         }
         let source = MySQLJoinedSource(dataset: dataset, columns: scope.columns.union(dimension.binding.columns))
@@ -830,7 +817,7 @@ struct MySQLMemberSearch: Sendable {
             if let key = member.memberId { id = key }
             else if case .dateBucket = dimension.binding { id = MySQLDateBucket.nullMemberID }
             else if case .joinedDimension = dimension.binding { id = MySQLJoinedSource.nullMember }
-            else { throw MySQLReadFailure.invalidPlan }
+            else { throw DatasetReadFailure.invalidPlan }
             let value = returnsFilterValues ? dimension.filterValue(id).map(PivotRequest.Value.init) : nil
             return MemberPage.Member(id: id, label: member.label, value: value)
         }

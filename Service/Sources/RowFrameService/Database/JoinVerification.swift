@@ -93,7 +93,7 @@ struct JoinVerification {
 
     let base: MySQLCatalogDiscovery.Source
     let connection: WorkspaceMySQLConnection
-    let datasets: WorkspaceDatasets
+    let datasets: MySQLWorkspaceDatasets
     var baseName: MySQLCatalogDiscovery.SourceName { .init(schema: base.schema, name: base.name) }
 
     var proposals: [JoinPath] {

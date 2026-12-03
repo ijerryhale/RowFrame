@@ -48,6 +48,7 @@ struct DatasetRoutes: Sendable {
 
     private func publication(_ request: Request) async throws -> PublicationState {
         let (access, session, id) = try Self.publicationAccess(request)
+        let datasets = try self.datasets.mysqlCuration(for: access.workspace)
         _ = try await datasets.discoveredSource(id, for: access, on: request.eventLoop)
         let published = try await datasets.curated.read(for: access.workspace, id: id)
         try session.requireActive()
@@ -57,6 +58,7 @@ struct DatasetRoutes: Sendable {
     private func publish(_ request: Request) async throws -> CuratedDatasetRecord {
         let (access, session, id) = try Self.publicationAccess(request)
         guard let input = try? request.content.decode(Publication.self) else { throw DiscoveredDatasetFactory.invalidDefinition }
+        let datasets = try self.datasets.mysqlCuration(for: access.workspace)
         let (metadata, connection) = try await datasets.discoveredSource(id, for: access,
             includeKeys: input.definition.joinPaths?.isEmpty == false, on: request.eventLoop)
         let base = try DiscoveredDatasetFactory.binding(for: metadata, id: id, draft: input.definition)
@@ -94,8 +96,8 @@ struct DatasetSummary: Content {
     let label: String
     let grain: String
     let kind: String?
-    let source: MySQLCatalogDiscovery.SourceName
-    let sourceType: MySQLCatalogDiscovery.Source.Kind
+    let source: DatasetSourceName
+    let sourceType: DatasetSourceKind
     let description: String?
 
     init(_ dataset: AuthorizedDataset) {
@@ -104,7 +106,7 @@ struct DatasetSummary: Content {
         label = definition.label
         grain = definition.grain
         kind = nil
-        source = .init(schema: dataset.source.view.schema, name: dataset.source.view.view)
+        source = dataset.source.name
         sourceType = .view
         description = nil
     }
@@ -154,7 +156,7 @@ private struct DatasetMetadata: Content {
 
     struct JoinedField: Content {
         let pathId: String
-        let source: MySQLCatalogDiscovery.SourceName
+        let source: DatasetSourceName
         let column: String
     }
 
@@ -218,7 +220,7 @@ private struct DatasetMetadata: Content {
     let grain: String
     let revision: String
     let kind: String?
-    let source: MySQLCatalogDiscovery.SourceName
+    let source: DatasetSourceName
     let fields: [Field]
     let measures: [Measure]
     let inputs: [Input]
@@ -230,7 +232,7 @@ private struct DatasetMetadata: Content {
         grain = definition.grain
         revision = dataset.published.revision
         kind = DiscoveredDatasetID(id).map { $0.kind == .curated ? "curated" : "discovered" }
-        source = .init(schema: dataset.source.view.schema, name: dataset.source.view.view)
+        source = dataset.source.name
         let paths = dataset.published.joinPaths
         let joined = Dictionary(uniqueKeysWithValues: paths.flatMap { path in
             path.fields.map { ($0.id, JoinedField(pathId: path.id, source: path.target, column: $0.column)) }

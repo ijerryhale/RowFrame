@@ -24,7 +24,7 @@ enum ExactRatio {
             let parts = unsigned.split(separator: 46, omittingEmptySubsequences: false)
             guard (1...2).contains(parts.count),
                   parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy { (48...57).contains($0) } }) else {
-                throw MySQLReadFailure.invalidPlan
+                throw DatasetReadFailure.invalidPlan
             }
             scale = parts.count == 2 ? parts[1].count : 0
             digits = Array(parts.lazy.flatMap { $0 }.drop(while: { $0 == 48 }).map { Int($0) - 48 })

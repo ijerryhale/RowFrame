@@ -84,7 +84,7 @@ struct MySQLFixtureDatabase: Sendable {
         )
     }
 
-    func read(_ plan: MySQLPivotPlan, on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl) async throws
+    func read(_ plan: MySQLPivotPlan, on eventLoop: any EventLoop, logger: Logger, control: DatasetReadControl) async throws
         -> (result: PivotResult, counts: PivotDiagnostics.Counts) {
         switch plan.execution {
         case .grouped(let grouping):
@@ -95,19 +95,19 @@ struct MySQLFixtureDatabase: Sendable {
         }
     }
 
-    func search(_ plan: MySQLMemberSearch, on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl) async throws -> MemberPage {
+    func search(_ plan: MySQLMemberSearch, on eventLoop: any EventLoop, logger: Logger, control: DatasetReadControl) async throws -> MemberPage {
         let rows = try await query(plan.sql, binds: plan.binds, on: eventLoop, logger: logger, control: control)
         return try plan.page(from: rows)
     }
 
-    func profile(_ plan: MySQLFieldProfile, on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl) async throws -> FieldProfileResponse {
+    func profile(_ plan: MySQLFieldProfile, on eventLoop: any EventLoop, logger: Logger, control: DatasetReadControl) async throws -> FieldProfileResponse {
         let rows = try await query(plan.sql, binds: plan.binds, on: eventLoop, logger: logger, control: control,
                                    statementMilliseconds: MySQLFieldProfile.statementMilliseconds)
         return try plan.result(from: rows)
     }
 
     private func query(
-        _ sql: String, binds: [MySQLData], on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl,
+        _ sql: String, binds: [MySQLData], on eventLoop: any EventLoop, logger: Logger, control: DatasetReadControl,
         statementMilliseconds: Int = MySQLPivotSQL.statementTimeMilliseconds
     ) async throws -> [MySQLRow] {
         try await withReadConnection(on: eventLoop, logger: logger, control: control, statementMilliseconds: statementMilliseconds) { connection in
@@ -116,7 +116,7 @@ struct MySQLFixtureDatabase: Sendable {
     }
 
     func withReadConnection<T>(
-        on eventLoop: any EventLoop, logger: Logger, control: MySQLReadControl,
+        on eventLoop: any EventLoop, logger: Logger, control: DatasetReadControl,
         statementMilliseconds: Int = MySQLPivotSQL.statementTimeMilliseconds,
         _ read: (MySQLConnection) async throws -> T
     ) async throws -> T {
@@ -124,7 +124,7 @@ struct MySQLFixtureDatabase: Sendable {
         let connection = try await mysql.open(on: eventLoop)
         do {
             let ids = try await connection.simpleQuery("SELECT CONNECTION_ID() AS connection_id").get()
-            guard let id = ids.first?.column("connection_id")?.uint64 else { throw MySQLReadFailure.invalidPlan }
+            guard let id = ids.first?.column("connection_id")?.uint64 else { throw DatasetReadFailure.invalidPlan }
             try await control.install { await interrupt(connection, id: id, logger: logger) }
             let lockSeconds = (statementMilliseconds + 999) / 1000
             _ = try await connection.simpleQuery(
@@ -141,9 +141,9 @@ struct MySQLFixtureDatabase: Sendable {
             if case MySQLError.server(let packet) = error {
                 switch packet.errorCode {
                 case .QUERY_TIMEOUT, .LOCK_WAIT_TIMEOUT:
-                    throw MySQLReadFailure.timedOut
+                    throw DatasetReadFailure.timedOut
                 case .BAD_FIELD_ERROR, .NO_SUCH_TABLE, .TABLEACCESS_DENIED_ERROR, .COLUMNACCESS_DENIED_ERROR, .VIEW_INVALID:
-                    throw MySQLReadFailure.sourceChanged
+                    throw DatasetReadFailure.sourceChanged
                 default:
                     break
                 }
@@ -175,9 +175,9 @@ struct MySQLFixtureDatabase: Sendable {
 
 extension MySQLRow {
     func exactInteger(_ name: String) throws -> String {
-        guard let field = column(name) else { throw MySQLReadFailure.invalidPlan }
+        guard let field = column(name) else { throw DatasetReadFailure.invalidPlan }
         if field.isUnsigned { return try exactUnsigned(name) }
-        guard let value = field.int64 else { throw MySQLReadFailure.invalidPlan }
+        guard let value = field.int64 else { throw DatasetReadFailure.invalidPlan }
         return String(value)
     }
 
@@ -196,32 +196,5 @@ extension MySQLRow {
             throw StartupError("Invalid exact MySQL decimal in \(name).")
         }
         return amount
-    }
-}
-
-actor MySQLReadControl {
-    private var cancelled = false
-    private var interrupt: (@Sendable () async -> Void)?
-    private var interruption: Task<Void, Never>?
-
-    func check() throws {
-        if cancelled { throw CancellationError() }
-    }
-
-    func install(_ interrupt: @escaping @Sendable () async -> Void) throws {
-        try check()
-        self.interrupt = interrupt
-    }
-
-    func cancel() {
-        cancelled = true
-        if let interrupt, interruption == nil {
-            interruption = Task { await interrupt() }
-        }
-    }
-
-    func finish() async {
-        interrupt = nil
-        await interruption?.value
     }
 }

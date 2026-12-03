@@ -32,7 +32,7 @@ actor PivotJobs {
         let permissions: PivotPermissions
         let proofBinding: Data
         let sessionExpiresAt: ContinuousClock.Instant
-        let work: MySQLReadControl
+        let work: DatasetReadControl
         let diagnostics: PivotDiagnostics
         var response: PivotJobStatus
         var executionStarted: ContinuousClock.Instant?
@@ -42,7 +42,7 @@ actor PivotJobs {
     private let datasets: WorkspaceDatasets
     private let proofs = PivotResultProofs()
     private var cache = PivotJobCache<Entry>()
-    private var directReads: [UUID: (owner: String, work: MySQLReadControl)] = [:]
+    private var directReads: [UUID: (owner: String, work: DatasetReadControl)] = [:]
     private var activeReads = 0
 
     init(datasets: WorkspaceDatasets) {
@@ -50,8 +50,8 @@ actor PivotJobs {
     }
 
     func start(
-        _ plan: MySQLPivotPlan, definition: PivotRequest, session: BrowserSession, reportScope: UUID?,
-        access: WorkspaceAccess, database: MySQLFixtureDatabase,
+        _ plan: WorkspacePivotPlan, definition: PivotRequest, session: BrowserSession, reportScope: UUID?,
+        access: WorkspaceAccess, read: @escaping WorkspaceRead<PivotReading>,
         on loop: any EventLoop, diagnostics: PivotDiagnostics
     ) async throws -> PivotJobStatus {
         try session.requireActive()
@@ -65,18 +65,18 @@ actor PivotJobs {
         cache.prune(at: .now)
         try admit()
         supersede(owner: owner, reportScope: reportScope)
-        let work = MySQLReadControl()
+        let work = DatasetReadControl()
         let response = PivotJobStatus(queryId: id, status: .queued)
         cache.insert(Entry(owner: owner, reportScope: reportScope, permissions: plan.permissions,
                            proofBinding: proofBinding, sessionExpiresAt: session.expiresAt, work: work,
                            diagnostics: diagnostics, response: response), id: id)
         diagnostics.accepted(queryID: id)
-        Task { await run(id, work: work, plan: plan, database: database, on: loop) }
+        Task { await run(id, work: work, proofColumns: plan.proofColumns, read: read, on: loop) }
         return response
     }
 
     func search(
-        _ plan: MySQLMemberSearch, session: BrowserSession, access: WorkspaceAccess, database: MySQLFixtureDatabase,
+        _ plan: WorkspaceMemberSearch, session: BrowserSession, access: WorkspaceAccess,
         on loop: any EventLoop, logger: Logger
     ) async throws -> MemberPage {
         try session.requireActive()
@@ -84,13 +84,13 @@ actor PivotJobs {
         try session.requireActive()
         try admit()
         let id = UUID()
-        let work = MySQLReadControl()
+        let work = DatasetReadControl()
         directReads[id] = (session.id, work)
         defer {
             directReads.removeValue(forKey: id)
             activeReads -= 1
         }
-        let page = try await database.search(plan, on: loop, logger: logger, control: work)
+        let page = try await plan.read(work, loop, logger)
         try session.requireActive()
         try await requireCurrentSearch(plan.permissions, access: access, on: loop)
         try session.requireActive()
@@ -98,22 +98,22 @@ actor PivotJobs {
     }
 
     func profile(
-        _ plan: MySQLFieldProfile, session: BrowserSession, access: WorkspaceAccess, database: MySQLFixtureDatabase?,
+        _ plan: WorkspaceFieldProfile, session: BrowserSession, access: WorkspaceAccess,
         on loop: any EventLoop, logger: Logger
     ) async throws -> FieldProfileResponse {
         try session.requireActive()
         guard try await isCurrent(plan.permissions, access: access, on: loop) else { throw Self.profileChanged }
         try session.requireActive()
-        guard let database else { return .unavailable(.sourceUnavailable) }
+        guard let read = plan.read else { return .unavailable(.sourceUnavailable) }
         do {
             try admit()
         } catch {
             return .unavailable(.busy)
         }
         let id = UUID()
-        let work = MySQLReadControl()
+        let work = DatasetReadControl()
         directReads[id] = (session.id, work)
-        let budget = Duration.milliseconds(MySQLFieldProfile.statementMilliseconds)
+        let budget = Duration.milliseconds(plan.statementMilliseconds)
         let deadline = ContinuousClock.now.advanced(by: budget)
         let timeout = Task {
             do {
@@ -130,9 +130,9 @@ actor PivotJobs {
         }
         let result: FieldProfileResponse
         do {
-            let sample = try await database.profile(plan, on: loop, logger: logger, control: work)
+            let sample = try await read(work, loop, logger)
             result = ContinuousClock.now < deadline ? sample : .unavailable(.timeout)
-        } catch MySQLReadFailure.timedOut {
+        } catch DatasetReadFailure.timedOut {
             result = .unavailable(.timeout)
         } catch {
             result = .unavailable(ContinuousClock.now < deadline ? .sourceUnavailable : .timeout)
@@ -161,11 +161,7 @@ actor PivotJobs {
         }
         // Fixture bindings are static, so resolving one cannot detect SQL grant removal by itself.
         if let columns = authorization.fixtureColumns {
-            let source = dataset.source
-            let parameters = MySQLCatalogDiscovery.Parameters(schema: source.view.schema, source: source.view.view, cursor: nil, limit: 1)
-            let page = try await datasets.discover(source.connection) { try await $0.read(parameters, includeKeys: false, on: loop) }
-            guard let metadata = page.sources.first, metadata.kind == .view,
-                  Set(columns).isSubset(of: Set(metadata.columns.map(\.name))),
+            guard try await dataset.source.queries.canStillRead(columns, on: loop),
                   let current = try await currentDataset(definition.datasetId, access: access, on: loop),
                   try proofs.matches(authorization, permissions: current.permissions) else {
                 throw Self.proofUnavailable
@@ -209,8 +205,8 @@ actor PivotJobs {
     }
 
     private func run(
-        _ id: String, work: MySQLReadControl, plan: MySQLPivotPlan,
-        database: MySQLFixtureDatabase, on loop: any EventLoop
+        _ id: String, work: DatasetReadControl, proofColumns: [String]?,
+        read: WorkspaceRead<PivotReading>, on loop: any EventLoop
     ) async {
         defer { activeReads -= 1 }
         guard cache[id]?.response.status == .queued else { return }
@@ -233,17 +229,17 @@ actor PivotJobs {
         var reason: PivotDiagnostics.Reason?
         var counts: PivotDiagnostics.Counts?
         do {
-            let reading = try await database.read(plan, on: loop, logger: PivotDiagnostics.logger, control: work)
+            let reading = try await read(work, loop, PivotDiagnostics.logger)
             guard let entry = cache[id], entry.response.status == .running else { return }
             counts = reading.counts
             guard let proof = try proofs.issue(for: entry.proofBinding, permissions: entry.permissions,
-                                               fixtureColumns: plan.fixtureReadColumns, completedAt: .now,
+                                               fixtureColumns: proofColumns, completedAt: .now,
                                                sessionExpiresAt: entry.sessionExpiresAt) else { throw Self.proofUnavailable }
             response = .init(queryId: id, status: .completed, result: reading.result, resultProof: proof)
-        } catch MySQLReadFailure.timedOut {
+        } catch DatasetReadFailure.timedOut {
             reason = .databaseTimeout
             response = .init(queryId: id, status: .failed, error: Self.timeout)
-        } catch MySQLReadFailure.sourceChanged {
+        } catch DatasetReadFailure.sourceChanged {
             reason = .sourceChanged
             response = .init(queryId: id, status: .failed, error: .init(
                 code: "dataset_source_changed", message: "The source columns or grants changed. Reopen the dataset and check its fields."
@@ -251,12 +247,12 @@ actor PivotJobs {
         } catch let failure as PivotBudgetFailure {
             reason = .resultBudget
             response = .init(queryId: id, status: .failed, error: failure.errorBody)
-        } catch MySQLReadFailure.currencyScopeRequired {
+        } catch DatasetReadFailure.currencyScopeRequired {
             reason = .currencyScope
             response = .init(queryId: id, status: .failed, error: .init(
                 code: "currency_scope_required", message: "Filter to a single known currency or choose an approved normalized measure."
             ))
-        } catch MySQLReadFailure.joinFanOut {
+        } catch DatasetReadFailure.joinFanOut {
             reason = .joinFanOut
             response = .init(queryId: id, status: .failed, error: .init(
                 code: "join_fanout", message: "An attached join target contains repeated keys. Review the join before running the report."

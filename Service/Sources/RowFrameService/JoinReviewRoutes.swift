@@ -134,7 +134,7 @@ struct JoinReviewRoutes: Sendable {
     private func review(_ request: Request) async throws -> Review {
         let (access, session, id) = try DatasetRoutes.publicationAccess(request)
         let verifier = try await verifier(for: id, access: access, request: request)
-        let approvals = try await datasets.joins.read(for: access.workspace, base: id)
+        let approvals = try await verifier.datasets.joins.read(for: access.workspace, base: id)
         let proposals = verifier.proposals
         let activePaths = approvals.filter { $0.status == .approved }
         let names = proposals.map(\.target) + activePaths.map { $0.candidate.path.target }
@@ -153,9 +153,9 @@ struct JoinReviewRoutes: Sendable {
             let current = try await recheck(old.path, verifier: verifier, targets: targets, request: request)
             if current?.evidenceRevision != old.evidenceRevision { stale.insert(approved.revision) }
         }
-        let updated = try await datasets.joins.invalidate(stale, for: access.workspace, base: id) {
+        let updated = try await verifier.datasets.joins.invalidate(stale, for: access.workspace, base: id) {
             try session.requireActive()
-            try datasets.requireCurrent(verifier.connection, access: access)
+            try verifier.datasets.requireCurrent(verifier.connection, access: access)
         }
         return Review(candidates: candidates, approvals: updated)
     }
@@ -177,7 +177,7 @@ struct JoinReviewRoutes: Sendable {
         let targets = try await verifier.targets(for: [path.target], on: request.eventLoop)
         let candidate = try await verifier.verify(path, against: targets[path.target], on: request.eventLoop)
         try session.requireActive()
-        try datasets.requireCurrent(verifier.connection, access: access)
+        try verifier.datasets.requireCurrent(verifier.connection, access: access)
         return candidate
     }
 
@@ -195,13 +195,14 @@ struct JoinReviewRoutes: Sendable {
                              message: "The selected direction and relationship must match the verified keys.")
         }
         let approval = JoinApproval(candidate: candidate, baseGrain: input.baseGrain, joinType: input.joinType)
-        return try await datasets.joins.approve(approval, replacing: input.expectedRevision, for: access.workspace, base: id) {
+        return try await verifier.datasets.joins.approve(approval, replacing: input.expectedRevision, for: access.workspace, base: id) {
             try session.requireActive()
-            try datasets.requireCurrent(verifier.connection, access: access)
+            try verifier.datasets.requireCurrent(verifier.connection, access: access)
         }
     }
 
     private func verifier(for id: DiscoveredDatasetID, access: WorkspaceAccess, request: Request) async throws -> JoinVerification {
+        let datasets = try self.datasets.mysqlCuration(for: access.workspace)
         let (base, connection) = try await datasets.discoveredSource(id, for: access, includeKeys: true, on: request.eventLoop)
         return JoinVerification(base: base, connection: connection, datasets: datasets)
     }

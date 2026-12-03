@@ -16,12 +16,95 @@ import NIOPosix
 import NIOSSL
 import NIOTLS
 import PostgresNIO
-import XCTest
+import XCTVapor
 @testable import RowFrameService
 
 final class PostgresNIOIntegrationTests: XCTestCase {
     private let loop = MultiThreadedEventLoopGroup.singleton.next()
     private let logger = LocalPostgres.driverLogger
+
+    func testWorkspaceRoutesKeepMySQLAndPostgresSourcesSeparate() async throws {
+        let postgres = try Fixture().connection()
+        let rowPolicy = WorkspaceRowPolicy(file: nil, memberships: nil)
+        let backend = PostgresWorkspaceDatasets(rowPolicy: rowPolicy, connection: postgres,
+                                               sourceRevision: "postgres:rf57-fixture")
+        let datasets = WorkspaceDatasets(rowPolicy: rowPolicy, profiles: WorkspaceMySQLProfiles(),
+                                         overrides: [FixtureWorkspace.test.id: backend])
+        let app = try await Application.make(.testing)
+        do {
+            let routes = app.grouped("api", "v1").grouped(PrivateAPIResponses(), EngineRoutingTestSession())
+            DatasetRoutes(datasets: datasets).register(on: routes)
+            PivotRoutes(datasets: datasets).register(on: routes)
+            try await checkWorkspaceRoutes(app)
+            try await app.asyncShutdown()
+        } catch {
+            try? await app.asyncShutdown()
+            throw error
+        }
+    }
+
+    private func checkWorkspaceRoutes(_ app: Application) async throws {
+        let mysql: HTTPHeaders = ["X-Test-Workspace": FixtureWorkspace.development.rawValue]
+        let postgres: HTTPHeaders = ["X-Test-Workspace": FixtureWorkspace.test.rawValue]
+        let dataset = "postgres-order-details"
+        let mysqlList = try await app.sendRequest(.GET, "/api/v1/datasets", headers: mysql)
+        XCTAssertEqual(mysqlList.status, .ok)
+        XCTAssertEqual(try mysqlList.content.decode(DatasetList.self).datasets.map(\.id), ["order-details", "orders"])
+        let postgresList = try await app.sendRequest(.GET, "/api/v1/datasets", headers: postgres)
+        XCTAssertEqual(postgresList.status, .ok)
+        let summary = try XCTUnwrap(postgresList.content.decode(DatasetList.self).datasets.first)
+        XCTAssertEqual(summary.id, dataset)
+        XCTAssertEqual(summary.source, .init(schema: "rowframe_fixture", name: "approved_order_details"))
+
+        let detail = try await app.sendRequest(.GET, "/api/v1/datasets/\(dataset)", headers: postgres)
+        XCTAssertEqual(detail.status, .ok)
+        XCTAssertEqual(try detail.content.get(String.self, at: "measures", 0, "id"), "row-count")
+        let wrongPostgres = try await app.sendRequest(.GET, "/api/v1/datasets/order-details", headers: postgres)
+        let wrongMySQL = try await app.sendRequest(.GET, "/api/v1/datasets/\(dataset)", headers: mysql)
+        XCTAssertEqual(wrongPostgres.status, .notFound)
+        XCTAssertEqual(wrongMySQL.status, .notFound)
+
+        var restricted = postgres
+        restricted.add(name: "X-Test-Restricted", value: "1")
+        let restrictedList = try await app.sendRequest(.GET, "/api/v1/datasets", headers: restricted)
+        XCTAssertEqual(restrictedList.status, .ok)
+        XCTAssertTrue(try restrictedList.content.decode(DatasetList.self).datasets.isEmpty)
+        let restrictedGet = try await app.sendRequest(.GET, "/api/v1/datasets/\(dataset)", headers: restricted)
+        XCTAssertEqual(restrictedGet.status, .notFound)
+
+        let definition = try JSONDecoder().decode(PivotRequest.self, from: Data("""
+            {"datasetId":"\(dataset)","rows":[],"columns":[],"measures":["row-count"],"filters":[],"inputs":[]}
+            """.utf8))
+        let receipt = try await app.sendRequest(.POST, "/api/v1/pivots", headers: postgres) { request async throws in
+            try request.content.encode(definition)
+        }
+        XCTAssertEqual(receipt.status, .accepted)
+        let id = try receipt.content.decode(PivotJobStatus.self).queryId
+        let completed = try await completedPivot(id, app: app, headers: postgres)
+        XCTAssertEqual(completed.status, .completed)
+        let value = try XCTUnwrap(completed.result?.cells.first?.values.first ?? nil)
+        XCTAssertEqual(value.type, .integer)
+        XCTAssertEqual(value.value, "5")
+        let proof = try XCTUnwrap(completed.resultProof)
+        let proofResponse = try await app.sendRequest(.POST, "/api/v1/pivots/\(id)/verify-result", headers: postgres) { request async throws in
+            try request.content.encode(EngineRoutingTestProof(proof: proof, definition: definition))
+        }
+        XCTAssertEqual(proofResponse.status, .noContent)
+        let otherWorkspace = try await app.sendRequest(.GET, "/api/v1/pivots/\(id)", headers: mysql)
+        XCTAssertEqual(otherWorkspace.status, .notFound)
+    }
+
+    private func completedPivot(_ id: String, app: Application, headers: HTTPHeaders) async throws -> PivotJobStatus {
+        let deadline = ContinuousClock.now + .seconds(5)
+        repeat {
+            let response = try await app.sendRequest(.GET, "/api/v1/pivots/\(id)", headers: headers)
+            XCTAssertEqual(response.status, .ok)
+            let job = try response.content.decode(PivotJobStatus.self)
+            if job.status != .queued && job.status != .running { return job }
+            try await Task.sleep(for: .milliseconds(20))
+        } while ContinuousClock.now < deadline
+        throw FixtureFailure.pivotDidNotComplete
+    }
 
     func testTypedBindsAndExactResultsOverTLS() async throws {
         let fixture = try Fixture()
@@ -187,7 +270,7 @@ final class PostgresNIOIntegrationTests: XCTestCase {
         return try XCTUnwrap(rows.first).decode(type)
     }
 
-    private enum FixtureFailure: Error { case unexpectedConnection, sleepDidNotStart }
+    private enum FixtureFailure: Error { case unexpectedConnection, sleepDidNotStart, pivotDidNotComplete }
 
     private struct Fixture {
         let directory: String
@@ -213,6 +296,27 @@ final class PostgresNIOIntegrationTests: XCTestCase {
                               username: "rowframe_query", database: "rowframe_fixture", password: password,
                               caPath: path("\(caSubdirectory)/ca.pem"), connectTimeout: timeout)
         }
+    }
+}
+
+private struct EngineRoutingTestProof: Content {
+    let proof: String
+    let definition: PivotRequest
+}
+
+private struct EngineRoutingTestSession: AsyncMiddleware {
+    func respond(to request: Request, chainingTo next: any AsyncResponder) async throws -> Response {
+        guard let raw = request.headers.first(name: "X-Test-Workspace"), let workspace = FixtureWorkspace(rawValue: raw) else {
+            throw Abort(.unauthorized)
+        }
+        let identity = OIDCIdentity(issuer: workspace.provider.issuer, subject: FixtureAccount.analyst.rawValue)
+        let role: WorkspaceRole = request.headers.first(name: "X-Test-Restricted") == nil ? .broadAnalyst : .restrictedAnalyst
+        let access = WorkspaceAccess(workspace: workspace.id, identity: identity, displayName: "Fixture analyst",
+                                     role: role, summary: workspace.summary)
+        request.auth.login(access)
+        request.auth.login(BrowserSession(id: raw, identity: identity, workspace: workspace.id,
+                                          expiresAt: ContinuousClock.now + .seconds(30), expiry: Task {}))
+        return try await next.respond(to: request)
     }
 }
 
