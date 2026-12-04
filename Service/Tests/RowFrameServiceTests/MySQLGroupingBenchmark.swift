@@ -11,7 +11,7 @@
 //
 
 import Foundation
-import MySQLKit
+import MySQLNIO
 import NIOCore
 import RowFrameCore
 import Vapor

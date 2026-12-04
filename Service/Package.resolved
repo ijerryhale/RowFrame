@@ -1,5 +1,5 @@
 {
-  "originHash" : "63ddb6a45c1bef340a9273dd8b4656333520e056adcf9ab641006b3c166c7020",
+  "originHash" : "56aa95c10561c2b2c21a5897cb52136f64034cde10f41416318b69f9759f583d",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -62,15 +62,6 @@
       "state" : {
         "revision" : "1a10ccea61e4248effd23b6e814999ce7bdf0ee0",
         "version" : "4.9.3"
-      }
-    },
-    {
-      "identity" : "sql-kit",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/vapor/sql-kit.git",
-      "state" : {
-        "revision" : "3779cedb44b1f374f2cca261c6d28f206024a582",
-        "version" : "3.36.0"
       }
     },
     {

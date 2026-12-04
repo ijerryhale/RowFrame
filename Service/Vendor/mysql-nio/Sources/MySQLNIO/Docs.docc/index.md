@@ -39,10 +39,6 @@ Because of this, MySQLNIO excludes some important concepts for the sake of simpl
 - Swift `Codable` integration
 - Query building
 
-If you are looking for a MySQL client package to use in your project, take a look at these higher-level packages built on top of MySQLNIO:
-
-- [`vapor/mysql-kit`](https://github.com/vapor/mysql-kit)
-
 ### Dependencies
 
 This package has four dependencies:

@@ -12,7 +12,7 @@
 
 import Crypto
 import Foundation
-import MySQLKit
+import MySQLNIO
 import NIOCore
 import Vapor
 

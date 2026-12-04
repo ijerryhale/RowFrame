@@ -11,13 +11,20 @@
 //
 
 import Foundation
-import MySQLKit
+import MySQLNIO
 import NIOCore
+import NIOPosix
 import NIOSSL
 import Vapor
 
 struct LocalMySQL: Sendable {
-    private let configuration: MySQLConfiguration
+    private let resolveAddress: @Sendable () throws -> SocketAddress
+    private let serverHostname: String?
+    private let username: String
+    private let database: String
+    private let password: String
+    private let tls: TLSConfiguration
+
     // The driver's packet traces can include credentials or query data. Log only sanitized outcomes at the caller.
     private static let driverLogger = Logger(label: "RowFrame.MySQL", factory: { _ in SwiftLogNoOpLogHandler() })
 
@@ -35,16 +42,17 @@ struct LocalMySQL: Sendable {
 
     init(host: String, port: Int, username: String, database: String, password: String, tls: TLSConfiguration,
          address: SocketAddress? = nil) {
-        var configuration = MySQLConfiguration(
-            hostname: host,
-            port: port,
-            username: username,
-            password: password,
-            database: database,
-            tlsConfiguration: tls
-        )
-        if let address { configuration.address = { address } }
-        self.configuration = configuration
+        self.resolveAddress = { try address ?? SocketAddress.makeAddressResolvingHost(host, port: port) }
+        self.username = username
+        self.database = database
+        self.password = password
+        self.tls = tls
+
+        // Keep the configured DNS name for TLS even when workspace policy supplies a vetted IP address.
+        var ipv4 = in_addr()
+        var ipv6 = in6_addr()
+        let isIPLiteral = inet_pton(AF_INET, host, &ipv4) == 1 || inet_pton(AF_INET6, host, &ipv6) == 1
+        self.serverHostname = isIPLiteral ? nil : host
     }
 
     static func password(from path: String) throws -> String {
@@ -65,8 +73,16 @@ struct LocalMySQL: Sendable {
 
     func open(on loop: any EventLoop) async throws -> MySQLConnection {
         do {
-            return try await MySQLConnectionSource(configuration: configuration)
-                .makeConnection(logger: Self.driverLogger, on: loop).get()
+            return try await MySQLConnection.connect(
+                to: resolveAddress(),
+                username: username,
+                database: database,
+                password: password,
+                tlsConfiguration: tls,
+                serverHostname: serverHostname,
+                logger: Self.driverLogger,
+                on: loop
+            ).get()
         } catch ChannelError.connectTimeout {
             throw DatasetReadFailure.timedOut
         }

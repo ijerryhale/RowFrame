@@ -165,6 +165,5 @@ for connection setup, measure rules, and fixture commands.
 Copyright (c) 2026 Jerry Hale. RowFrame is licensed under the GNU Affero
 General Public License, version 3 only. See [LICENSE](LICENSE).
 
-The bundled MySQLKit and MySQLNIO packages are MIT-licensed.
-[MySQLKit license](Service/Vendor/mysql-kit/LICENSE) and
+The bundled MySQLNIO package is MIT-licensed.
 [MySQLNIO license](Service/Vendor/mysql-nio/LICENSE)

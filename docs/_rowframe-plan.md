@@ -246,7 +246,7 @@ clients. A native SwiftUI app is a future product decision.
 - Swift query service. Use Vapor to expose a versioned JSON API for
   datasets, member search, query execution and cancellation, and saved
   reports. The service owns identity, authorization, SQL planning,
-  query limits, and connections. Start with MySQLKit over MySQLNIO.
+  query limits, and connections. Use MySQLNIO for MySQL connections.
   Check TLS, decimal decoding, and cancellation in the first milestone.
   Keep dialect and connector capabilities at this boundary for future
   database engines.
@@ -442,7 +442,7 @@ budgets on the target hardware with representative reports.
   - [OAuth 2.0 security best practices](https://www.rfc-editor.org/rfc/rfc9700.html)
   - [Set-Cookie header](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie)
 - MySQL driver and catalog
-  - [MySQLKit](https://github.com/vapor/mysql-kit)
+  - [MySQLNIO](https://github.com/vapor/mysql-nio)
   - [Key column usage](https://dev.mysql.com/doc/refman/8.4/en/information-schema-key-column-usage-table.html)
   - [Index statistics](https://dev.mysql.com/doc/refman/8.4/en/information-schema-statistics-table.html)
 - MySQL totals and TLS

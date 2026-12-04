@@ -10,7 +10,7 @@
 //  SPDX-License-Identifier: AGPL-3.0-only
 //
 
-import MySQLKit
+import MySQLNIO
 import RowFrameCore
 import Vapor
 
