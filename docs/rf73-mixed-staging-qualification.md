@@ -91,11 +91,12 @@ and point the gate at the loopback certificate and CA trusted by Safari.
 ```sh
 MYSQL_BIN=/usr/local/mysql/bin/mysql MYSQLD_BIN=/usr/local/mysql/bin/mysqld \
   POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
-  ROWFRAME_OIDC_TRUST_FILE="$(mkcert -CAROOT)/rootCA.pem" \
+  ROWFRAME_OIDC_TRUST_FILE="$PWD/.tls/mkcert/rootCA.pem" \
   bash Database/check-release.sh --qualify-mixed
 ```
 
 `ROWFRAME_TLS_CERT` and `ROWFRAME_TLS_KEY` default to the files in `.tls`.
+Use the signing CA for your HTTPS certificate.
 Use `ROWFRAME_RF15_MYSQL_PORT` and `ROWFRAME_TEST_POSTGRES_PORT` to select
 unused fixture ports. To run the SQL comparison by itself, run
 `bash Database/check-postgres-fixture.sh --grouping-benchmark` with

@@ -14,8 +14,8 @@
 
 ## Build locally
 
-Install Swift 6.2 or later and Node.js 24 with npm. Run the commands below from
-the repository root.
+Install Swift 6.2 or later and Node.js 24 or later with npm. Run the commands
+below from the repository root.
 
 ```sh
 npm --prefix Web ci
@@ -28,9 +28,166 @@ swift build --package-path Service --force-resolved-versions
 The web build checks strict TypeScript and writes the browser assets to
 `Web/dist`. Rebuild the web client after changing its source.
 
+## Managed local fixtures
+
+From a checkout you own, run `bash setup-local.sh mysql` or
+`bash setup-local.sh postgres`. Setup installs Homebrew and missing tools,
+starts the selected database and the app, then prints the sign-in URL. The
+initial build downloads Swift and JavaScript dependencies. Follow any
+installer prompts and approve local browser HTTPS trust. Use the first-report
+steps for [MySQL](../RowFrameMySQLSetup.md#save-your-first-report) or
+[PostgreSQL](../RowFramePosgreSQLSetup.md#connect-the-test-workspace).
+
+Press **Ctrl+C** to stop the app and managed databases. Run the same command
+again to keep using your sample data, connection profiles, and saved reports.
+Files under `.rowframe` contain database data and credentials. Keep them
+together. The MySQL logs are `.rowframe/mysql/mysql-init.log` and
+`.rowframe/mysql/mysql.log`. The PostgreSQL logs are
+`.rowframe/postgres/initdb.log` and `.rowframe/postgres/postgresql.log`.
+
+| Setting | Default |
+| --- | --- |
+| `ROWFRAME_LOCAL_MYSQL_PORT` | `33307` |
+| `ROWFRAME_LOCAL_POSTGRES_PORT` | `35433` |
+| Browser and fixture sign-in ports | `8443`, `8444`, and `8445` |
+
+If a default database port is occupied, set its variable before the first
+successful setup. RowFrame remembers the port for later runs because saved
+workspace connections and PostgreSQL report sources depend on the endpoint.
+`--no-open` prints URLs for a server without a local browser. Use the
+[SSH tunnel](#connect-from-another-computer) from your browser computer.
+
+If an interrupted session leaves `.rowframe/run.lock` or
+`.rowframe/launcher.lock`, first use `ps` to
+check for `setup-local.sh`, `RowFrameService`, the fixture identity provider,
+and database processes using this checkout. Stop any remaining processes
+before removing the empty lock directory with `rmdir`.
+
+### Connect a SQL client
+
+Each managed engine prompts for a password the first time it sets up the
+read-only `rowframe_inspect` account, including when you restart a fixture
+created before the account was added. Press Enter to generate a password.
+Unattended runs also generate one. Setup stores the password in a private
+`client-password` file and reuses it on later starts.
+
+Use a TCP connection with TLS enabled. In Sequel Ace, choose **Standard** for
+MySQL. Use the host, port, and CA path printed by setup if you changed the port
+or moved the checkout.
+
+| Setting | MySQL | PostgreSQL |
+| --- | --- | --- |
+| Host | `127.0.0.1` | `127.0.0.1` |
+| Default port | `33307` | `35433` |
+| Database | `rowframe_fixture` | `rowframe_fixture` |
+| Username | `rowframe_inspect` | `rowframe_inspect` |
+| Password file | `.rowframe/mysql/client-password` | `.rowframe/postgres/client-password` |
+| TLS CA | `.rowframe/mysql/tls/ca.pem` | `.rowframe/postgres/tls/ca.pem` |
+
+The account can read the sample tables and views. Administrator access uses
+the private server socket. Start with `--database-only` to inspect the sample
+without launching the web app.
+
+### Uninstall a local installation
+
+Stop RowFrame and any managed databases with **Ctrl+C**. From the account that
+ran setup, preview the available groups, then run the interactive uninstall.
+
+```sh
+bash uninstall-local.sh --dry-run
+bash uninstall-local.sh
+```
+
+The script lists the paths in each group. Type `y` to select a group for
+deletion or press Enter to keep it. Deletions start after the last prompt.
+MySQL and PostgreSQL have separate groups for data, saved reports, profiles,
+and credentials. Browser HTTPS, the development sign-in secret, JavaScript
+dependencies, and build outputs have their own groups. The Browser HTTPS
+group includes trust entries for the CA created under `.tls/mkcert`.
+
+Copy any data or credentials you need from groups you plan to delete,
+including `.mysql` credentials for an externally managed MySQL server. If
+that server reads TLS files from the checkout, move them and update its
+configuration first. To recreate a fixture, delete its managed database
+group and rerun the appropriate `setup-local.sh` command.
+
+Run the script as the administrator who ran setup, with no `sudo` prefix.
+Certificate and Homebrew tools request elevation as needed. Use `--yes` to
+select every displayed group without prompting. For a machine dedicated to
+RowFrame, `--remove-homebrew` adds a separate group for Homebrew and all
+packages installed in its prefix. Selecting it invokes the official Homebrew
+uninstaller.
+The OS package manager, separately installed Swift toolchains, shared mkcert
+CAs used by earlier setups, external databases, and browser trust you added
+on other machines are managed separately. [Homebrew uninstall reference](https://docs.brew.sh/FAQ#how-do-i-uninstall-homebrew)
+
+### Fresh Ubuntu setup
+
+The Linux bootstrap targets Ubuntu 24.04. Run it as a regular user with
+`sudo` access and internet access. If you need Git before cloning, run
+`sudo apt update` and `sudo apt install git`. Setup installs the remaining
+system packages, Homebrew, and the selected engine. For another distribution,
+install the tools for your OS and use the manual [HTTPS launcher](#launch-over-https-and-sign-in)
+with the [MySQL fixture](#local-mysql-fixture) or the
+[PostgreSQL connection and store setup](#use-a-postgresql-report-store).
+[Homebrew on Linux](https://docs.brew.sh/Homebrew-on-Linux) · [Swift on Linux](https://www.swift.org/install/linux/)
+
+Linux users verify the fresh-install flow on their machine. Run the quickstart
+for your engine, check HTTPS and sign-in in your browser, run and save a pivot,
+then stop and restart setup and reopen the saved report. Ubuntu CI covers the
+app build and HTTPS shell separately. If a browser needs a separate trust
+import, use its certificate settings or the [client trust instructions](#trust-the-rowframe-certificate-on-the-client).
+
+### Run database checks with the managed fixture
+
+Use `bash setup-local.sh mysql --database-only` or
+`bash setup-local.sh postgres --database-only` to keep just the managed
+database running. The command writes `.rowframe/launch.env` with settings for
+another Bash terminal and removes it at shutdown. Source the file from the
+checkout while setup is running. For example, after building the Debug service,
+check MySQL in that second terminal.
+
+```sh
+. .rowframe/launch.env
+bash Database/check-local.sh
+```
+
+To check PostgreSQL directly, use its generated reader password from
+`.rowframe/postgres/reporting-password` when `psql` prompts. Expect five rows
+totaling `734.35` on the original sample.
+
+```sh
+. .rowframe/launch.env
+PGSSLROOTCERT="$ROWFRAME_POSTGRES_REPORT_STORE_CA" \
+  "$POSTGRES_BIN_DIR/psql" -X -W \
+  "host=localhost hostaddr=127.0.0.1 port=$ROWFRAME_POSTGRES_REPORT_STORE_PORT dbname=rowframe_fixture user=rowframe_query sslmode=verify-full sslnegotiation=direct" \
+  -c 'SELECT count(*), sum(line_amount) FROM rowframe_fixture.approved_order_details;'
+```
+
+### Restore the managed PostgreSQL connection
+
+Setup selects PostgreSQL for Test when that workspace has no saved connection.
+To switch Test back to the sample database, sign in as **Fixture Test
+administrator**, open **Connection setup**, and select **PostgreSQL**. Use the
+settings below, leave **Approved schemas** empty, and select **Test connection**
+and **Save connection**.
+
+| Connection setting | Value |
+| --- | --- |
+| Connection name | Local PostgreSQL |
+| Host and port | `localhost`, `35433` by default |
+| Database and Schema | `rowframe_fixture` in both fields |
+| TLS trust and credential reference | `local-pg-ca`, `local-pg-reader` |
+| Approved views | `rowframe_fixture.approved_order_details` |
+
+If **Sales channel** is missing, check that PostgreSQL is the active reporting
+engine in Test. If running a pivot works but saving fails, check the selected
+store and its writer settings. PostgreSQL activation is available unless
+`ROWFRAME_POSTGRES_ACTIVATION_ENABLED=0` in the launch environment.
+
 ## Launch over HTTPS and sign in
 
-Run this from the repository root.
+With a database already configured, run this from the repository root.
 
 ```sh
 bash launch-local.sh
@@ -43,6 +200,12 @@ reuses an existing trusted certificate for `127.0.0.1` or uses installed
 default certificate and key are absent. It creates the shared development
 client secret on first use.
 
+`launch-local.sh` uses MySQL for the report store unless
+`ROWFRAME_REPORT_STORE_ENGINE` is set. Use `bash launch-local-mysql.sh` or
+`bash launch-local-postgres.sh` to select the store by script name. Both take
+`--no-open` and use the database connection settings you supply. Each workspace
+still selects its reporting connection in **Connection setup**.
+
 When HTTPS is ready, the launcher opens the Development account picker in your
 default browser. Choose **Fixture analyst**, then **Continue to RowFrame**.
 Open **Order details** in the workspace's dataset browser. Press Ctrl-C in the
@@ -51,7 +214,9 @@ opening a browser. Use the [workspace chooser](https://127.0.0.1:8443) to pick
 **Fixture verification workspace — Test**. **Fixture analyst** can use the
 same sales datasets there with a separate set of saved reports.
 
-For live pivots or saved reports, set up the [local MySQL fixture](#local-mysql-fixture).
+For live pivots or saved reports, configure the [local MySQL fixture](#local-mysql-fixture)
+or a [PostgreSQL connection](#connection-setup-in-the-browser) and the
+[PostgreSQL report store](#use-a-postgresql-report-store).
 
 In Development, **Fixture analyst** and **Fixture peer analyst** can see
 all published fields and measures. **Fixture restricted analyst** can use
@@ -85,7 +250,8 @@ The service defaults to `Web/dist`, `.tls/localhost.pem`, and
 Use absolute paths for certificate or secret overrides shared with the provider.
 Both processes read `.tls/oidc-client-secret` by default. Set
 `ROWFRAME_OIDC_SECRET_FILE` to share a different file. The launcher detects the
-mkcert CA for an existing mkcert certificate. For a certificate signed by a
+checkout’s mkcert CA for an existing default certificate, with a fallback to
+the user's mkcert CA for older setups. For a certificate signed by a
 different CA, set `ROWFRAME_OIDC_TRUST_FILE` to its PEM file. The provider
 secret and TLS key are local ignored files.
 
@@ -93,6 +259,92 @@ GitHub Actions builds the client and service, runs the core tests, and checks
 the HTTPS shell, published schema, fixture sign-in, dataset access, and CSRF
 protection on macOS and Linux. The macOS job gates release on both live
 database engines and runs the HTTPS smoke test with the optimized service.
+
+## Connect from another computer
+
+Start RowFrame on the server with `--no-open`. On a Mac server, open **System
+Settings → General → Sharing → Remote Login** and grant access to your server
+account. On Ubuntu, use the [Ubuntu OpenSSH server instructions](https://documentation.ubuntu.com/server/how-to/security/openssh-server/).
+Run `whoami` on the server for the account name and get the server's LAN
+address from its network settings. On the client, check `ssh -V`. Windows
+users can enable the [OpenSSH client](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse),
+and Ubuntu or Debian clients can install it with `sudo apt install openssh-client`.
+
+Run this on the client with your server username and LAN address.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:8443:127.0.0.1:8443 \
+  -L 127.0.0.1:8444:127.0.0.1:8444 \
+  -L 127.0.0.1:8445:127.0.0.1:8445 SERVER_USER@SERVER_ADDRESS
+```
+
+If SSH prompts about an ED25519 host key, compare the displayed fingerprint
+with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server before
+accepting. Keep the tunnel open and visit the
+[workspace chooser](https://127.0.0.1:8443/). Choose Development for the MySQL
+quickstart or Test for the PostgreSQL quickstart. If the page opens but
+sign-in fails, check that the tunnel forwards all three ports. If a local
+port is occupied, stop the other tunnel or RowFrame session on the client.
+
+### Trust the RowFrame certificate on the client
+
+On the server, verify that the checkout's public CA signed the browser
+certificate. For an older setup using a shared mkcert CA, use
+`$(mkcert -CAROOT)/rootCA.pem` as the CA path instead.
+
+```sh
+openssl verify -CAfile .tls/mkcert/rootCA.pem .tls/localhost.pem
+```
+
+Copy only the public `rootCA.pem` to the client using a trusted method. For a
+custom browser certificate, use its corresponding public CA. Keep the CA and
+server private keys on the server.
+
+- **macOS** · Import the CA using Keychain Access and trust it for SSL.
+- **Windows** · Import it for your user with `certutil -user -addstore Root "$HOME\Downloads\rootCA.pem"` in PowerShell, then reopen the browser. [Microsoft certutil reference](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/certutil)
+- **Linux** · Use the browser's certificate settings or the appropriate system trust store. [Ubuntu CA instructions](https://ubuntu.com/server/docs/how-to/security/install-a-root-ca-certificate-in-the-trust-store/) · [Firefox CA guidance](https://support.mozilla.org/en-US/kb/setting-certificate-authorities-firefox)
+
+### Recover the browser certificate
+
+If the checkout's default browser certificate was copied from another machine
+and you cannot get its signing CA, stop RowFrame and move the certificate and
+key to a private backup directory. Run setup again. With both default paths
+empty, the launcher uses mkcert to create a new pair and trust its CA. This
+uses `.tls/localhost.pem` and `.tls/localhost-key.pem`. The database CA files
+are under the fixture data directories.
+
+## Debug RowFrame in Xcode
+
+Start the appropriate setup command on the Mac. Once the launcher prints the
+ready URL, open [Service/Package.swift](../Service/Package.swift) in Xcode and
+choose **Debug → Attach to Process → RowFrameService**. Set a breakpoint in
+`start(_ request: Request)` in [PivotRoutes.swift](../Service/Sources/RowFrameService/Pivots/PivotRoutes.swift),
+then run a pivot in the browser. For database connections, see
+[LocalMySQL.swift](../Service/Sources/RowFrameService/Database/LocalMySQL.swift) or
+[LocalPostgres.swift](../Service/Sources/RowFrameService/Database/LocalPostgres.swift).
+
+### Debug service startup
+
+1. Run setup once to prepare the web build, identity dependencies, browser
+   certificate, and development client secret. Stop that session before
+   starting a second one.
+2. Restart the applicable setup command with `--database-only`. Keep the
+   terminal open and use the settings from `.rowframe/launch.env` for the
+   database environment variables in the Xcode scheme. For an external
+   database, use its launcher settings.
+3. In the **RowFrameService** scheme, use the **Debug** configuration with
+   **Debug executable** enabled. Under **Run → Arguments**, add `serve`,
+   `--env`, and `development` as separate launch arguments. Set the custom
+   working directory to the checkout root under **Run → Options**.
+4. For fixture sign-in, start `node Identity/provider.mjs` from another
+   terminal in the checkout. In the scheme, set `ROWFRAME_OIDC_TRUST_FILE` to
+   the signing CA's full path. For managed setup, use `.tls/mkcert/rootCA.pem`
+   from the checkout. If you configured different browser TLS or OIDC secret
+   paths, supply the same settings to Xcode and the provider.
+5. Set the startup breakpoint and choose **Product → Run**. Check the Xcode
+   console if startup fails and verify the working directory, `Web/dist`, and
+   provider terminal if the browser cannot load or sign in.
 
 ## Run the release checks
 
@@ -115,16 +367,15 @@ swift build --package-path Service --configuration release --force-resolved-vers
 bash Database/check-release.sh
 ```
 
-On macOS with the Oracle installation and Postgres.app, point the last
-command at the installed binaries directly.
+On macOS with both database formulae installed through Homebrew,
+MySQL's tools are on `PATH`. Point the last command at the PostgreSQL 19
+binary directory.
 
 ```sh
-MYSQL_BIN=/usr/local/mysql/bin/mysql MYSQLD_BIN=/usr/local/mysql/bin/mysqld \
-  POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
+POSTGRES_BIN_DIR="$(brew --prefix postgresql@19)/bin" \
   bash Database/check-release.sh
 ```
 
-For Homebrew PostgreSQL, use `POSTGRES_BIN_DIR="$(brew --prefix postgresql@19)/bin"`.
 Each check starts its own disposable fixture. If a local database already
 uses a fixture port, set `ROWFRAME_RF15_MYSQL_PORT` or
 `ROWFRAME_TEST_POSTGRES_PORT` to an unused port. Any failure stops the gate
@@ -158,12 +409,13 @@ qualification use their own acceptance checks.
 
 ## Run the PostgreSQL fixture check
 
-Use PostgreSQL 19 and OpenSSL. From the repository root, point the check at
-one PostgreSQL installation's binary directory. For Postgres.app on macOS:
+Use PostgreSQL 19 and OpenSSL. On macOS, use the tools from the
+[Homebrew PostgreSQL formula](https://formulae.brew.sh/formula/postgresql@19).
+Set `POSTGRES_BIN_DIR` once per Terminal and run the checks from the repository root.
 
 ```sh
-POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
-  bash Database/check-postgres-fixture.sh
+export POSTGRES_BIN_DIR="$(brew --prefix postgresql@19)/bin"
+bash Database/check-postgres-fixture.sh
 ```
 
 If PostgreSQL 19 is already on `PATH`, run the script directly. It starts a
@@ -177,8 +429,9 @@ existing server and data directory alone. [RF55 targets and baseline](rf55-postg
 Add `--driver` to run the PostgresNIO integration checks against the same
 disposable fixture. The check builds the Swift tests and covers typed binds,
 exact numeric results, certificate and hostname checks, startup deadlines,
-and live query cancellation and recovery. It also exercises a MySQL workspace
-and a PostgreSQL workspace through the same dataset and pivot routes. The
+and live query cancellation and recovery. With the mixed-engine workflow
+below, it also exercises a MySQL workspace and a PostgreSQL workspace through
+the same dataset and pivot routes. The
 PostgreSQL access check uses real fixture workspace memberships and compares
 broad, restricted, narrowed, and empty-scope row counts with independent SQL.
 It checks field metadata grants and verifies that a policy change invalidates
@@ -189,12 +442,12 @@ The join check compares joined rows with independent SQL and introduces
 a duplicate target key after approval to exercise the runtime guard.
 
 ```sh
-POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
-  bash Database/check-postgres-fixture.sh --driver
+bash Database/check-postgres-fixture.sh --driver
 ```
 
-Use both disposable database fixtures to verify mixed-engine workspaces
-and connection switching. The check runs one MySQL workspace and one
+Install MySQL with `brew install mysql` if needed for the mixed-engine
+checks. The workflow starts a disposable MySQL server and a disposable
+PostgreSQL server. The check runs one MySQL workspace and one
 PostgreSQL workspace with each report store in turn. It reopens reports in
 new sessions, verifies concurrent edits and owner and workspace isolation,
 and compares results after changes to each source with independent SQL.
@@ -202,9 +455,7 @@ It also checks that earlier jobs, result proofs, and cursors stay invalid
 after returning to a previous connection.
 
 ```sh
-POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
-  MYSQL_BIN=/usr/local/mysql/bin/mysql MYSQLD_BIN=/usr/local/mysql/bin/mysqld \
-  bash Database/check-workspace-workflow.sh --postgres-driver
+bash Database/check-workspace-workflow.sh --postgres-driver
 ```
 
 On macOS, run the mixed-workspace browser check after building the web client
@@ -216,9 +467,7 @@ The two databases are disposable. Choose unused fixture ports if your local
 database instances already occupy the defaults.
 
 ```sh
-POSTGRES_BIN_DIR=/Applications/Postgres.app/Contents/Versions/19/bin \
-  MYSQL_BIN=/usr/local/mysql/bin/mysql MYSQLD_BIN=/usr/local/mysql/bin/mysqld \
-  bash Database/check-workspace-workflow.sh --postgres-browser=edge
+bash Database/check-workspace-workflow.sh --postgres-browser=edge
 ```
 
 Use `--postgres-browser=safari` with Safari Remote Automation enabled and the
@@ -344,18 +593,21 @@ configured broad and restricted results with independent SQL and verify
 report isolation and grant changes.
 
 ```sh
-export ROWFRAME_OIDC_TRUST_FILE="$(mkcert -CAROOT)/rootCA.pem"
+export ROWFRAME_OIDC_TRUST_FILE="$PWD/.tls/mkcert/rootCA.pem"
 export NODE_EXTRA_CA_CERTS="$ROWFRAME_OIDC_TRUST_FILE"
 node Identity/check-configured-sign-in.mjs
 bash Database/check-workspace-workflow.sh
 ```
 
+For an existing HTTPS certificate from another CA, use its signing CA path.
+
 ## Local MySQL fixture
 
-Run these commands from the repository root with a local MySQL server running.
-For the macOS installer, export `MYSQL_BIN=/usr/local/mysql/bin/mysql` if the client
-is outside your PATH. Provisioning prompts for the server's root password over
-its local socket.
+For a fresh managed setup, follow the [MySQL quickstart](../RowFrameMySQLSetup.md).
+For an existing local MySQL server, run these commands from the repository
+root. Export `MYSQL_BIN` with the absolute client path if `mysql` is outside
+your `PATH`. Provisioning prompts for the server's root password over its
+local socket. Reuse the certificate files if `.mysql/tls` already exists.
 
 ```sh
 bash Database/provision-local.sh
@@ -1152,18 +1404,45 @@ file readable only by the RowFrame service account. Use a host that matches
 the server certificate and specify the numeric address to dial.
 
 ```sh
-export ROWFRAME_REPORT_STORE_ENGINE=postgresql
 export ROWFRAME_POSTGRES_REPORT_STORE_HOST=localhost
 export ROWFRAME_POSTGRES_REPORT_STORE_ADDRESS=127.0.0.1
 export ROWFRAME_POSTGRES_REPORT_STORE_PORT=5432
 export ROWFRAME_POSTGRES_REPORT_STORE_CA=/absolute/path/to/postgres-ca.pem
 export ROWFRAME_POSTGRES_REPORT_STORE_PASSWORD_FILE=/absolute/path/to/report-store-password
-bash launch-local.sh
+bash launch-local-postgres.sh
 ```
 
 The port defaults to `5432`. This setup starts with an empty saved-report
-library. To reopen reports saved in MySQL, select `mysql` and restart with
-the original MySQL store settings.
+library. To reopen reports saved in MySQL, restart with
+`bash launch-local-mysql.sh` and the original MySQL store settings.
+
+### Use PostgreSQL with a MySQL report store
+
+Use this setup to try PostgreSQL in the Test workspace and keep the existing
+MySQL saved-report library. Each workspace keeps its own data connection.
+
+Stop any running RowFrame launcher. To use the managed MySQL fixture and its
+saved-report library, run both managed databases in one terminal.
+
+```sh
+bash setup-local.sh mixed
+```
+
+To use an [existing MySQL server](#local-mysql-fixture), keep it running and
+pass the same MySQL host, port, CA, and password file settings you use for its
+standalone launcher. If the MySQL host is a name, set
+`ROWFRAME_LOCAL_MYSQL_ADDRESS` to the numeric address for the fixture network
+policy. For manually maintained workspace profiles and policies, use
+[database-only mode](#run-database-checks-with-the-managed-fixture) and merge
+the generated PostgreSQL entries into your own files before launching RowFrame.
+
+```sh
+bash setup-local.sh mixed --existing-mysql
+```
+
+Setup selects PostgreSQL in Test when there is no saved connection and uses
+the MySQL sample connection in Development. Reports saved in either workspace
+go into the selected MySQL store. [Check the Test workspace](../RowFramePosgreSQLSetup.md#connect-the-test-workspace)
 
 ## Desktop browser targets
 

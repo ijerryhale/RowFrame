@@ -12,6 +12,7 @@
 
 .DS_Store
 /.mysql/
+/.rowframe/
 /.tls/
 /API/node_modules/
 /Core/.build/

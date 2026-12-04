@@ -44,7 +44,7 @@ enum RowFrameService {
         } catch {
             if !isMySQLCommand { app.logger.report(error: error) }
             try? await app.asyncShutdown()
-            if isMySQLCommand { exit(EXIT_FAILURE) }
+            if isMySQLCommand || error is StartupError { exit(EXIT_FAILURE) }
             throw error
         }
         try await app.asyncShutdown()

@@ -92,11 +92,12 @@ root with no other Safari automation session active. [Release build commands](lo
 
 ```sh
 MYSQL_BIN=/usr/local/mysql/bin/mysql MYSQLD_BIN=/usr/local/mysql/bin/mysqld \
-  ROWFRAME_OIDC_TRUST_FILE="$(mkcert -CAROOT)/rootCA.pem" \
+  ROWFRAME_OIDC_TRUST_FILE="$PWD/.tls/mkcert/rootCA.pem" \
   bash Database/check-release.sh --qualify
 ```
 
-Set `ROWFRAME_TLS_CERT` and `ROWFRAME_TLS_KEY` if the certificate and key are
-outside `.tls`. `RF53 benchmark` lines contain each sample, measured median,
+Use the signing CA for your HTTPS certificate. Set `ROWFRAME_TLS_CERT` and
+`ROWFRAME_TLS_KEY` if the certificate and key are outside `.tls`.
+`RF53 benchmark` lines contain each sample, measured median,
 and budget. The command exits with an error if either browser fails its
 workflow or exceeds a budget.

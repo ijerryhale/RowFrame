@@ -22,11 +22,21 @@ umask 077
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 private_dir="$repo/.mysql"
 mysql_bin=${MYSQL_BIN:-mysql}
+mysql_admin=("$mysql_bin" --no-defaults --protocol=SOCKET --user=root --password)
+if [[ $# -ne 0 ]]; then
+    if [[ $# -ne 3 || $1 != --managed || ! -r $2 || ! -d $3 ]]; then
+        printf 'Usage: bash Database/provision-local.sh [--managed ADMIN_CNF STATE_DIR]\n' >&2
+        exit 2
+    fi
+    mysql_admin=("$mysql_bin" --defaults-file="$2" --protocol=SOCKET)
+    private_dir=$3
+fi
 mkdir -p "$private_dir"
 
 make_password() {
     if [[ ! -e "$1" ]]; then
-        openssl rand -hex 32 > "$1"
+        openssl rand -hex 32 > "$1.tmp"
+        mv "$1.tmp" "$1"
     fi
     local password
     password=$(< "$1")
@@ -52,5 +62,5 @@ GRANT SELECT ON rowframe_fixture.approved_orders TO 'rowframe_query'@'127.0.0.1'
 GRANT SELECT, INSERT, UPDATE, DELETE ON rowframe_reports.saved_reports TO 'rowframe_report_store'@'127.0.0.1';
 SQL
 
-"$mysql_bin" --no-defaults --protocol=SOCKET --user=root --password --batch < "$statements"
+"${mysql_admin[@]}" --batch < "$statements"
 printf 'Provisioned the fixture schemas and loopback accounts. Password files are in %s.\n' "$private_dir"

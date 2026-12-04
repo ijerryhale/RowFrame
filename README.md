@@ -1,15 +1,27 @@
 # RowFrame
 
-RowFrame is a browser-based pivot analysis app for MySQL. Explore an authorized
-table or view, arrange a pivot, and save it as a report you can refresh against
-live data.
+RowFrame is a browser-based pivot analysis app for MySQL and PostgreSQL.
+Explore an authorized table or view, arrange a pivot, and save it as a report
+you can refresh against live data.
+
+## Install RowFrame locally
+
+Choose one database. The setup command installs missing tools, starts a local
+fixture, and opens RowFrame. The guides walk you through saving your first
+report. For the Ubuntu 24.04 prerequisites and verification steps, see
+[Fresh Ubuntu setup](docs/local-development.md#fresh-ubuntu-setup).
+
+- [Install with MySQL](RowFrameMySQLSetup.md)
+- [Install with PostgreSQL](RowFramePosgreSQLSetup.md)
+
+To reset an installation, see [Uninstall RowFrame locally](docs/local-development.md#uninstall-a-local-installation).
 
 See the [project overview and walkthrough](docs/project-overview.md) for the
 architecture, delivery milestones, and public release plan.
 
 ## What you can do
 
-- Browse approved MySQL sources and search fields and members.
+- Browse approved MySQL and PostgreSQL sources and search fields and members.
 - Arrange rows, columns, and measures by keyboard or drag and drop. Apply typed
   filters and inputs to narrow the report.
 - Explore nested results with subtotals, sorting, and expandable groups. Copy
@@ -22,10 +34,18 @@ The service applies workspace, source, and row permissions before querying.
 It computes aggregates and totals in the authorized scope and keeps exact
 decimal values and large IDs as strings through the API.
 
+Each workspace has its own reporting connection, so one RowFrame instance can
+serve both database engines. The instance uses one store for saved report
+definitions. MySQL is the default store. You can select a fresh PostgreSQL
+store at startup. [Mixed-engine setup](docs/local-development.md#use-postgresql-with-a-mysql-report-store)
+
 ## Local development
 
-Use Swift 6.2 or later, Node.js 24 or later with npm, MySQL client and server
-binaries, and OpenSSL. Run the commands from the repository root.
+Use Swift 6.2 or later and Node.js 24 or later with npm. Local launch and fixture
+checks also use OpenSSL, and the launcher uses curl to check HTTPS startup.
+Install the tools for whichever database workflows you plan to run. The release
+gate uses MySQL Community Server 26.10.0.1 and PostgreSQL 19. Run commands from
+the repository root. [Release prerequisites](docs/local-development.md#run-the-release-checks)
 
 ### Build
 
@@ -39,28 +59,35 @@ swift build --package-path Service --force-resolved-versions
 
 ### Launch over HTTPS and sign in
 
-Run `bash launch-local.sh` to build and start RowFrame and open fixture sign-in
-using your local development setup.
-[Local development guide](docs/local-development.md#launch-over-https-and-sign-in)
+With a database you already configured, run `bash launch-local.sh` to build
+and start RowFrame with the Development and Test sign-in providers. It uses
+MySQL for saved reports unless you set
+`ROWFRAME_REPORT_STORE_ENGINE`. Use `bash launch-local-mysql.sh` or
+`bash launch-local-postgres.sh` to choose the store explicitly. Both launchers
+use the database settings you configured. Add `--no-open` to print the URLs
+without opening a browser. On a fresh checkout, the launcher can create the
+default HTTPS certificate with mkcert. [HTTPS and sign-in setup](docs/local-development.md#launch-over-https-and-sign-in)
 
 ### Launch with a disposable MySQL fixture
 
-Use a trusted local TLS certificate for `127.0.0.1`. With
-[mkcert](https://github.com/FiloSottile/mkcert), create one with the following
-commands.
+Use a trusted local TLS certificate for `127.0.0.1`. For a CA created by the
+current setup script, use `.tls/mkcert/rootCA.pem` as `ROWFRAME_OIDC_TRUST_FILE`. For a
+custom HTTPS pair, set the variable to its signing CA. To create the default
+pair for a fresh checkout, run the following. [mkcert](https://github.com/FiloSottile/mkcert)
 
 ```sh
-mkdir -p .tls
-mkcert -install
-mkcert -cert-file .tls/localhost.pem -key-file .tls/localhost-key.pem localhost 127.0.0.1
-export ROWFRAME_OIDC_TRUST_FILE="$(mkcert -CAROOT)/rootCA.pem"
+mkdir -p .tls/mkcert
+CAROOT="$PWD/.tls/mkcert" TRUST_STORES=system,nss mkcert -install \
+  -cert-file .tls/localhost.pem -key-file .tls/localhost-key.pem localhost 127.0.0.1
+export ROWFRAME_OIDC_TRUST_FILE="$PWD/.tls/mkcert/rootCA.pem"
 ```
 
-Start the disposable MySQL, identity, and service fixtures and keep them open
-for a browser session.
+After building the service and web client, start the disposable MySQL,
+identity, and service fixtures. Stop an existing local launcher first so
+ports 8443–8445 are free.
 
 ```sh
-bash Database/check-workspace-workflow.sh --browser
+ROWFRAME_REPORT_STORE_ENGINE=mysql bash Database/check-workspace-workflow.sh --browser
 ```
 
 If the MySQL binaries are outside your PATH, set `MYSQL_BIN` and `MYSQLD_BIN`
@@ -72,10 +99,19 @@ put **Customer country** on Rows and **Product line** on Columns, then add
 **Sum of line amount** and **Row count** to Values and select **Run**. Press
 Enter in the fixture terminal to shut down the stack.
 
-### Local MySQL fixture
+### Check a disposable PostgreSQL fixture
 
-For a persistent local database or operator commands, see the
-[local development reference](docs/local-development.md#local-mysql-fixture).
+The fixture check starts PostgreSQL, verifies TLS and the reporting account’s
+access, checks the sample totals, and removes its temporary database cluster.
+On macOS, point the check at the Homebrew PostgreSQL 19 tools.
+Set `ROWFRAME_TEST_POSTGRES_PORT` if another server is using the default port
+35432.
+[PostgreSQL fixture and browser checks](docs/local-development.md#run-the-postgresql-fixture-check)
+
+```sh
+POSTGRES_BIN_DIR="$(brew --prefix postgresql@19)/bin" \
+  bash Database/check-postgres-fixture.sh
+```
 
 ## Verify changes
 
@@ -83,27 +119,40 @@ For a persistent local database or operator commands, see the
 swift test --package-path Core
 npm --prefix Web test
 npm --prefix API run check
-bash Database/check-workspace-workflow.sh
 ```
 
-The disposable workflow compares API results with MySQL and exercises sign-in,
-authorization, query cancellation, and saved-report refresh. On macOS, add
-`--browsers` to run Safari and Edge. See the
-[query and calculation verification](docs/rf44-query-verification.md) and the
-[accessibility and grid benchmark](docs/rf37-verification.md).
+Build and configure local HTTPS for the live MySQL workspace workflow. The
+PostgreSQL driver workflow starts both database fixtures and exercises both
+report stores. Set `MYSQL_BIN`, `MYSQLD_BIN`, and `POSTGRES_BIN_DIR` as needed.
+[Local verification commands](docs/local-development.md#run-the-postgresql-fixture-check)
 
-The release gate runs live MySQL and PostgreSQL checks, verifies MySQL report
-migrations, and exercises mixed workspaces through the optimized service.
+```sh
+ROWFRAME_REPORT_STORE_ENGINE=mysql bash Database/check-workspace-workflow.sh
+bash Database/check-workspace-workflow.sh --postgres-driver
+```
+
+For the full release gate, build the optimized service. The gate runs both
+live database checks, MySQL report migrations, and a mixed-workspace HTTPS
+smoke test. Add `--mysql-only` to run just the MySQL workflow and migrations.
 [Release check instructions](docs/local-development.md#run-the-release-checks)
+
+```sh
+swift build --package-path Service --configuration release --force-resolved-versions
+bash Database/check-release.sh
+```
+
+The mixed-engine staging qualification covers Safari and Edge on macOS,
+wide and sparse report benchmarks, and the PostgreSQL activation pause
+rehearsal. [Browser qualification results and commands](docs/rf73-mixed-staging-qualification.md)
 
 ## Repository guide
 
 | Path | What it contains |
 | --- | --- |
 | [Web](Web) | React and TypeScript client, report editor, and pivot grid |
-| [Service](Service) | Swift and Vapor service, MySQL query execution, and report storage |
+| [Service](Service) | Swift and Vapor service, MySQL and PostgreSQL query execution, and report storage |
 | [Core](Core) | Swift pivot definitions and semantic validation |
-| [Database](Database) | MySQL fixtures, migrations, and integration checks |
+| [Database](Database) | Database fixtures, MySQL migrations, and integration and release checks |
 | [Identity](Identity) | Development OpenID Connect provider |
 | [API](API) | OpenAPI example checks and TypeScript generation |
 
