@@ -27,7 +27,9 @@ enum ExactRatio {
                 throw DatasetReadFailure.invalidPlan
             }
             scale = parts.count == 2 ? parts[1].count : 0
-            digits = Array(parts.lazy.flatMap { $0 }.drop(while: { $0 == 48 }).map { Int($0) - 48 })
+            let decimalBytes = parts.joined()
+            let significantBytes = decimalBytes.drop(while: { $0 == 48 })
+            digits = significantBytes.map { Int($0) - 48 }
         }
     }
 
