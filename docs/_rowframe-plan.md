@@ -436,17 +436,6 @@ budgets on the target hardware with representative reports.
 
 ### Reference material
 
-Legacy behavior was inventoried from the Cocoa source, XIBs, and the VBA
-inside the bundled add-in. The old service implementation was unavailable
-for review. The supplied `Database Schema to Pivot Table Mapping.txt` informed
-the schema discovery proposal.
-
-- Dataset discovery and field metadata. `NewExcelAddinUI/CubesViewController.m`
-  and `NewExcelAddinUI/MemberOutLineViewController.m`.
-- Parameters, filters, fetch, and refresh. `NewExcelAddinUI/AppDelegate.m`,
-  `ParameterViewController.m`, `QueryFilterController.m`, and `QueryViewController.m`.
-- Pivot creation, edit, refresh-all, definition, and axis swap.
-  `NewExcelAddinUI/Resources/DataBrowser.xlam`, VBA Module1.
 - [TypeScript and React](https://react.dev/learn/typescript)
 - [Browser grid virtualization](https://tanstack.com/virtual/latest/docs/introduction)
 - Web sign-in
