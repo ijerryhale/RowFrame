@@ -112,6 +112,9 @@ using the [PostgreSQL quickstart](../RowFramePosgreSQLSetup.md).
    **Refresh All**. For a visible data change, use the disposable fixture
    refresh procedure and confirm the new value and timestamp.
    [Saved reports and the manual refresh check](local-development.md#save-and-manage-reports)
+
+   ![A reopened RowFrame report with the Refresh saved report button, successful refresh timestamp, and recalculated totals](images/saved-report-refresh.png)
+
 4. **Try another role.** Sign out and return as **Fixture restricted analyst**.
    Open **Order details** and build a count by **Customer**. Confirm the
    permitted customers appear, the monetary measure is unavailable, and your

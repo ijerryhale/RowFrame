@@ -4,6 +4,8 @@ RowFrame is a browser-based pivot analysis app for MySQL and PostgreSQL.
 Explore an authorized table or view, arrange a pivot, and save it as a report
 you can refresh against live data.
 
+![RowFrame pivot showing sales totals and order-line counts by customer country and product line](docs/images/pivot-report.png)
+
 ## Install RowFrame locally
 
 Choose one database. The setup command installs missing tools, starts a local
