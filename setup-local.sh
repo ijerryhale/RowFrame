@@ -64,8 +64,10 @@ case "$platform" in
     Linux)
         # shellcheck source=/dev/null
         . /etc/os-release
-        [[ ${ID:-} == ubuntu && ${VERSION_ID:-} == 24.04 ]] ||
-            fail 'The Linux bootstrap targets Ubuntu 24.04. See docs/local-development.md for manual setup.'
+        case "${ID:-}:${VERSION_ID:-}" in
+            ubuntu:24.04|ubuntu:26.04) ;;
+            *) fail 'The Linux bootstrap targets Ubuntu 24.04 and 26.04. See docs/local-development.md for manual setup.' ;;
+        esac
         ;;
     *) fail "Unsupported setup platform: $platform" ;;
 esac

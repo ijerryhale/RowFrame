@@ -24,8 +24,11 @@ openssl_is_supported() {
 
 install_ubuntu_prerequisites() {
     local package missing=()
-    for package in build-essential ca-certificates curl file git procps gpg libnss3-tools \
-        libcurl4-openssl-dev libedit2 libsqlite3-0 libxml2-dev pkg-config tzdata zlib1g-dev; do
+    local packages=(build-essential ca-certificates curl file git procps gnupg2 libnss3-tools
+        libcurl4-openssl-dev libedit2 libncurses-dev libpython3-dev libsqlite3-0 libxml2-dev libz3-dev
+        pkg-config tzdata unzip zip zlib1g-dev)
+    if [[ $VERSION_ID == 26.04 ]]; then packages+=(binutils-gold libgcc-15-dev libstdc++-15-dev); fi
+    for package in "${packages[@]}"; do
         if [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null) != installed ]]; then
             missing+=("$package")
         fi
@@ -49,7 +52,7 @@ find_brew() {
 }
 
 install_setup_tools() {
-    local brew_bin tools=() node_prefix ssl_prefix default_swiftly_dir swiftly_dir swiftly_bin
+    local brew_bin tools=() node_prefix ssl_prefix default_swiftly_dir swiftly_dir swiftly_bin swift_bin
     if [[ $platform == Linux ]]; then install_ubuntu_prerequisites; fi
     if ! brew_bin=$(find_brew); then
         curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh -o "$work/install-brew.sh"
@@ -84,31 +87,48 @@ install_setup_tools() {
 
     default_swiftly_dir="$HOME/.swiftly"
     if [[ $platform == Linux ]]; then default_swiftly_dir="${XDG_DATA_HOME:-$HOME/.local/share}/swiftly"; fi
-    swiftly_dir=${SWIFTLY_HOME_DIR:-$default_swiftly_dir}
     if ! swift_is_supported; then
+        if [[ $platform == Linux && $VERSION_ID == 26.04 &&
+              -z ${SWIFTLY_HOME_DIR:-}${SWIFTLY_BIN_DIR:-}${SWIFTLY_TOOLCHAINS_DIR:-} ]]; then
+            # Swiftly remembers its download platform, even when Ubuntu is upgraded.
+            export SWIFTLY_HOME_DIR="$default_swiftly_dir-ubuntu-26.04"
+            export SWIFTLY_BIN_DIR="$SWIFTLY_HOME_DIR/bin"
+            export SWIFTLY_TOOLCHAINS_DIR="$SWIFTLY_HOME_DIR/toolchains"
+        fi
+        swiftly_dir=${SWIFTLY_HOME_DIR:-$default_swiftly_dir}
         if [[ -r $swiftly_dir/env.sh ]]; then
             . "$swiftly_dir/env.sh"
         else
             export PATH="${SWIFTLY_BIN_DIR:-$swiftly_dir/bin}:$PATH"
         fi
         if ! swift_is_supported; then
-            if ! swiftly_bin=$(command -v swiftly); then
-                if [[ $platform == Darwin ]]; then
-                    brew install swiftly
-                    swiftly_bin=$(command -v swiftly)
-                else
+            if [[ $platform == Linux ]]; then
+                swiftly_bin="${SWIFTLY_BIN_DIR:-$swiftly_dir/bin}/swiftly"
+                if [[ ! -x $swiftly_bin ]]; then
                     curl -fsSL "https://download.swift.org/swiftly/linux/swiftly-$(uname -m).tar.gz" -o "$work/swiftly.tar.gz"
                     tar -xzf "$work/swiftly.tar.gz" -C "$work"
                     swiftly_bin="$work/swiftly"
                 fi
+            else
+                if ! swiftly_bin=$(command -v swiftly); then
+                    brew install swiftly
+                    swiftly_bin=$(command -v swiftly)
+                fi
             fi
             export SWIFTLY_HOME_DIR="$swiftly_dir"
-            if [[ -r $swiftly_dir/config.json && $swiftly_bin != "$work/swiftly" ]]; then
-                "$swiftly_bin" install latest --use
-            else
-                SHELL=/bin/bash "$swiftly_bin" init --no-modify-profile --quiet-shell-followup
+            if [[ ! -r $swiftly_dir/config.json || $swiftly_bin == "$work/swiftly" ]]; then
+                (cd "$work"; SHELL=/bin/bash "$swiftly_bin" init --assume-yes --no-modify-profile --quiet-shell-followup --skip-install)
+                . "$swiftly_dir/env.sh"
+                swiftly_bin=$(command -v swiftly)
             fi
-            if [[ -r $swiftly_dir/env.sh ]]; then . "$swiftly_dir/env.sh"; fi
+            # Use the selected toolchain even when Swiftly's command links are missing.
+            if ! swift_bin=$("$swiftly_bin" run /bin/bash -c 'command -v swift' 2>/dev/null) ||
+                ! (export PATH="${swift_bin%/*}:$PATH"; swift_is_supported); then
+                # Swiftly can write .swift-version in a Git checkout when selecting a toolchain.
+                (cd "$work"; "$swiftly_bin" install latest --use --assume-yes)
+                swift_bin=$("$swiftly_bin" run /bin/bash -c 'command -v swift')
+            fi
+            export PATH="${swift_bin%/*}:$PATH"
             hash -r
         fi
     fi

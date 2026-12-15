@@ -123,7 +123,11 @@ if [[ ! -e "$ROWFRAME_TLS_CERT" && ! -e "$ROWFRAME_TLS_KEY" &&
         [[ ! -L .tls && ! -L $local_ca_dir ]] || fail 'Use a checkout-local .tls directory for the browser CA.'
         mkdir -p "$local_ca_dir"
         export CAROOT="$local_ca_dir" TRUST_STORES=system,nss
-        mkcert -install -cert-file "$ROWFRAME_TLS_CERT" -key-file "$ROWFRAME_TLS_KEY" localhost 127.0.0.1
+        mkcert_args=(-cert-file "$ROWFRAME_TLS_CERT" -key-file "$ROWFRAME_TLS_KEY" localhost 127.0.0.1)
+        if [[ $(uname -s) == Darwin || -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]]; then
+            mkcert_args=(-install "${mkcert_args[@]}")
+        fi
+        mkcert "${mkcert_args[@]}"
     )
 fi
 for file in "$ROWFRAME_TLS_CERT" "$ROWFRAME_TLS_KEY"; do

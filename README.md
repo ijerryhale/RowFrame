@@ -10,7 +10,7 @@ you can refresh against live data.
 
 Choose one database. The setup command installs missing tools, starts a local
 fixture, and opens RowFrame. The guides walk you through saving your first
-report. For the Ubuntu 24.04 prerequisites and verification steps, see
+report. For Ubuntu 24.04 and 26.04.1 prerequisites and verification steps, see
 [Fresh Ubuntu setup](docs/local-development.md#fresh-ubuntu-setup).
 
 - [Install with MySQL](RowFrameMySQLSetup.md)

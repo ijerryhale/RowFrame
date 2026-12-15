@@ -123,10 +123,15 @@ on other machines are managed separately. [Homebrew uninstall reference](https:/
 
 ### Fresh Ubuntu setup
 
-The Linux bootstrap targets Ubuntu 24.04. Run it as a regular user with
+The Linux bootstrap supports Ubuntu 24.04 and 26.04.1. Run it as a regular user with
 `sudo` access and internet access. If you need Git before cloning, run
 `sudo apt update` and `sudo apt install git`. Setup installs the remaining
-system packages, Homebrew, and the selected engine. For another distribution,
+system packages, Homebrew, and the selected engine. On Ubuntu 26.04, setup
+reuses a supported Swift on `PATH` or installs the native toolchain with
+Swiftly. The default Swiftly directory for that install is
+`${XDG_DATA_HOME:-$HOME/.local/share}/swiftly-ubuntu-26.04`.
+
+For another distribution,
 install the tools for your OS and use the manual [HTTPS launcher](#launch-over-https-and-sign-in)
 with the [MySQL fixture](#local-mysql-fixture) or the
 [PostgreSQL connection and store setup](#use-a-postgresql-report-store).
@@ -195,10 +200,12 @@ bash launch-local.sh
 
 The launcher installs missing Node dependencies, builds the web client and
 service, and starts RowFrame and both fixture issuers in one terminal. It
-reuses an existing trusted certificate for `127.0.0.1` or uses installed
-[mkcert](https://github.com/FiloSottile/mkcert) to create and trust one when the
-default certificate and key are absent. It creates the shared development
-client secret on first use.
+reuses an existing certificate for `127.0.0.1` or uses installed
+[mkcert](https://github.com/FiloSottile/mkcert) to create one when the default
+certificate and key are absent. On macOS and Linux desktops, mkcert installs
+the CA locally. On headless Linux, the launcher uses the checkout's CA for its
+own connections. Import the public CA on the machine running the browser if
+needed. The launcher creates the shared development client secret on first use.
 
 `launch-local.sh` uses MySQL for the report store unless
 `ROWFRAME_REPORT_STORE_ENGINE` is set. Use `bash launch-local-mysql.sh` or
@@ -310,8 +317,10 @@ server private keys on the server.
 If the checkout's default browser certificate was copied from another machine
 and you cannot get its signing CA, stop RowFrame and move the certificate and
 key to a private backup directory. Run setup again. With both default paths
-empty, the launcher uses mkcert to create a new pair and trust its CA. This
-uses `.tls/localhost.pem` and `.tls/localhost-key.pem`. The database CA files
+empty, the launcher uses mkcert to create a new pair at `.tls/localhost.pem`
+and `.tls/localhost-key.pem`. Use the
+[client trust instructions](#trust-the-rowframe-certificate-on-the-client) if
+you open it from another machine. The database CA files
 are under the fixture data directories.
 
 ## Debug RowFrame in Xcode
