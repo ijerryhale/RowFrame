@@ -4,6 +4,13 @@ RowFrame is a browser-based pivot analysis app for MySQL and PostgreSQL.
 Explore an authorized table or view, arrange a pivot, and save it as a report
 you can refresh against live data.
 
+There is a public demo of RowFrame running at https://cormya.com. The public demo
+contains two sample saved reports. Monthly Order Value by Market & Order Status by Month. 
+This public demo uses an extended version of the private data fixture in the public git repository and 
+contains some minor code changes. The source code for the public demo is available on the public demo site.
+
+The public demo site is hosted on a four core VPS running at https://vpsdime.com on Ubuntu 24.04.1.
+
 ![RowFrame pivot showing sales totals and order-line counts by customer country and product line](docs/images/pivot-report.png)
 
 ## Install RowFrame locally
