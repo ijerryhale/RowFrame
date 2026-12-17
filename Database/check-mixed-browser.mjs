@@ -167,7 +167,7 @@ await withDesktop(process.argv[2], env.ROWFRAME_TLS_CERT, async ({ evaluate, nav
     const labels = names(config);
     const before = await evaluate((labels) => labels.map((name) => [...document.querySelectorAll(".open-reports li")]
       .find((row) => row.querySelector("button")?.textContent === name)?.querySelector("time")?.dateTime ?? ""), labels);
-    await button("Refresh All");
+    await button("Refresh all");
     await wait(`${config.prefix} two fresh results`, (labels, before) => labels.every((name, index) => {
       const row = [...document.querySelectorAll(".open-reports li")].find((row) => row.querySelector("button")?.textContent === name);
       return row?.querySelector('[role="status"]')?.textContent.includes("Succeeded") && row.querySelector("time")?.dateTime > before[index];
@@ -235,7 +235,7 @@ await withDesktop(process.argv[2], env.ROWFRAME_TLS_CERT, async ({ evaluate, nav
   await visible("This report’s source is unavailable on the active connection.");
   await wait("inactive reports and cleared grids", (labels) => {
     const nav = document.querySelector(".open-reports");
-    const refresh = [...(nav?.querySelectorAll("button") ?? [])].find((entry) => entry.textContent === "Refresh All");
+    const refresh = [...(nav?.querySelectorAll("button") ?? [])].find((entry) => entry.textContent === "Refresh all");
     return refresh?.disabled && !document.querySelector(".pivot-results") && labels.every((name) =>
       [...nav.querySelectorAll("li")].some((row) => row.querySelector("button")?.textContent === name &&
         row.querySelector('[role="status"]')?.textContent === "Source unavailable"));
@@ -250,7 +250,7 @@ await withDesktop(process.argv[2], env.ROWFRAME_TLS_CERT, async ({ evaluate, nav
 
   postgresSQL(`REVOKE SELECT ON ${view} FROM rowframe_query`);
   try {
-    await button("Refresh All");
+    await button("Refresh all");
     await wait("revoked results cleared", () => {
       const rows = [...document.querySelectorAll(".open-reports li [role='status']")];
       return rows.length === 2 && rows.every((row) => row.textContent === "Report or result access is unavailable.") &&

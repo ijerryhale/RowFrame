@@ -1149,7 +1149,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
     await click(".report-action-dialog[open] button[type=button]");
     assert.deepEqual(await draft(), dirtyDraft);
 
-    await button("Refresh All");
+    await button("Refresh all");
     const initialLines = (await status(lines, "Succeeded")).time;
     const initialOrders = (await status(orders, "Succeeded")).time;
     const initialCopy = (await status(copy, "Succeeded")).time;
@@ -1161,7 +1161,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
       "INSERT INTO rowframe_fixture_cases.orders VALUES (18446744073709551036, 124, 1)");
     try {
       await withLockedOrderDetails(async () => {
-        await button("Refresh All");
+        await button("Refresh all");
         await status(lines, "Refreshing");
         await status(orders, "Refreshing");
         await status(copy, "Queued");
@@ -1186,7 +1186,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
       await evictCompletedQuery(previousLinesQuery);
 
       await withLockedOrderDetails(async () => {
-        await button("Refresh All");
+        await button("Refresh all");
         await status(lines, "The query timed out.");
         await visible("Showing the previous result.");
         assert.equal(await resultTime(), freshLines);
@@ -1197,7 +1197,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
 
       const beforeSupersession = (await status(orders, "Succeeded")).time;
       await withLockedOrderDetails(async () => {
-        await button("Refresh All");
+        await button("Refresh all");
         await status(lines, "Refreshing");
         await status(orders, "Refreshing");
         await run();
@@ -1218,7 +1218,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
       const assertOnlyRunningReportsSent = async () => assert.deepEqual((await watchedRefreshes()).sort(), activeIds);
       await watchRefreshes();
       await withLockedOrderDetails(async () => {
-        await button("Refresh All");
+        await button("Refresh all");
         await status(lines, "Refreshing");
         await status(orders, "Refreshing");
         await status(copy, "Queued");
@@ -1238,7 +1238,7 @@ await withDesktop(browser, certificate, async ({ evaluate, navigate, pressKey, t
       await button("Switch workspace");
       await select("#sign-in-workspace", otherWorkspace);
       await withLockedOrderDetails(async () => {
-        await button("Refresh All");
+    await button("Refresh all");
         await status(copy, "Queued");
         await status(lines, "Refreshing");
         await status(orders, "Refreshing");

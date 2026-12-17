@@ -306,7 +306,7 @@ async function checkBrowser(report, lifetime) {
     await renameDraft(draft);
     await visible("Unsaved changes");
     await pause(lifetime * 1_000);
-    await button("Run");
+    await button("Run pivot");
     await visible("Your session ended. Sign in again to continue.");
     await button("Sign in");
     await signInUI("sales-analyst", "Signed in as Staging analyst");
@@ -316,7 +316,7 @@ async function checkBrowser(report, lifetime) {
 
     setMembers(roster.filter(({ subject }) => subject !== "sales-analyst"));
     try {
-      await button("Run");
+      await button("Run pivot");
       await visible("Your session ended. Sign in again to continue.");
       await button("Sign in");
       await signInUI("sales-analyst", "This account doesn’t have access to the selected workspace.");

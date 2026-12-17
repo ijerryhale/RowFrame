@@ -294,13 +294,6 @@ export function FieldArrangement({ dataset, api, inputs, inputScope, draft, fiel
       {!dimensions.length && !visibleMeasures.length && <p className="status" role="status">No fields or measures match your search.</p>}
     </section>
     <div>
-      <div className="report-actions">
-        <button type="button" className="cancel-pivot" disabled={disabled || !(draft.rows.length || draft.columns.length)}
-          onClick={(event) => {
-            event.currentTarget.focus();
-            execute({ type: "swap" });
-          }}>Swap axes</button>
-      </div>
       <div className="placements">
         {zones.map((zone) => {
           const fieldsForZone = zone === "measures" ? measures.filter(({ id, blocked }) => !blocked && !draft.measures.includes(id))
@@ -320,6 +313,13 @@ export function FieldArrangement({ dataset, api, inputs, inputScope, draft, fiel
             {zone === "filters" && errors.has("report-filters") && <p className="selection-error" role="alert">{errors.get("report-filters")}</p>}
           </fieldset>;
         })}
+      </div>
+      <div className="report-actions">
+        <button type="button" className="swap-axes" disabled={disabled || !(draft.rows.length || draft.columns.length)}
+          onClick={(event) => {
+            event.currentTarget.focus();
+            execute({ type: "swap" });
+          }}><span aria-hidden="true">⇄</span> Swap rows and columns</button>
       </div>
       {budgetRecovery()}
       {error && <p className="report-error" role="alert">{error}</p>}

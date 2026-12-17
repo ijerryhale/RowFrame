@@ -45,19 +45,18 @@ function App() {
           <span className="mark" aria-hidden="true" />
           RowFrame
         </span>
+        <details className="service-status">
+          <summary>Service status</summary>
+          <div className="service-status-panel">
+            <p className="status" data-state={status} role="status">{statusMessages[status]}</p>
+            <a href={healthPath}>View API health</a>
+          </div>
+        </details>
       </header>
       <main>
-        <h1>Pivot workspace</h1>
+        <h1 className="workspace-title">Pivot workspace</h1>
+        {status === "unavailable" && <p className="report-error" role="alert">{statusMessages.unavailable}</p>}
         <Workspace />
-        <section className="service-panel" aria-labelledby="service-heading">
-          <div>
-            <h2 id="service-heading">Service status</h2>
-            <p className="status" data-state={status} role="status">
-              {statusMessages[status]}
-            </p>
-          </div>
-          <a href={healthPath}>View API health</a>
-        </section>
       </main>
     </>
   );

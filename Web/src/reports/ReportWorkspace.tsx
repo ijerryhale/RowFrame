@@ -328,12 +328,14 @@ function ReportBuilder({ dataset, api, editor, grid, disabled, saveDetails, onEd
         {draft.columns.some(isWide) && (
           <p className="status" role="status">The sample preview shows a wide column field. Filter it or move it to Rows.</p>
         )}
-        <FieldEstimates key={`estimates:${inputScope}`} dataset={dataset} inputs={profileInputs} api={api} disabled={disabled}
-          onProfile={(profile) => setEstimates(profile ? { inputScope, profile } : undefined)} />
-        <DisplaySettings display={draft.display} disabled={disabled} onChange={(display) => onEdit({ ...draft, display })} />
+        <div className="builder-options">
+          <FieldEstimates key={`estimates:${inputScope}`} dataset={dataset} inputs={profileInputs} api={api} disabled={disabled}
+            onProfile={(profile) => setEstimates(profile ? { inputScope, profile } : undefined)} />
+          <DisplaySettings display={draft.display} disabled={disabled} onChange={(display) => onEdit({ ...draft, display })} />
+        </div>
         {validation && <p className="report-error" role="alert">{validation}</p>}
         <div className="report-actions">
-          <button type="submit" className="run-pivot" disabled={disabled || !!repairIssues}>Run</button>
+          <button type="submit" className="run-pivot" disabled={disabled || !!repairIssues}>Run pivot</button>
           {savedId && (
             <button type="button" className="cancel-pivot" disabled={disabled || dirty || !!repairIssues || grid.status === "queued" ||
               grid.status === "loading"} onClick={refresh}>
@@ -462,7 +464,7 @@ function OpenReports({ reports, datasets, unavailableIds, isRefreshable, activeI
     <div className="open-reports-header">
       <h3 id="open-reports-heading">Open reports</h3>
       <button type="button" className="cancel-pivot" disabled={disabled || !reports.some((report) =>
-        isRefreshable(report) && !queued.has(report.editor.instance))} onClick={onRefreshAll}>Refresh All</button>
+        isRefreshable(report) && !queued.has(report.editor.instance))} onClick={onRefreshAll}>Refresh all</button>
     </div>
     <ul>
       {reports.map(({ editor, grid, dataset }) => {
